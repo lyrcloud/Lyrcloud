@@ -139,7 +139,8 @@ export async function opensrsCall({ base, username, apiKey }, action, attributes
   const badLogin = code === 400 && /credentials|authenticat/i.test(message);
   const account = ACCOUNT_CODES.includes(code) || accessDenied || badLogin;
   throw new OpenSrsError(message || `The registrar refused the request (${code}).`, {
-    status: account || code >= 700 ? 503 : 409,
+    // 7xx is the registry or OpenSRS being unreachable, except 701: "TLD not serviced", a plain refusal.
+    status: account || (code >= 700 && code !== 701) ? 503 : 409,
     code: accessDenied ? 'Lyrcloud:IpNotAllowed' : badLogin ? 410 : code,
     data: out.attributes,
     sent: !account,
