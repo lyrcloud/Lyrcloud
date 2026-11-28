@@ -1,0 +1,141 @@
+// CloudFront Function (cloudfront-js-2.0, viewer request) on the Lyrcloud CDN for customer sites. Each site's
+// rules live in the KeyValueStore under its host name (written by api/domains/edge.mjs):
+//   "<host>"   -> {"d":"example.com","ia":[cidr],"ib":[cidr],"b":1,"c":"www"|"apex","r":1}
+//   "<host>#r" -> [["/old", "https://example.com/new", 301, 0], ["/blog/*", "https://blog.example.com/*", 302, 1]]
+// ia = only these IPs may visit, ib = these IPs are blocked, b = block automation tools, c = one canonical
+// host, r = has redirects. A host with no key passes straight through. ROUTER is set at deploy time: true on
+// the Edge Functions distribution, where the visitor's host and IP are copied for the router.
+import cf from 'cloudfront';
+
+const kvs = cf.kvs();
+const ROUTER = __ROUTER__;
+const BOTS = /curl|wget|python-requests|python-urllib|aiohttp|httpx|go-http-client|okhttp|java\/|libwww|scrapy|node-fetch|axios|headlesschrome|phantomjs|selenium|puppeteer|playwright|masscan|nmap|nikto|sqlmap|zgrab|nuclei/i;
+
+function ip4(text) {
+  var parts = text.split('.');
+  if (parts.length !== 4) return null;
+  var n = 0;
+  for (var i = 0; i < 4; i++) {
+    if (!/^\d{1,3}$/.test(parts[i]) || Number(parts[i]) > 255) return null;
+    n = n * 256 + Number(parts[i]);
+  }
+  return n;
+}
+
+function ip6(text) {
+  var halves = text.toLowerCase().split('::');
+  if (halves.length > 2) return null;
+  var head = halves[0] ? halves[0].split(':') : [];
+  var tail = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  var missing = 8 - head.length - tail.length;
+  if (halves.length === 1 ? missing !== 0 : missing < 1) return null;
+  var groups = head.concat(new Array(halves.length === 2 ? missing : 0).fill('0'), tail);
+  var out = [];
+  for (var i = 0; i < 8; i++) {
+    if (!/^[0-9a-f]{1,4}$/.test(groups[i])) return null;
+    out.push(parseInt(groups[i], 16));
+  }
+  return out;
+}
+
+function inCidr(ip, cidr) {
+  var slash = cidr.indexOf('/');
+  var base = slash === -1 ? cidr : cidr.slice(0, slash);
+  if ((ip.indexOf(':') === -1) !== (base.indexOf(':') === -1)) return false;
+  if (ip.indexOf(':') === -1) {
+    var bits = slash === -1 ? 32 : Number(cidr.slice(slash + 1));
+    var a = ip4(ip);
+    var b = ip4(base);
+    if (a === null || b === null) return false;
+    var size = Math.pow(2, 32 - bits);
+    return Math.floor(a / size) === Math.floor(b / size);
+  }
+  var bits6 = slash === -1 ? 128 : Number(cidr.slice(slash + 1));
+  var x = ip6(ip);
+  var y = ip6(base);
+  if (!x || !y) return false;
+  for (var i = 0; i < 8 && bits6 > 0; i++, bits6 -= 16) {
+    var take = Math.min(16, bits6);
+    var mask = take === 16 ? 0xffff : (0xffff << (16 - take)) & 0xffff;
+    if ((x[i] & mask) !== (y[i] & mask)) return false;
+  }
+  return true;
+}
+
+function listed(ip, list) {
+  for (var i = 0; i < list.length; i++) if (inCidr(ip, list[i])) return true;
+  return false;
+}
+
+function query(qs) {
+  var parts = [];
+  for (var key in qs) {
+    var entry = qs[key];
+    var values = entry.multiValue ? entry.multiValue : [entry];
+    for (var i = 0; i < values.length; i++) parts.push(values[i].value === '' ? key : key + '=' + values[i].value);
+  }
+  return parts.length ? '?' + parts.join('&') : '';
+}
+
+function redirect(status, location) {
+  return { statusCode: status, statusDescription: status === 301 || status === 308 ? 'Moved Permanently' : 'Found', headers: { location: { value: location }, 'cache-control': { value: 'max-age=300' } } };
+}
+
+function blocked(why) {
+  return {
+    statusCode: 403,
+    statusDescription: 'Forbidden',
+    headers: { 'content-type': { value: 'text/plain; charset=utf-8' }, 'cache-control': { value: 'no-store' } },
+    body: { encoding: 'text', data: 'Access denied by this site’s security rules (' + why + ').\n' },
+  };
+}
+
+async function handler(event) {
+  var request = event.request;
+  var host = (request.headers.host ? request.headers.host.value : '').toLowerCase();
+  var ip = event.viewer.ip;
+  if (ROUTER) {
+    request.headers['x-lyr-host'] = { value: host };
+    request.headers['x-lyr-viewer-ip'] = { value: ip };
+  }
+  var conf;
+  try {
+    var raw = await kvs.get(host);
+    conf = JSON.parse(raw);
+  } catch (err) {
+    return request;
+  }
+  if (conf.ia && conf.ia.length && !listed(ip, conf.ia)) return blocked('IP not allowed');
+  if (conf.ib && conf.ib.length && listed(ip, conf.ib)) return blocked('IP blocked');
+  if (conf.b) {
+    var ua = request.headers['user-agent'] ? request.headers['user-agent'].value : '';
+    if (!ua || BOTS.test(ua)) return blocked('automated client');
+  }
+  var uri = request.uri;
+  var qs = query(request.querystring);
+  if (conf.c === 'www' && host === conf.d) return redirect(301, 'https://www.' + conf.d + uri + qs);
+  if (conf.c === 'apex' && host === 'www.' + conf.d) return redirect(301, 'https://' + conf.d + uri + qs);
+  if (conf.r) {
+    var rules;
+    try {
+      var list = await kvs.get(host + '#r');
+      rules = JSON.parse(list);
+    } catch (err) {
+      rules = [];
+    }
+    for (var i = 0; i < rules.length; i++) {
+      var from = rules[i][0];
+      var to = rules[i][1];
+      if (rules[i][3]) {
+        var prefix = from.slice(0, -1);
+        if (uri.indexOf(prefix) === 0) {
+          var rest = uri.slice(prefix.length);
+          return redirect(rules[i][2], (to.slice(-1) === '*' ? to.slice(0, -1) + rest : to) + qs);
+        }
+      } else if (uri === from) {
+        return redirect(rules[i][2], to + (to.indexOf('?') === -1 ? qs : ''));
+      }
+    }
+  }
+  return request;
+}

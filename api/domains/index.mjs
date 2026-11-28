@@ -55,7 +55,10 @@ import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DeleteCommand, DynamoDBDocumentClient, GetCommand, PutCommand, QueryCommand, ScanCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { GetSecretValueCommand, PutSecretValueCommand, SecretsManagerClient } from '@aws-sdk/client-secrets-manager';
 import { ChangeResourceRecordSetsCommand, ListResourceRecordSetsCommand, Route53Client } from '@aws-sdk/client-route-53';
-import { SendEmailCommand, SESv2Client } from '@aws-sdk/client-sesv2';
+import { GetEmailIdentityCommand, SendEmailCommand, SESv2Client } from '@aws-sdk/client-sesv2';
+import { SESClient } from '@aws-sdk/client-ses';
+import { S3Client } from '@aws-sdk/client-s3';
+import { CloudWatchLogsClient } from '@aws-sdk/client-cloudwatch-logs';
 import {
   alreadyDone,
   dnaAvailability,
@@ -92,6 +95,8 @@ import {
 } from './opensrs.mjs';
 import { isStaff, planFor, roleFor } from '../account/roles.mjs';
 import { createSites, SiteError } from './sites.mjs';
+import { createDnssec, DnssecError } from './dnssec.mjs';
+import { createMail } from './mail.mjs';
 import { issueCertificate, LEAF_DAYS, publicKeyFrom } from './lyrca.mjs';
 import * as lyrpay from './lyrpay.mjs';
 import { extendPlan, PAID_PLANS, PERIODS as PLAN_PERIODS, planLapsed, planOrderFrom, planPriceCents, planReference } from './plans.mjs';
@@ -242,11 +247,74 @@ const itemsOf = (ownerId) => collect(QueryCommand, {
   ScanIndexForward: false,
 });
 
-// DNS, CDN and HTTPS for any domain (sites.mjs).
+// The CDN's edge rules live in a CloudFront KeyValueStore, written with SigV4A (sigv4a.mjs registers it).
+const KVS_ARN = env.SITES_KVS_ARN || '';
+const kvsClient = KVS_ARN
+  ? await (async () => {
+    await import('./sigv4a.mjs');
+    const { CloudFrontKeyValueStoreClient } = await import('@aws-sdk/client-cloudfront-keyvaluestore');
+    return new CloudFrontKeyValueStoreClient({ region: 'us-east-1' });
+  })()
+  : null;
+export const sesRules = new SESClient({ region: 'us-east-1' }); // receipt rules exist only in the classic SES API
+export const s3 = new S3Client({ region: 'us-east-1' });
+export const logs = new CloudWatchLogsClient({ region: 'us-east-1' });
+
+// SES identities in this account publish DKIM CNAMEs under random names; copy them when moving a domain's DNS.
+async function sesDkimLabels(domain) {
+  try {
+    const identity = await ses.send(new GetEmailIdentityCommand({ EmailIdentity: domain }));
+    return (identity.DkimAttributes?.Tokens || []).map((token) => `${token}._domainkey`);
+  } catch {
+    return [];
+  }
+}
+
+// DNS, CDN and HTTPS for any domain (sites.mjs), with its security rules, DNSSEC, email forwarding and stats.
+let dnssecService = null;
+let mailService = null;
 const sites = createSites({
   ddb, TABLE, FUNCTIONS_TABLE: env.FUNCTIONS_TABLE_NAME || '', PROXY_DISTRIBUTION_ID: env.PROXY_DISTRIBUTION_ID || '',
   FUNCTION_DISTRIBUTION_ID: env.FUNCTION_DISTRIBUTION_ID || '', itemsOf, isStaff, json: (...a) => json(...a), error: (...a) => error(...a), parseJson: (e) => parseJson(e),
   APP_DISTRIBUTION_ID: env.APP_DISTRIBUTION_ID || '',
+  kvs: kvsClient, KVS_ARN, FIREWALL_ARN: env.SITES_FIREWALL_ARN || '', logs, CDN_LOG_GROUP: env.CDN_LOG_GROUP || '',
+  extraLabels: sesDkimLabels,
+  dnssec: () => dnssecService,
+  mail: () => mailService,
+});
+
+// The registrar side of DNSSEC for domains registered here (DNA publishes DS records; OpenSRS isn't wired yet).
+async function dnssecRegistrar(domain) {
+  const item = await getItem(domainKey(domain));
+  if (!item || item.registrarEnv !== 'live' || item.status !== 'active') throw new DnssecError(409, 'The domain isn’t active at a registrar Lyrcloud manages.');
+  if (item.registrar !== 'dna') throw new DnssecError(409, 'DNSSEC for domains at OpenSRS is coming soon.');
+  return item;
+}
+dnssecService = createDnssec({
+  route53: dns,
+  kmsKeyArn: env.DNSSEC_KMS_KEY_ARN || '',
+  save: (site, set, remove) => sites.save(site, set, remove),
+  registrar: (site) => (site.source === 'registered' ? {
+    publish: async (ds) => {
+      await dnssecRegistrar(site.domain);
+      try {
+        await dna('POST', 'domains/dns/dnssec', { body: { domainName: site.domain, records: [ds] } });
+      } catch (err) {
+        if (err.code !== 'Dna.DomainService:Dnssec:10006') throw err; // already published
+      }
+    },
+    remove: async () => {
+      await dnssecRegistrar(site.domain);
+      await dna('POST', 'domains/dns/dnssec/disable', { body: { domainName: site.domain } });
+    },
+    signed: async () => (await dna('GET', 'domains/dns/dnssec', { query: { domainName: site.domain } }))?.delegationSigned === true,
+  } : null),
+});
+mailService = createMail({
+  ddb, TABLE, ses, sesRules, s3,
+  MAIL_BUCKET: env.MAIL_BUCKET || '', FUNCTION_ARN: env.MAIL_FUNCTION_ARN || '', MAIL_FROM: env.MAIL_FROM || 'Lyrcloud <no-reply@lyrcloud.com>',
+  getSite: (domain) => sites.getSite(domain), save: (site, set, remove) => sites.save(site, set, remove),
+  zoneRecords: (zoneId) => sites.zoneRecords(zoneId), change: (zoneId, changes, comment) => sites.change(zoneId, changes, comment), itemsOf,
 });
 
 // Runs `work` over `items`, `limit` at a time.
@@ -868,7 +936,88 @@ function publicDomain(item, config, prices) {
     lastRenewalError: item.lastRenewalError || null,
     renewPrice: q ? (lyrcloudDns(item) ? q.renew : q.renewNoDns) : null,
     hasCard: Boolean(item.paymentMethodId),
+    dnsProvider: item.dnsProvider || null,
+    canMoveDns: canMoveDns(item),
+    dnsMove: item.dnsMove || null,
   };
+}
+
+// ---------------------------------------------------------------- moving a domain's DNS onto Lyrcloud DNS
+//
+// For a domain registered here whose DNS is elsewhere (Cloudflare, the old registrar, DNA's DNS), in two steps
+// so the owner can check the copy before anything changes:
+//   prepare  make its Route 53 zone (a site) with every record we can read: DNA's zone in full, or for DNS
+//            elsewhere the common names, wildcards, the account's SES DKIM records and a flattened apex as an alias;
+//   switch   change the name servers at the registrar (DNA drops any DS record first, so DNSSEC can't break it).
+// "cancel" before switching deletes the copied zone. The site turns active once the registry publishes the change.
+const canMoveDns = (item) => item.status === 'active' && REGISTRARS.includes(item.registrar) && item.registrarEnv === 'live' && item.dnsProvider !== 'route53';
+
+async function setRegistrarNameservers(item, nameServers) {
+  if (item.registrar === 'opensrs') {
+    await osrs('ADVANCED_UPDATE_NAMESERVERS', { domain: item.domain, op_type: 'assign', assign_ns: nameServers }, { domain: item.domain }, item.registrarEnv);
+  } else {
+    await dna('PUT', 'domains/dns/name-server', { body: { domainName: item.domain, nameServers, dnssecMode: 2 } }, item.registrarEnv);
+  }
+}
+
+async function dnsMove(event, item, who) {
+  if (item.ownerId !== who.userId && !isStaff(who.role)) return error(403, 'Only the owner can move the domain’s DNS.');
+  const step = parseJson(event)?.step;
+  let site = await sites.getSite(item.domain);
+  if (site && site.ownerId !== item.ownerId) return error(409, `${item.domain} is set up as a site in another account. Contact support.`);
+  if (step === 'prepare') {
+    if (!canMoveDns(item)) return error(409, 'This domain’s DNS can’t be moved right now.');
+    if (!site) {
+      // DNA's own zone can be read in full; anything else is copied from what public DNS answers.
+      const records = item.dnsProvider === 'dna'
+        ? fromDnaZone(await dna('GET', 'domains/zones', { query: { domainName: item.domain } }), item.domain).map((r) => ({ type: r.type, name: r.label, values: r.values, ttl: r.ttl ?? 300 }))
+        : undefined;
+      try {
+        site = await sites.addSite({ domain: item.domain, ownerId: item.ownerId, ownerEmail: item.ownerEmail, source: 'registered', records, isStaffCaller: true });
+      } catch (err) {
+        if (err instanceof SiteError) return error(err.status, err.message);
+        throw err;
+      }
+      site = await sites.save(site, { fromMove: true });
+    }
+    await update(domainKey(item.domain), { dnsMove: { status: 'prepared', at: now() } });
+    return json(200, { site: sites.publicSite(site, await sites.recordsOf(site)) });
+  }
+  if (step === 'cancel') {
+    if (item.dnsMove?.status !== 'prepared') return error(409, 'There’s no DNS move to call off.');
+    if (site?.fromMove) await sites.discardSite(site);
+    await update(domainKey(item.domain), {}, ['dnsMove']);
+    return json(200, { cancelled: true });
+  }
+  if (step === 'switch') {
+    if (item.dnsMove?.status !== 'prepared' || !site) return error(409, 'Copy the records first, then switch.');
+    if (!canMoveDns(item)) return error(409, 'This domain’s DNS can’t be moved right now.');
+    try {
+      await setRegistrarNameservers(item, site.nameservers);
+    } catch (err) {
+      if ((err instanceof DnaError && err.status < 500) || (err instanceof OpenSrsError && err.status === 409)) return error(409, `The registrar refused the change: ${err.message}`);
+      throw err;
+    }
+    await sites.save(site, { source: 'registered' }, ['fromMove']);
+    const saved = await update(domainKey(item.domain), {
+      dnsProvider: 'route53', hostedZoneId: site.zoneId, nameservers: site.nameservers, previousNameservers: item.nameservers || [],
+      dnsMove: { status: 'switched', at: now() },
+    });
+    return json(200, { domain: publicDomain(saved, await getPricing(), await wholesale()) });
+  }
+  return error(400, 'Send { "step": "prepare" | "switch" | "cancel" }.');
+}
+
+// The link in a forwarding confirmation e-mail.
+async function confirmMailDestination(event) {
+  const address = await mailService.confirm(event.queryStringParameters?.token);
+  const page = (title, text) => ({
+    statusCode: address ? 200 : 400,
+    headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' },
+    body: `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><body style="font-family:system-ui,sans-serif;max-width:520px;margin:15vh auto;padding:0 20px;line-height:1.6;color:#0b1220"><h1 style="font-size:1.6rem">${title}</h1><p>${text}</p><p><a href="${SITE_URL}/dash/" style="color:#0369a1">Open the Lyrcloud dashboard</a></p></body>`,
+  });
+  if (!address) return page('That link has expired', 'Ask for a new confirmation e-mail from the site’s Email page in Lyrcloud.');
+  return page('Address confirmed', `Lyrcloud can now forward e-mail to <b>${address.replace(/[<>&"]/g, '')}</b>. Pick it as a destination on the site’s Email page.`);
 }
 
 const publicOrder = (order) => ({
@@ -1255,11 +1404,12 @@ async function domainRoutes(event, method, path, who) {
   if (path === '/domains/sites' || path.startsWith('/domains/sites/')) return sites.routes(event, method, path, who);
   if (path === '/domains/lyr-waitlist' || path.startsWith('/domains/lyr-waitlist/')) return waitlistRoutes(event, method, path, who);
   if (path.startsWith('/domains/lyr/')) return lyrOwnerRoutes(event, method, path, who);
-  const match = path.match(/^\/domains\/([^/]+)(\/records|\/verify-email)?$/);
+  const match = path.match(/^\/domains\/([^/]+)(\/records|\/verify-email|\/dns-move)?$/);
   if (!match) return error(404, 'not_found');
   const item = await ownedDomain(decodeURIComponent(match[1]), who);
   if (!item) return error(404, 'That domain isn’t in your account.');
   if (match[2] === '/verify-email') return method === 'POST' ? resendVerification(item, who) : error(404, 'not_found');
+  if (match[2] === '/dns-move') return method === 'POST' ? dnsMove(event, item, who) : error(404, 'not_found');
   if (match[2]) {
     if (method === 'PUT' || method === 'DELETE') return changeRecord(event, item, method);
     return error(404, 'not_found');
@@ -2548,6 +2698,7 @@ export function resetCaches() {
 
 export const handler = async (event) => {
   if (event.source === 'aws.events' || event['detail-type'] === 'Scheduled Event') return tick();
+  if (event.Records?.[0]?.eventSource === 'aws:ses') return mailService.inbound(event);
 
   const method = event.requestContext?.http?.method;
   const path = event.requestContext?.http?.path || '';
@@ -2559,6 +2710,7 @@ export const handler = async (event) => {
     if (path === '/dns-query' && (method === 'GET' || method === 'POST')) return await dnsQuery(event, method);
     if (path === '/public/lyr/lookup' && method === 'GET') return await lyrLookup(event);
     if (path === '/public/lyr/available' && method === 'GET') return await lyrAvailable(event);
+    if (path === '/public/mail/verify' && method === 'GET') return await confirmMailDestination(event);
 
     const who = await caller(event);
     if (!who) return error(401, 'unauthorized');

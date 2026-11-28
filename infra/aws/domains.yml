@@ -54,8 +54,75 @@ Parameters:
     Type: String
     Default: ''
     Description: The lyrcloud-sites distribution for cloud apps (origin's own Host). Blank hides that option.
+  SitesKvsArn:
+    Type: String
+    Default: ''
+    Description: The lyrcloud-sites KeyValueStore for per-site security and redirect rules. Blank hides them.
+  SitesFirewallArn:
+    Type: String
+    Default: ''
+    Description: The lyrcloud-sites WAF web ACL a site can switch on. Blank hides the firewall.
+  CdnLogGroupName:
+    Type: String
+    Default: ''
+    Description: The CloudWatch Logs group with the CDN's access logs. Blank hides traffic statistics.
 
 Resources:
+  # Signs site zones for DNSSEC (Route 53 key-signing keys). Retained: deleting it would break every signed zone.
+  DnssecKey:
+    Type: AWS::KMS::Key
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Description: Lyrcloud DNSSEC key-signing keys for site zones
+      KeySpec: ECC_NIST_P256
+      KeyUsage: SIGN_VERIFY
+      KeyPolicy:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: Account
+            Effect: Allow
+            Principal: { AWS: !Sub 'arn:aws:iam::${AWS::AccountId}:root' }
+            Action: 'kms:*'
+            Resource: '*'
+          - Sid: Route53Dnssec
+            Effect: Allow
+            Principal: { Service: dnssec-route53.amazonaws.com }
+            Action: [kms:DescribeKey, kms:GetPublicKey, kms:Sign]
+            Resource: '*'
+            Condition:
+              StringEquals: { 'aws:SourceAccount': !Ref AWS::AccountId }
+              ArnLike: { 'aws:SourceArn': 'arn:aws:route53:::hostedzone/*' }
+          - Sid: Route53DnssecGrants
+            Effect: Allow
+            Principal: { Service: dnssec-route53.amazonaws.com }
+            Action: kms:CreateGrant
+            Resource: '*'
+            Condition:
+              Bool: { 'kms:GrantIsForAWSResource': true }
+
+  # Mail for forwarding (mail.mjs): SES receipt stores each message here, the function sends it on. Kept 3 days.
+  MailBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub 'lyrcloud-mail-forwarding-${AWS::AccountId}'
+      PublicAccessBlockConfiguration: { BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true }
+      BucketEncryption: { ServerSideEncryptionConfiguration: [{ ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 } }] }
+      LifecycleConfiguration: { Rules: [{ Id: expire, Status: Enabled, ExpirationInDays: 3 }] }
+
+  MailBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref MailBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ses.amazonaws.com }
+            Action: s3:PutObject
+            Resource: !Sub '${MailBucket.Arn}/in/*'
+            Condition: { StringEquals: { 'AWS:SourceAccount': !Ref AWS::AccountId } }
+
   DomainsTable:
     Type: AWS::DynamoDB::Table
     Properties:
@@ -184,6 +251,42 @@ Resources:
               - Effect: Allow
                 Action: [acm:ListCertificates]
                 Resource: '*'
+              # Site features: edge rules in the KeyValueStore, the shared firewall on tenants, DNSSEC signing,
+              # email forwarding (identities, receipt rule, stored mail) and traffic statistics.
+              - Effect: Allow
+                Action: [cloudfront-keyvaluestore:DescribeKeyValueStore, cloudfront-keyvaluestore:GetKey, cloudfront-keyvaluestore:PutKey, cloudfront-keyvaluestore:DeleteKey]
+                Resource: !Sub 'arn:aws:cloudfront::${AWS::AccountId}:key-value-store/*'
+              - Effect: Allow
+                Action: [wafv2:GetWebACL, wafv2:AssociateWebACL, wafv2:DisassociateWebACL]
+                Resource: '*'
+              - Effect: Allow
+                Action:
+                  - route53:CreateKeySigningKey
+                  - route53:DeleteKeySigningKey
+                  - route53:ActivateKeySigningKey
+                  - route53:DeactivateKeySigningKey
+                  - route53:EnableHostedZoneDNSSEC
+                  - route53:DisableHostedZoneDNSSEC
+                  - route53:GetDNSSEC
+                Resource: 'arn:aws:route53:::hostedzone/*'
+              - Effect: Allow
+                Action: [kms:DescribeKey, kms:GetPublicKey, kms:Sign, kms:CreateGrant]
+                Resource: !GetAtt DnssecKey.Arn
+              - Effect: Allow
+                Action: [ses:CreateEmailIdentity, ses:GetEmailIdentity, ses:SendRawEmail]
+                Resource: !Sub 'arn:aws:ses:${AWS::Region}:${AWS::AccountId}:identity/*'
+              - Effect: Allow
+                Action: [ses:DescribeActiveReceiptRuleSet, ses:CreateReceiptRuleSet, ses:SetActiveReceiptRuleSet, ses:CreateReceiptRule, ses:UpdateReceiptRule, ses:DeleteReceiptRule]
+                Resource: '*'
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub 'arn:aws:s3:::lyrcloud-mail-forwarding-${AWS::AccountId}/in/*'
+              - Effect: Allow
+                Action: logs:StartQuery
+                Resource: !Sub 'arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/lyrcloud/sites/*'
+              - Effect: Allow
+                Action: logs:GetQueryResults
+                Resource: '*'
               # An Edge Function behind a site must be the site owner's; purges bump its router cache.
               - Effect: Allow
                 Action: [dynamodb:GetItem, dynamodb:UpdateItem]
@@ -217,6 +320,12 @@ Resources:
           PROXY_DISTRIBUTION_ID: !Ref ProxyDistributionId
           FUNCTION_DISTRIBUTION_ID: !Ref FunctionDistributionId
           APP_DISTRIBUTION_ID: !Ref AppDistributionId
+          SITES_KVS_ARN: !Ref SitesKvsArn
+          SITES_FIREWALL_ARN: !Ref SitesFirewallArn
+          CDN_LOG_GROUP: !Ref CdnLogGroupName
+          DNSSEC_KMS_KEY_ARN: !GetAtt DnssecKey.Arn
+          MAIL_BUCKET: !Ref MailBucket
+          MAIL_FUNCTION_ARN: !Sub 'arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:lyrcloud-domains'
       Code:
         S3Bucket: !Ref ArtifactsBucketName
         S3Key: !Ref LambdaCodeS3Key
@@ -230,6 +339,15 @@ Resources:
       Targets:
         - Id: domains
           Arn: !GetAtt DomainsFunction.Arn
+
+  # SES receipt calls the function for mail to forward.
+  MailPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref DomainsFunction
+      Principal: ses.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
 
   SchedulePermission:
     Type: AWS::Lambda::Permission
@@ -318,10 +436,13 @@ Resources:
   LyrAvailableRoute:
     Type: AWS::ApiGatewayV2::Route
     Properties: { ApiId: !Ref HttpApi, RouteKey: 'GET /public/lyr/available', Target: !Sub 'integrations/${Integration}', AuthorizationType: NONE }
+  MailVerifyRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref HttpApi, RouteKey: 'GET /public/mail/verify', Target: !Sub 'integrations/${Integration}', AuthorizationType: NONE }
 
   Stage:
     Type: AWS::ApiGatewayV2::Stage
-    DependsOn: [SearchRoute, DohGetRoute, DohPostRoute, LyrLookupRoute, LyrAvailableRoute]
+    DependsOn: [SearchRoute, DohGetRoute, DohPostRoute, LyrLookupRoute, LyrAvailableRoute, MailVerifyRoute]
     Properties:
       ApiId: !Ref HttpApi
       StageName: '$default'

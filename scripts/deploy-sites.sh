@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Deploys the Lyrcloud CDN for customer domains (infra/aws/sites.yml): two multi-tenant CloudFront
-# distributions (customer origins, and Edge Functions through the router's URL). Run after
+# Deploys the Lyrcloud CDN for customer domains (infra/aws/sites.yml): multi-tenant CloudFront distributions
+# (customer origins, cloud apps, and Edge Functions through the router's URL), the per-site rules at the edge
+# (CloudFront Functions + KeyValueStore), the shared firewall and the access logs. Run after
 # scripts/deploy-functions.sh (it creates the router URL), then rerun scripts/deploy-domains.sh so the
 # domains API learns the distribution IDs.
 set -euo pipefail
@@ -26,12 +27,35 @@ print(json.dumps([
 ]))
 PY
 
+# The CloudFront Functions' code lives in infra/cloudfront/; put it into the template where it's referenced.
+python3 - "$work/sites.yml" <<'PY'
+import sys
+edge = open('infra/cloudfront/site-edge.js').read()
+code = {
+    '{{SITE_EDGE_ROUTER}}': edge.replace('__ROUTER__', 'true'),
+    '{{SITE_EDGE}}': edge.replace('__ROUTER__', 'false'),
+    '{{SITE_HEADERS}}': open('infra/cloudfront/site-headers.js').read(),
+}
+for name, text in code.items():
+    if len(text.encode()) > 10240:
+        sys.exit(f'{name} is over CloudFront Functions\' 10 KB limit')
+out = []
+for line in open('infra/aws/sites.yml').read().splitlines():
+    key = line.strip()
+    if key in code:
+        indent = line[: len(line) - len(line.lstrip())]
+        out.extend(indent + l if l else '' for l in code[key].splitlines())
+    else:
+        out.append(line)
+open(sys.argv[1], 'w').write('\n'.join(out) + '\n')
+PY
+
 if aws cloudformation describe-stacks --stack-name "$STACK" >/dev/null 2>&1; then
-  aws cloudformation update-stack --stack-name "$STACK" --template-body file://infra/aws/sites.yml \
+  aws cloudformation update-stack --stack-name "$STACK" --template-body "file://$work/sites.yml" \
     --parameters "file://$work/params.json" >/dev/null 2>"$work/err" || grep -q "No updates" "$work/err" || { cat "$work/err" >&2; exit 1; }
   aws cloudformation wait stack-update-complete --stack-name "$STACK"
 else
-  aws cloudformation create-stack --stack-name "$STACK" --template-body file://infra/aws/sites.yml \
+  aws cloudformation create-stack --stack-name "$STACK" --template-body "file://$work/sites.yml" \
     --parameters "file://$work/params.json" >/dev/null
   aws cloudformation wait stack-create-complete --stack-name "$STACK"
 fi

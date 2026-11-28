@@ -1,4 +1,8 @@
 AWSTemplateFormatVersion: '2010-09-09'
+# Every site can also switch on its own rules: a shared WAF firewall and country limits (tenant customizations),
+# and IP, bot, canonical-host, redirect and secure-header rules in CloudFront Functions reading a KeyValueStore.
+# Access logs go to CloudWatch Logs for per-site traffic statistics. The {{SITE_*}} lines are filled with
+# infra/cloudfront/site-edge.js and site-headers.js by scripts/deploy-sites.sh.
 Description: >
   Lyrcloud CDN for customer domains. Two multi-tenant CloudFront distributions; every customer domain is a
   distribution tenant on one of them, with a CloudFront-managed (free, auto-renewing) ACM certificate and
@@ -19,23 +23,127 @@ Parameters:
     Description: The router's CDN origin secret (cdnOriginSecret in api/functions/rules.mjs).
 
 Resources:
-  # Copies the visitor's host and IP into headers, because the router's URL needs its own Host header.
+  # Each site's security and redirect rules, keyed by host name (api/domains/edge.mjs writes them).
+  EdgeStore:
+    Type: AWS::CloudFront::KeyValueStore
+    Properties:
+      Name: lyrcloud-sites-edge
+      Comment: Security and redirect rules per customer host
+
+  # Viewer request on the Edge Functions distribution: the site's rules (infra/cloudfront/site-edge.js),
+  # and the visitor's host and IP copied into headers, because the router's URL needs its own Host header.
   ViewerFunction:
     Type: AWS::CloudFront::Function
     Properties:
       Name: lyrcloud-sites-viewer
       AutoPublish: true
       FunctionConfig:
-        Comment: Copy the visitor's host and IP for the functions router
+        Comment: Site rules, then copy the visitor's host and IP for the functions router
         Runtime: cloudfront-js-2.0
+        KeyValueStoreAssociations:
+          - KeyValueStoreARN: !GetAtt EdgeStore.Arn
       FunctionCode: |
-        function handler(event) {
-          var request = event.request;
-          var host = request.headers.host ? request.headers.host.value : '';
-          request.headers['x-lyr-host'] = { value: host };
-          request.headers['x-lyr-viewer-ip'] = { value: event.viewer.ip };
-          return request;
-        }
+        {{SITE_EDGE_ROUTER}}
+
+  # Viewer request on the customer-origin and cloud-app distributions: the site's rules only.
+  EdgeFunction:
+    Type: AWS::CloudFront::Function
+    Properties:
+      Name: lyrcloud-sites-edge
+      AutoPublish: true
+      FunctionConfig:
+        Comment: IP and bot rules, canonical host and redirects per site
+        Runtime: cloudfront-js-2.0
+        KeyValueStoreAssociations:
+          - KeyValueStoreARN: !GetAtt EdgeStore.Arn
+      FunctionCode: |
+        {{SITE_EDGE}}
+
+  # Viewer response on all three: secure headers for sites that switched them on.
+  HeadersFunction:
+    Type: AWS::CloudFront::Function
+    Properties:
+      Name: lyrcloud-sites-headers
+      AutoPublish: true
+      FunctionConfig:
+        Comment: Secure headers per site
+        Runtime: cloudfront-js-2.0
+        KeyValueStoreAssociations:
+          - KeyValueStoreARN: !GetAtt EdgeStore.Arn
+      FunctionCode: |
+        {{SITE_HEADERS}}
+
+  # The firewall a site can switch on (its tenant overrides the distribution's web ACL with this one):
+  # AWS managed rules for common attacks, SQL injection, known bad inputs and bad IPs, plus a rate limit
+  # per visitor per site. One web ACL for every site keeps the cost flat.
+  Firewall:
+    Type: AWS::WAFv2::WebACL
+    Properties:
+      Name: lyrcloud-sites-firewall
+      Scope: CLOUDFRONT
+      Description: Lyrcloud CDN firewall for customer sites
+      DefaultAction: { Allow: {} }
+      VisibilityConfig: { SampledRequestsEnabled: true, CloudWatchMetricsEnabled: true, MetricName: lyrcloud-sites-firewall }
+      CustomResponseBodies:
+        slow-down:
+          ContentType: TEXT_PLAIN
+          Content: Too many requests. Please wait a moment and try again.
+      Rules:
+        - Name: rate-limit
+          Priority: 0
+          Action:
+            Block:
+              CustomResponse: { ResponseCode: 429, CustomResponseBodyKey: slow-down, ResponseHeaders: [{ Name: retry-after, Value: '60' }] }
+          Statement:
+            RateBasedStatement:
+              Limit: 1000
+              EvaluationWindowSec: 300
+              AggregateKeyType: CUSTOM_KEYS
+              CustomKeys:
+                - IP: {}
+                - Header: { Name: host, TextTransformations: [{ Priority: 0, Type: LOWERCASE }] }
+          VisibilityConfig: { SampledRequestsEnabled: true, CloudWatchMetricsEnabled: true, MetricName: rate-limit }
+        - Name: ip-reputation
+          Priority: 1
+          OverrideAction: { None: {} }
+          Statement: { ManagedRuleGroupStatement: { VendorName: AWS, Name: AWSManagedRulesAmazonIpReputationList } }
+          VisibilityConfig: { SampledRequestsEnabled: true, CloudWatchMetricsEnabled: true, MetricName: ip-reputation }
+        - Name: common
+          Priority: 2
+          OverrideAction: { None: {} }
+          Statement:
+            ManagedRuleGroupStatement:
+              VendorName: AWS
+              Name: AWSManagedRulesCommonRuleSet
+              # Large uploads are normal for many sites; count them instead of blocking.
+              RuleActionOverrides:
+                - Name: SizeRestrictions_BODY
+                  ActionToUse: { Count: {} }
+          VisibilityConfig: { SampledRequestsEnabled: true, CloudWatchMetricsEnabled: true, MetricName: common }
+        - Name: known-bad-inputs
+          Priority: 3
+          OverrideAction: { None: {} }
+          Statement: { ManagedRuleGroupStatement: { VendorName: AWS, Name: AWSManagedRulesKnownBadInputsRuleSet } }
+          VisibilityConfig: { SampledRequestsEnabled: true, CloudWatchMetricsEnabled: true, MetricName: known-bad-inputs }
+        - Name: sql-injection
+          Priority: 4
+          OverrideAction: { None: {} }
+          Statement: { ManagedRuleGroupStatement: { VendorName: AWS, Name: AWSManagedRulesSQLiRuleSet } }
+          VisibilityConfig: { SampledRequestsEnabled: true, CloudWatchMetricsEnabled: true, MetricName: sql-injection }
+
+  # Access logs for traffic statistics (api/domains/stats.mjs): CloudFront standard logging v2, JSON, kept 30 days.
+  CdnLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /lyrcloud/sites/cdn
+      RetentionInDays: 30
+
+  CdnLogDestination:
+    Type: AWS::Logs::DeliveryDestination
+    Properties:
+      Name: lyrcloud-sites-cdn
+      DestinationResourceArn: !GetAtt CdnLogGroup.Arn
+      OutputFormat: json
 
   # Like UseOriginCacheControlHeaders-QueryStrings, but keyed by the visitor's host (x-lyr-host) instead of
   # Host, which must stay the router URL's own.
@@ -91,6 +199,11 @@ Resources:
           Compress: true
           CachePolicyId: 4cc15a8a-d715-48a4-82b8-cc0b614638fe # UseOriginCacheControlHeaders-QueryStrings
           OriginRequestPolicyId: 216adef6-5c7f-47e4-b989-5492eafa07d3 # Managed-AllViewer
+          FunctionAssociations:
+            - EventType: viewer-request
+              FunctionARN: !GetAtt EdgeFunction.FunctionMetadata.FunctionARN
+            - EventType: viewer-response
+              FunctionARN: !GetAtt HeadersFunction.FunctionMetadata.FunctionARN
         # Each tenant brings its own certificate; the distribution only sets how it's served.
         ViewerCertificate:
           CloudFrontDefaultCertificate: true
@@ -131,6 +244,11 @@ Resources:
           Compress: true
           CachePolicyId: 4cc15a8a-d715-48a4-82b8-cc0b614638fe # UseOriginCacheControlHeaders-QueryStrings
           OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac # Managed-AllViewerExceptHostHeader
+          FunctionAssociations:
+            - EventType: viewer-request
+              FunctionARN: !GetAtt EdgeFunction.FunctionMetadata.FunctionARN
+            - EventType: viewer-response
+              FunctionARN: !GetAtt HeadersFunction.FunctionMetadata.FunctionARN
         # Each tenant brings its own certificate; the distribution only sets how it's served.
         ViewerCertificate:
           CloudFrontDefaultCertificate: true
@@ -176,13 +294,60 @@ Resources:
           FunctionAssociations:
             - EventType: viewer-request
               FunctionARN: !GetAtt ViewerFunction.FunctionMetadata.FunctionARN
+            - EventType: viewer-response
+              FunctionARN: !GetAtt HeadersFunction.FunctionMetadata.FunctionARN
         # Each tenant brings its own certificate; the distribution only sets how it's served.
         ViewerCertificate:
           CloudFrontDefaultCertificate: true
           SslSupportMethod: sni-only
           MinimumProtocolVersion: TLSv1.2_2021
 
+  ProxyLogSource:
+    Type: AWS::Logs::DeliverySource
+    Properties:
+      Name: lyrcloud-sites-proxy
+      LogType: ACCESS_LOGS
+      ResourceArn: !Sub 'arn:aws:cloudfront::${AWS::AccountId}:distribution/${ProxyDistribution}'
+
+  ProxyLogDelivery:
+    Type: AWS::Logs::Delivery
+    Properties:
+      DeliverySourceName: !Ref ProxyLogSource
+      DeliveryDestinationArn: !GetAtt CdnLogDestination.Arn
+
+  FunctionLogSource:
+    Type: AWS::Logs::DeliverySource
+    Properties:
+      Name: lyrcloud-sites-function
+      LogType: ACCESS_LOGS
+      ResourceArn: !Sub 'arn:aws:cloudfront::${AWS::AccountId}:distribution/${FunctionDistribution}'
+
+  FunctionLogDelivery:
+    Type: AWS::Logs::Delivery
+    Properties:
+      DeliverySourceName: !Ref FunctionLogSource
+      DeliveryDestinationArn: !GetAtt CdnLogDestination.Arn
+
+  AppLogSource:
+    Type: AWS::Logs::DeliverySource
+    Properties:
+      Name: lyrcloud-sites-app
+      LogType: ACCESS_LOGS
+      ResourceArn: !Sub 'arn:aws:cloudfront::${AWS::AccountId}:distribution/${AppDistribution}'
+
+  AppLogDelivery:
+    Type: AWS::Logs::Delivery
+    Properties:
+      DeliverySourceName: !Ref AppLogSource
+      DeliveryDestinationArn: !GetAtt CdnLogDestination.Arn
+
 Outputs:
+  EdgeStoreArn:
+    Value: !GetAtt EdgeStore.Arn
+  FirewallArn:
+    Value: !GetAtt Firewall.Arn
+  CdnLogGroupName:
+    Value: !Ref CdnLogGroup
   ProxyDistributionId:
     Value: !Ref ProxyDistribution
   FunctionDistributionId:

@@ -252,6 +252,9 @@ function sidebar(route) {
         ['overview', 'Overview', icons.overview],
         ['dns', 'DNS', icons.dns],
         ['cdn', 'CDN & HTTPS', icons.caching],
+        ['security', 'Security & rules', icons.security],
+        ['email', 'Email', '✉'],
+        ['analytics', 'Traffic', icons.analytics],
       ].map(([tab, label, icon]) => [`#/zones/${encodeURIComponent(zone.name)}/${tab}`, label, icon, route.tab === tab])
     : [];
 
@@ -721,6 +724,9 @@ function sitesAfterRender(route) {
   if (route.view !== 'zone') return;
   if ((sites.detailFor !== route.zone || (!sites.detail && !sites.detailError)) && !sites.loadingDetail) loadSite(route.zone);
   if (route.tab === 'cdn' && !sites.fns && !sites.fnsLoading) loadMyFunctions();
+  if (route.tab === 'email' && sites.mailFor !== route.zone && !sites.mailLoading) loadSiteMail(route.zone);
+  const range = route.params?.get('range') || '7d';
+  if (route.tab === 'analytics' && (sites.statsFor !== `${route.zone}|${range}`) && !sites.statsLoading) loadSiteStats(route.zone, range);
   // Name servers and CDN changes move on by themselves; keep the page fresh meanwhile.
   const site = sites.detail;
   if (site && site.domain === route.zone && (site.status !== 'active' || (site.cdn && site.cdn.status !== 'live' && site.cdn.status !== 'error'))) {
@@ -786,14 +792,15 @@ const siteViews = {
     const editable = records.filter((record) => !record.managed);
     return `
       ${pageHead('DNS records', `Live records for <b>${esc(site.domain)}</b> on Lyrcloud DNS.`)}
-      ${site.status !== 'active' && !site.registered ? '<p class="notice">These records go live once the domain’s nameservers point at Lyrcloud.</p>' : ''}
+      ${site.status !== 'active' ? '<p class="notice">These records go live once the domain’s nameservers point at Lyrcloud.</p>' : ''}
       <section class="panel">${recordEditor(editable)}</section>
+      ${dnssecPanel(site)}
       ${managed.length ? `
         <section class="panel">
           <div class="panel-head"><h2>Managed by Lyrcloud</h2></div>
-          <p class="muted small">The CDN serves these names, and the certificate records keep HTTPS renewing. Turn the CDN off to change them.</p>
+          <p class="muted small">The CDN serves these names, aliases point at AWS services, and the certificate records keep HTTPS renewing.</p>
           <div class="table-scroll"><table class="table"><thead><tr><th>Type</th><th>Name</th><th>Value</th><th>For</th></tr></thead>
-          <tbody>${managed.map((record) => `<tr><td><span class="type-tag">${record.type}</span></td><td class="mono">${esc(record.label)}</td><td class="mono wrap">${record.values.map(esc).join('<br>')}</td><td>${record.managed === 'cdn' ? 'CDN' : 'HTTPS certificate'}</td></tr>`).join('')}</tbody></table></div>
+          <tbody>${managed.map((record) => `<tr><td><span class="type-tag">${record.type}</span></td><td class="mono">${esc(record.label)}</td><td class="mono wrap">${record.values.map(esc).join('<br>')}</td><td>${record.managed === 'cdn' ? 'CDN' : record.managed === 'alias' ? 'Alias (copied)' : 'HTTPS certificate'}</td></tr>`).join('')}</tbody></table></div>
         </section>` : ''}`;
   },
 
@@ -853,6 +860,176 @@ const siteViews = {
       </section>` : '';
     return `${head}${status}${form}${purge}`;
   },
+};
+
+// ---- site security, email forwarding, DNSSEC and traffic (api/domains/edge.mjs, mail.mjs, dnssec.mjs, stats.mjs)
+
+const COUNTRY_HINT = 'Two-letter codes, like CN, RU, KP';
+const cdnLiveNote = (site) => (site.cdn?.status === 'live' ? '' : `<p class="notice">These rules run on the Lyrcloud CDN, so they apply once it’s on for ${esc(site.domain)}. <a class="link" href="#/zones/${encodeURIComponent(site.domain)}/cdn">Set up the CDN</a></p>`);
+const redirectLines = (rules) => (rules || []).map((rule) => `${rule.from} ${rule.to}${rule.status === 301 ? '' : ` ${rule.status}`}`).join('\n');
+
+siteViews.security = (site) => {
+  const p = site.protect;
+  const f = site.features || {};
+  const head = pageHead('Security & rules', `Firewall, bot and IP rules, redirects and secure headers for <b>${esc(site.domain)}</b>`);
+  if (!f.edge) return `${head}<section class="panel"><p class="muted">Security rules are being switched on. Check back shortly.</p></section>`;
+  const ipMode = p.ips.allow.length ? 'allow' : 'block';
+  const ipList = (ipMode === 'allow' ? p.ips.allow : p.ips.block).join('\n');
+  return `
+    ${head}
+    ${cdnLiveNote(site)}
+    <form class="stack" data-form="site-protect">
+      <section class="panel">
+        <div class="panel-head"><h2>Firewall</h2>${p.firewall === 'on' ? '<span class="status ok">● On</span>' : '<span class="status">Off</span>'}</div>
+        <label class="check-row"><input type="checkbox" name="firewall"${p.firewall === 'on' ? ' checked' : ''}${f.firewall ? '' : ' disabled'} /> Block common attacks (SQL injection, cross-site scripting, Log4Shell, known bad IPs) with AWS WAF managed rules, and limit each visitor to 1,000 requests per 5 minutes</label>
+        <label class="check-row"><input type="checkbox" name="bots"${p.bots === 'block' ? ' checked' : ''} /> Refuse automated tools (curl, scripts, headless browsers). Search engines that use a browser user agent still get through.</label>
+        <label class="check-row"><input type="checkbox" name="headers"${p.headers ? ' checked' : ''} /> Add secure headers: HSTS, nosniff, frame and referrer policies (headers your site sends itself are kept)</label>
+      </section>
+      <section class="panel">
+        <div class="panel-head"><h2>IP addresses</h2></div>
+        <div class="field-grid">
+          <label class="field">Rule<select name="ipMode"><option value="block"${ipMode === 'block' ? ' selected' : ''}>Block these addresses</option><option value="allow"${ipMode === 'allow' ? ' selected' : ''}>Allow only these addresses</option></select></label>
+          <label class="field">Addresses or ranges, one per line<textarea name="ips" rows="3" class="mono" placeholder="203.0.113.7&#10;198.51.100.0/24&#10;2001:db8::/32">${esc(ipList)}</textarea></label>
+        </div>
+      </section>
+      <section class="panel">
+        <div class="panel-head"><h2>Countries</h2></div>
+        <div class="field-grid">
+          <label class="field">Rule<select name="countryMode"><option value="off"${p.countries.mode === 'off' ? ' selected' : ''}>No country rules</option><option value="block"${p.countries.mode === 'block' ? ' selected' : ''}>Block visitors from</option><option value="allow"${p.countries.mode === 'allow' ? ' selected' : ''}>Allow only visitors from</option></select></label>
+          <label class="field">Countries<input name="countries" class="mono" placeholder="${COUNTRY_HINT}" value="${esc(p.countries.list.join(', '))}" /></label>
+        </div>
+      </section>
+      <section class="panel">
+        <div class="panel-head"><h2>Redirects</h2></div>
+        <label class="field">Main address<select name="canonical"><option value="off"${p.canonical === 'off' ? ' selected' : ''}>Serve both ${esc(site.domain)} and www</option><option value="www"${p.canonical === 'www' ? ' selected' : ''}>Send ${esc(site.domain)} to www.${esc(site.domain)}</option><option value="apex"${p.canonical === 'apex' ? ' selected' : ''}>Send www.${esc(site.domain)} to ${esc(site.domain)}</option></select></label>
+        <label class="field">Path redirects, one per line: <code>from to [301|302|307|308]</code>. End both with <code>*</code> to keep the rest of the path.
+          <textarea name="redirects" rows="4" class="mono" placeholder="/old-page /new-page&#10;/blog/* https://blog.example.com/* 302">${esc(redirectLines(p.redirects))}</textarea></label>
+      </section>
+      <p class="form-error" hidden></p>
+      <div class="row"><button class="btn primary" type="submit">Save rules</button></div>
+      <p class="muted small">Rules reach every CloudFront edge location within a minute. Blocked visitors see a short “Access denied” page; rate-limited ones get 429 Too Many Requests.</p>
+    </form>`;
+};
+
+async function loadSiteMail(name) {
+  sites.mailLoading = true;
+  sites.mailFor = name;
+  try {
+    sites.mail = await domainsApi(`/domains/sites/${encodeURIComponent(name)}/email`);
+    sites.mailError = '';
+  } catch (error) {
+    sites.mail = null;
+    sites.mailError = error.message;
+  }
+  sites.mailLoading = false;
+  if (currentRoute?.view === 'zone' && currentRoute.zone === name) render();
+}
+
+siteViews.email = (site) => {
+  const head = pageHead('Email', `Forward mail sent to <b>@${esc(site.domain)}</b> to an inbox you already use`);
+  if (!site.features?.email) return `${head}<section class="panel"><p class="muted">Email forwarding is being switched on. Check back shortly.</p></section>`;
+  if (sites.mailError && sites.mailFor === site.domain) return `${head}<section class="panel"><p class="form-error">${esc(sites.mailError)}</p></section>`;
+  const data = sites.mailFor === site.domain ? sites.mail : null;
+  if (!data) return `${head}<section class="panel"><p class="muted">Loading…</p></section>`;
+  const { email, destinations } = data;
+  const confirmed = destinations.filter((d) => d.confirmed);
+  const routes = email.routes.map((route) => `${route.local} ${route.to}`).join('\n') || (confirmed[0] ? `hello ${confirmed[0].address}\n* ${confirmed[0].address}` : '');
+  const badge = email.status === 'on' ? '<span class="status ok">● Forwarding</span>' : email.status === 'setting-up' ? '<span class="status pending">◌ Setting up</span>' : '<span class="status">Off</span>';
+  return `
+    ${head}
+    ${site.status !== 'active' ? '<p class="notice">Forwarding works once the domain’s nameservers point at Lyrcloud.</p>' : ''}
+    <section class="panel">
+      <div class="panel-head"><h2>Where mail goes</h2>${badge}</div>
+      ${email.message ? `<p class="muted">${esc(email.message)}</p>` : ''}
+      <form class="stack" data-form="site-email">
+        <label class="field">One address per line: <code>name destination</code>. Use <code>*</code> to catch every other address.
+          <textarea name="routes" rows="4" class="mono" placeholder="hello you@gmail.com&#10;* you@gmail.com">${esc(routes)}</textarea></label>
+        <label class="check-row"><input type="checkbox" name="replaceMx" /> Replace the domain’s current mail servers (needed if it already receives mail elsewhere)</label>
+        <p class="form-error" hidden></p>
+        <div class="row">
+          <button class="btn primary" type="submit"${confirmed.length ? '' : ' disabled'}>${email.status === 'off' ? 'Turn on forwarding' : 'Save'}</button>
+          ${email.status !== 'off' ? '<button class="btn danger" type="button" data-action="site-email-off">Turn off</button>' : ''}
+        </div>
+        ${confirmed.length ? '' : '<p class="muted small">Add and confirm a destination below first.</p>'}
+      </form>
+    </section>
+    <section class="panel">
+      <div class="panel-head"><h2>Destinations</h2></div>
+      <ul class="ns-list">${destinations.map((d) => `<li><code>${esc(d.address)}</code> ${d.confirmed ? '<span class="status ok">● Confirmed</span>' : '<span class="status pending">◌ Waiting for the link to be clicked</span>'}
+        ${d.confirmed ? '' : `<button class="btn small" data-action="site-email-resend" data-value="${esc(d.address)}">Send again</button>`}
+        <button class="btn small" data-action="site-email-remove" data-value="${esc(d.address)}">Remove</button></li>`).join('') || '<li class="muted">None yet.</li>'}</ul>
+      <form class="row" data-form="site-email-destination">
+        <input name="address" type="email" class="grow" placeholder="you@gmail.com" required aria-label="Destination address" />
+        <button class="btn" type="submit">Add destination</button>
+      </form>
+      <p class="muted small">We e-mail each destination a confirmation link, so nobody can forward mail to an inbox that didn’t ask for it. Forwarded mail comes from forwarding@${esc(site.domain)} with the sender as Reply-To; spam and viruses are dropped.</p>
+    </section>`;
+};
+
+function dnssecPanel(site) {
+  if (!site.features?.dnssec) return '';
+  const d = site.dnssec || { status: 'off' };
+  const labels = { off: ['', 'Off'], signing: ['pending', 'Signing the zone…'], publishing: ['pending', 'Publishing at the registry…'], 'waiting-ds': ['pending', 'Waiting for the DS record'], on: ['ok', 'On'], unpublishing: ['pending', 'Turning off…'], 'remove-ds': ['pending', 'Remove the DS record'] };
+  const [cls, label] = labels[d.status] || ['pending', d.status];
+  const ds = d.ds ? `<dl class="facts"><dt>Key tag</dt><dd class="mono">${d.ds.keyTag}</dd><dt>Algorithm</dt><dd class="mono">${d.ds.algorithm} (ECDSA P-256)</dd><dt>Digest type</dt><dd class="mono">${d.ds.digestType} (SHA-256)</dd><dt>Digest</dt><dd class="mono wrap">${esc(d.ds.digest)} <button class="btn small" data-action="copy" data-value="${esc(d.ds.digest)}">Copy</button></dd></dl>` : '';
+  const busy = !['off', 'on', 'waiting-ds'].includes(d.status);
+  return `
+    <section class="panel">
+      <div class="panel-head"><h2>DNSSEC</h2><span class="status ${cls}">${cls === 'ok' ? '●' : '◌'} ${esc(label)}</span></div>
+      <p class="muted">Signs ${esc(site.domain)}’s DNS answers so resolvers can tell they weren’t tampered with.${site.registered ? ' Lyrcloud publishes the DS record at the registry for you.' : ' Once the zone is signed, add the DS record below at your registrar.'}</p>
+      ${d.message ? `<p>${esc(d.message)}</p>` : ''}
+      ${['waiting-ds', 'remove-ds'].includes(d.status) || (d.status === 'on' && !site.registered) ? ds : ''}
+      ${site.status !== 'active' ? '<p class="muted small">Available once the nameservers point at Lyrcloud.</p>'
+        : d.status === 'off' ? '<button class="btn primary" data-action="site-dnssec" data-value="on">Turn on DNSSEC</button>'
+          : `<button class="btn danger" data-action="site-dnssec" data-value="off"${busy ? ' disabled' : ''}>Turn off DNSSEC</button>`}
+    </section>`;
+}
+
+async function loadSiteStats(name, range) {
+  sites.statsLoading = true;
+  sites.statsFor = `${name}|${range}`;
+  try {
+    sites.stats = (await domainsApi(`/domains/sites/${encodeURIComponent(name)}/stats?range=${encodeURIComponent(range)}`)).stats;
+    sites.statsError = '';
+  } catch (error) {
+    sites.stats = null;
+    sites.statsError = error.message;
+  }
+  sites.statsLoading = false;
+  if (currentRoute?.view === 'zone' && currentRoute.zone === name) render();
+}
+
+const bytesText = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(2)} GB` : n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : n >= 1e3 ? `${(n / 1e3).toFixed(1)} KB` : `${n} B`);
+
+siteViews.analytics = (site, route) => {
+  const range = route.params?.get('range') || '7d';
+  const tabs = [['24h', 'Last 24 hours'], ['7d', '7 days'], ['30d', '30 days']].map(([key, label]) => `<a class="btn small${key === range ? ' primary' : ''}" href="#/zones/${encodeURIComponent(site.domain)}/analytics?range=${key}">${label}</a>`).join('');
+  const head = pageHead('Traffic', `Requests to <b>${esc(site.domain)}</b> through the Lyrcloud CDN`, `<div class="row">${tabs}</div>`);
+  if (!site.features?.stats) return `${head}<section class="panel"><p class="muted">Traffic statistics are being switched on. Check back shortly.</p></section>`;
+  if (site.cdn?.status !== 'live') return `${head}<section class="panel callout"><p>Traffic is counted for sites on the Lyrcloud CDN. <a class="link" href="#/zones/${encodeURIComponent(site.domain)}/cdn">Turn on the CDN</a> to see visitors, bandwidth and cache hits.</p></section>`;
+  if (sites.statsError && sites.statsFor === `${site.domain}|${range}`) return `${head}<section class="panel"><p class="form-error">${esc(sites.statsError)}</p></section>`;
+  const stats = sites.statsFor === `${site.domain}|${range}` ? sites.stats : null;
+  if (!stats) return `${head}<section class="panel"><p class="muted">Counting requests…</p></section>`;
+  const max = Math.max(1, ...stats.series.map((point) => point.requests));
+  const stat = (label, value) => `<div class="stat"><span>${label}</span><strong>${value}</strong></div>`;
+  const table = (title, rowsHtml) => `<section class="panel"><div class="panel-head"><h2>${title}</h2></div>${rowsHtml || '<p class="muted">No requests yet.</p>'}</section>`;
+  return `
+    ${head}
+    <div class="stat-grid">
+      ${stat('Requests', stats.requests.toLocaleString())}
+      ${stat('Bandwidth', bytesText(stats.bytes))}
+      ${stat('Served from cache', stats.cacheHitRate === null ? '—' : `${Math.round(stats.cacheHitRate * 100)}%`)}
+      ${stat('Errors (4xx / 5xx)', `${stats.status['4xx'].toLocaleString()} / ${stats.status['5xx'].toLocaleString()}`)}
+    </div>
+    <section class="panel">
+      <div class="panel-head"><h2>Requests over time</h2></div>
+      ${stats.series.length ? `<ul class="bars">${stats.series.map((point) => `<li><span>${esc(range === '24h' ? String(point.at).slice(11, 16) : String(point.at).slice(5, 10))}</span><span class="bar" aria-hidden="true"><i style="width:${(point.requests / max) * 100}%"></i></span><b>${point.requests.toLocaleString()}</b></li>`).join('')}</ul>` : '<p class="muted">No requests in this period.</p>'}
+    </section>
+    <div class="grid-2">
+      ${table('Top pages', stats.paths.length ? `<ul class="bars">${stats.paths.map((row) => `<li><span class="mono">${esc(row.path)}</span><b>${row.requests.toLocaleString()}</b></li>`).join('')}</ul>` : '')}
+      ${table('Top countries', stats.countries.length ? `<ul class="bars">${stats.countries.map((row) => `<li><span>${esc(row.country)}</span><b>${row.requests.toLocaleString()}</b></li>`).join('')}</ul>` : '')}
+    </div>
+    <p class="muted small">From the CDN’s access logs, kept 30 days. Figures can trail live traffic by a few minutes.</p>`;
 };
 
 // ------------------------------------------------------------------ admin console
@@ -1535,6 +1712,8 @@ function domainsAfterRender(route) {
     }
   }
   if (route.view === 'domain' && (domains.detailFor !== route.domain || (!domains.detail && !domains.detailError)) && !domains.loadingDetail) loadDomainDetail(route.domain);
+  if (route.view === 'domain' && domains.detail?.domain?.domain === route.domain && domains.detail.domain.dnsMove?.status === 'prepared'
+    && domains.moveSite?.domain !== route.domain && !domains.moveLoading) loadMoveSite(route.domain);
   // Registrations finish within minutes; keep the page fresh while one is under way.
   const status = domains.detail?.domain?.status;
   const confirming = status === 'awaiting_payment' && route.params.get('paid');
@@ -1760,12 +1939,13 @@ function domainView(route) {
           ${findSite(item.domain) ? `<a class="link" href="#/zones/${encodeURIComponent(item.domain)}/overview">CDN & HTTPS for this domain →</a>` : ''}
         </section>
       </div>
-      ${item.lyrcloudDns ? `
+      ${dnsMovePanel(item)}
+      ${item.lyrcloudDns && item.dnsMove?.status !== 'prepared' ? `
         <section class="panel">
           <div class="panel-head"><h2>DNS records</h2><span class="muted">Live on Lyrcloud DNS</span></div>
           ${recordEditor(detail.records || [])}
         </section>`
-        : '<section class="panel"><p class="muted">This domain uses the DNS it had before the transfer. Manage records with your DNS provider.</p></section>'}` : ''}
+        : ''}` : ''}
     ${detail.orders.length ? `
       <section class="panel">
         <div class="panel-head"><h2>Payments</h2></div>
@@ -1774,6 +1954,51 @@ function domainView(route) {
           <tbody>${detail.orders.map((order) => `<tr><td>${shortDate(order.createdAt)}</td><td>${esc(order.action)}${order.auto ? ' (auto)' : ''} · ${order.years} yr</td><td>${money(order.amount)}</td><td>${esc(order.status)}${order.failureReason ? ` <span class="muted">${esc(order.failureReason)}</span>` : ''}</td></tr>`).join('')}</tbody>
         </table></div>
       </section>` : ''}`;
+}
+
+// Moving a domain registered here onto Lyrcloud DNS (Route 53): copy the records, check them, then switch the
+// name servers at the registrar (api/domains/index.mjs dnsMove).
+function dnsMovePanel(item) {
+  const move = item.dnsMove;
+  if (move?.status === 'switched') {
+    if (Date.now() - new Date(move.at).getTime() > 3 * DAY) return '';
+    return `<section class="panel callout"><h2>Moved to Lyrcloud DNS</h2><p>The name servers changed on ${formatDate(move.at)}. The registry publishes them within minutes; resolvers that cached the old ones catch up within 48 hours. Both answer the same records meanwhile, so nothing goes down.</p>
+      <a class="btn" href="#/zones/${encodeURIComponent(item.domain)}/overview">Security, CDN, email and more for ${esc(item.domain)} →</a></section>`;
+  }
+  if (!item.canMoveDns) return '';
+  const elsewhere = item.dnsProvider === 'dna' ? 'the registrar’s basic DNS' : `${esc((item.nameservers[0] || '').split('.').slice(-2).join('.') || 'another provider')}`;
+  if (move?.status !== 'prepared') {
+    return `
+      <section class="panel callout">
+        <div class="panel-head"><h2>Use Lyrcloud DNS</h2><span class="status">DNS at ${elsewhere}</span></div>
+        <p>Run ${esc(item.domain)}’s DNS here too, and unlock the CDN, firewall, redirects, email forwarding, DNSSEC and traffic statistics. First we copy every record we can find into Lyrcloud DNS. You check the copy, then switch with one click. Nothing changes until you do.</p>
+        <button class="btn primary" data-action="dns-move-prepare">Copy the records</button>
+      </section>`;
+  }
+  const copy = domains.moveSite?.domain === item.domain ? domains.moveSite : null;
+  const rows = copy ? (copy.records || []).map((record) => `<tr><td><span class="type-tag">${esc(record.type)}</span></td><td class="mono">${esc(record.label)}</td><td class="mono wrap">${record.values.map(esc).join('<br>')}</td></tr>`).join('') : '';
+  return `
+    <section class="panel callout">
+      <div class="panel-head"><h2>Check the copy, then switch</h2><span class="status pending">◌ Not switched yet</span></div>
+      <p>These records are ready on Lyrcloud DNS. Compare them with your current DNS provider, especially mail (MX, SPF, DKIM). A provider can’t be read in full from outside, so add anything missing first: <a class="link" href="#/zones/${encodeURIComponent(item.domain)}/dns">edit the copy</a>.</p>
+      ${copy ? `<div class="table-scroll"><table class="table"><thead><tr><th>Type</th><th>Name</th><th>Value</th></tr></thead><tbody>${rows || '<tr><td colspan="3" class="muted">No records were found.</td></tr>'}</tbody></table></div>` : '<p class="muted">Loading the copy…</p>'}
+      <div class="row">
+        <button class="btn primary" data-action="dns-move-switch"${domains.moveConfirm ? ' data-confirmed="1"' : ''}>${domains.moveConfirm ? 'Click again to switch the name servers' : 'Switch to Lyrcloud DNS'}</button>
+        <button class="btn" data-action="dns-move-cancel">Cancel</button>
+      </div>
+      <p class="muted small">Switching replaces the name servers at the registrar with Lyrcloud’s. Any DNSSEC record is removed first so the domain can’t go dark; you can turn DNSSEC on again here afterwards.</p>
+    </section>`;
+}
+
+async function loadMoveSite(name) {
+  domains.moveLoading = true;
+  try {
+    domains.moveSite = (await domainsApi(`/domains/sites/${encodeURIComponent(name)}`)).site;
+  } catch (error) {
+    toast(error.message);
+  }
+  domains.moveLoading = false;
+  if (currentRoute?.view === 'domain' && currentRoute.domain === name) render();
 }
 
 // The record form and table, shared by domains and subdomains.
@@ -2284,6 +2509,58 @@ const domainChangeActions = {
       toast(error.message);
     }
     target.disabled = false;
+  },
+  'dns-move-prepare': async (target) => {
+    target.disabled = true;
+    target.textContent = 'Copying records…';
+    try {
+      const { site } = await domainsApi(`/domains/${encodeURIComponent(currentRoute.domain)}/dns-move`, { method: 'POST', body: JSON.stringify({ step: 'prepare' }) });
+      domains.moveSite = site;
+      domains.moveConfirm = false;
+      sites.list = null;
+      await loadDomainDetail(currentRoute.domain);
+      toast(`Copied ${site.records?.length || 0} records. Check them, then switch.`);
+    } catch (error) {
+      target.disabled = false;
+      target.textContent = 'Copy the records';
+      toast(error.message);
+    }
+  },
+  'dns-move-switch': async (target) => {
+    if (!target.dataset.confirmed) {
+      domains.moveConfirm = true;
+      render();
+      return;
+    }
+    target.disabled = true;
+    target.textContent = 'Switching…';
+    try {
+      await domainsApi(`/domains/${encodeURIComponent(currentRoute.domain)}/dns-move`, { method: 'POST', body: JSON.stringify({ step: 'switch' }) });
+      domains.moveConfirm = false;
+      domains.moveSite = null;
+      sites.list = null;
+      await loadDomainDetail(currentRoute.domain);
+      toast('Switched. Lyrcloud DNS takes over as the registry publishes the change.');
+    } catch (error) {
+      target.disabled = false;
+      domains.moveConfirm = false;
+      render();
+      toast(error.message);
+    }
+  },
+  'dns-move-cancel': async (target) => {
+    target.disabled = true;
+    try {
+      await domainsApi(`/domains/${encodeURIComponent(currentRoute.domain)}/dns-move`, { method: 'POST', body: JSON.stringify({ step: 'cancel' }) });
+      domains.moveSite = null;
+      domains.moveConfirm = false;
+      sites.list = null;
+      await loadDomainDetail(currentRoute.domain);
+      toast('Called off. The copy was deleted and nothing changed.');
+    } catch (error) {
+      target.disabled = false;
+      toast(error.message);
+    }
   },
   'domain-verify-email': async (target) => {
     target.disabled = true;
@@ -3618,6 +3895,49 @@ const clickActions = {
     }
     target.disabled = false;
   },
+  'site-dnssec': async (target) => {
+    target.disabled = true;
+    try {
+      sites.detail = { ...sites.detail, ...(await domainsApi(`/domains/sites/${encodeURIComponent(currentRoute.zone)}/dnssec`, { method: 'PUT', body: JSON.stringify({ enabled: target.dataset.value === 'on' }) })).site };
+      toast(target.dataset.value === 'on' ? 'Signing the zone. This takes a few minutes.' : 'Turning DNSSEC off safely. This takes about a day.');
+      render();
+    } catch (error) {
+      target.disabled = false;
+      toast(error.message);
+    }
+  },
+  'site-email-off': async (target) => {
+    target.disabled = true;
+    try {
+      sites.mail = await domainsApi(`/domains/sites/${encodeURIComponent(currentRoute.zone)}/email`, { method: 'PUT', body: JSON.stringify({ enabled: false }) });
+      toast('Forwarding is off. The previous mail servers are back.');
+      render();
+    } catch (error) {
+      target.disabled = false;
+      toast(error.message);
+    }
+  },
+  'site-email-resend': async (target) => {
+    target.disabled = true;
+    try {
+      await domainsApi(`/domains/sites/${encodeURIComponent(currentRoute.zone)}/email/destinations`, { method: 'POST', body: JSON.stringify({ address: target.dataset.value }) });
+      toast('Sent again. Check the spam folder too.');
+    } catch (error) {
+      toast(error.message);
+    }
+    target.disabled = false;
+  },
+  'site-email-remove': async (target) => {
+    target.disabled = true;
+    try {
+      const result = await domainsApi(`/domains/sites/${encodeURIComponent(currentRoute.zone)}/email/destinations?address=${encodeURIComponent(target.dataset.value)}`, { method: 'DELETE' });
+      sites.mail = { ...sites.mail, ...result };
+      render();
+    } catch (error) {
+      target.disabled = false;
+      toast(error.message);
+    }
+  },
   'site-cdn-off': async (target) => {
     if (!confirmed(target, 'Turn off the CDN? Traffic goes straight to your server again.')) return;
     target.disabled = true;
@@ -4013,6 +4333,58 @@ const formActions = {
     } catch (error) {
       button.disabled = false;
       showFormError(form, error.message);
+    }
+  },
+  'site-protect': async (form, data) => {
+    const lines = (text) => String(text || '').split(/[\n,]+/).map((v) => v.trim()).filter(Boolean);
+    const ips = lines(data.get('ips'));
+    const redirects = String(data.get('redirects') || '').split('\n').map((line) => line.trim()).filter(Boolean).map((line) => {
+      const [from, to, status] = line.split(/\s+/);
+      return { from, to, status: status ? Number(status) : 301 };
+    });
+    const body = {
+      firewall: data.get('firewall') ? 'on' : 'off',
+      bots: data.get('bots') ? 'block' : 'off',
+      headers: Boolean(data.get('headers')),
+      ips: data.get('ipMode') === 'allow' ? { allow: ips, block: [] } : { block: ips, allow: [] },
+      countries: { mode: data.get('countryMode'), list: lines(data.get('countries')) },
+      canonical: data.get('canonical'),
+      redirects,
+    };
+    const button = form.querySelector('[type="submit"]');
+    button.disabled = true;
+    try {
+      sites.detail = { ...sites.detail, ...(await domainsApi(`/domains/sites/${encodeURIComponent(currentRoute.zone)}/protect`, { method: 'PUT', body: JSON.stringify(body) })).site };
+      toast('Rules saved. They reach every edge location within a minute.');
+      render();
+    } catch (error) {
+      button.disabled = false;
+      showFormError(form, error.message);
+    }
+  },
+  'site-email': async (form, data) => {
+    const routes = String(data.get('routes') || '').split('\n').map((line) => line.trim()).filter(Boolean).map((line) => {
+      const [local, to] = line.split(/\s+/);
+      return { local: String(local || '').replace(/@.*$/, ''), to };
+    });
+    const button = form.querySelector('[type="submit"]');
+    button.disabled = true;
+    try {
+      sites.mail = await domainsApi(`/domains/sites/${encodeURIComponent(currentRoute.zone)}/email`, { method: 'PUT', body: JSON.stringify({ enabled: true, routes, replaceMx: Boolean(data.get('replaceMx')) }) });
+      toast(sites.mail.email.status === 'on' ? 'Forwarding is on' : 'Setting up forwarding. It’s ready in a few minutes.');
+      render();
+    } catch (error) {
+      button.disabled = false;
+      showFormError(form, error.message);
+    }
+  },
+  'site-email-destination': async (form, data) => {
+    try {
+      sites.mail = { ...sites.mail, ...(await domainsApi(`/domains/sites/${encodeURIComponent(currentRoute.zone)}/email/destinations`, { method: 'POST', body: JSON.stringify({ address: data.get('address') }) })) };
+      toast('Sent a confirmation link. Click it, then come back.');
+      render();
+    } catch (error) {
+      toast(error.message);
     }
   },
   'purge-urls': async (form, data) => {

@@ -38,6 +38,10 @@ import {
 import { ACMClient, DeleteCertificateCommand, DescribeCertificateCommand, RequestCertificateCommand } from '@aws-sdk/client-acm';
 import { DeleteCommand, GetCommand, PutCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { cleanDomain, fromRecordSet, recordError, recordName, route53RecordSet } from './rules.mjs';
+import { cleanProtect, DEFAULT_PROTECT, EdgeError, tenantCustomizations, writeEdge } from './edge.mjs';
+import { DnssecError } from './dnssec.mjs';
+import { MailError } from './mail.mjs';
+import { siteStats, STATS_RANGES } from './stats.mjs';
 
 export const route53 = new Route53Client({ region: 'us-east-1' });
 export const cloudfront = new CloudFrontClient({ region: 'us-east-1' });
@@ -84,8 +88,16 @@ export async function delegatedTo(domain, nameservers) {
   }
 }
 
-// The records `domain` answers today for the common names, as our record sets, for pre-filling its zone.
-export async function currentRecords(domain) {
+// A label nobody creates: whatever it answers comes from a wildcard record.
+const PROBE_LABEL = 'lyr-probe-7c3f2a';
+const sameValues = (a, b) => a.type === b.type && a.values.length === b.values.length && a.values.every((v) => b.values.includes(v));
+
+// The records `domain` answers today for the common names (and `extraLabels`), as our record sets, for
+// pre-filling its zone. Wildcards (*, *._domainkey) are found with a probe name, and names that only answer
+// because of them are left to the wildcard. A "flattened" apex (Cloudflare answers the apex with the IPs of
+// a CNAME target) that matches www's CloudFront target becomes an alias, since those IPs change. CAA
+// records come across as they are.
+export async function currentRecords(domain, { extraLabels = [] } = {}) {
   const r = publicResolver();
   const tryResolve = async (fn) => {
     try {
@@ -108,14 +120,61 @@ export async function currentRecords(domain) {
     if (txt.length) sets.push({ type: 'TXT', name: label, values: txt.map((parts) => parts.join('')), ttl: 300 });
     return sets;
   };
-  const sets = (await Promise.all(['@', ...IMPORT_LABELS].map(lookup))).flat();
-  return sets.filter((set) => !recordError(set, domain));
+  const labels = [...new Set(['@', ...IMPORT_LABELS, ...extraLabels])];
+  const [found, wildAll, wildDkim, caa] = await Promise.all([
+    Promise.all(labels.map(async (label) => [label, await lookup(label)])),
+    lookup(PROBE_LABEL),
+    lookup(`${PROBE_LABEL}._domainkey`),
+    tryResolve(() => r.resolveCaa(domain)),
+  ]);
+  const wildcards = [
+    ...wildAll.map((set) => ({ ...set, name: '*' })),
+    ...wildDkim.filter((set) => !wildAll.some((w) => sameValues(w, set))).map((set) => ({ ...set, name: '*._domainkey' })),
+  ];
+  const coveredBy = (label, set) => wildcards.some((w) => sameValues(w, set) && (w.name === '*' || (w.name === '*._domainkey' && label.endsWith('._domainkey'))));
+  const sets = [];
+  for (const [label, list] of found) for (const set of list) if (label === '@' || !coveredBy(label, set)) sets.push(set);
+  sets.push(...wildcards);
+
+  // A flattened apex: its addresses are those of www's CloudFront target, so alias the apex to it.
+  const www = sets.find((set) => set.name === 'www' && set.type === 'CNAME');
+  const target = www?.values[0]?.toLowerCase().replace(/\.$/, '');
+  if (target?.endsWith('.cloudfront.net')) {
+    const targetA = await tryResolve(() => r.resolve4(target));
+    const apexA = sets.find((set) => set.name === '@' && set.type === 'A');
+    if (apexA && apexA.values.some((ip) => targetA.includes(ip))) {
+      for (const type of ['A', 'AAAA']) {
+        const index = sets.findIndex((set) => set.name === '@' && set.type === type);
+        if (index !== -1) sets.splice(index, 1);
+        sets.push({ type, name: '@', alias: target });
+      }
+    }
+  }
+  const valid = sets.filter((set) => set.alias || !recordError(set, domain));
+  if (caa.length) {
+    valid.push({ type: 'CAA', name: '@', raw: caa.map((c) => `${c.critical ? 128 : 0} ${c.issue !== undefined ? 'issue' : c.issuewild !== undefined ? 'issuewild' : 'iodef'} "${c.issue ?? c.issuewild ?? c.iodef ?? ''}"`) });
+  }
+  return valid;
+}
+
+// One imported record -> a Route 53 change (aliases and raw CAA sets included).
+export function importChange(record, domain) {
+  if (record.alias) {
+    return { Action: 'UPSERT', ResourceRecordSet: { Name: domain, Type: record.type, AliasTarget: { HostedZoneId: CLOUDFRONT_ZONE, DNSName: record.alias, EvaluateTargetHealth: false } } };
+  }
+  if (record.raw) return { Action: 'UPSERT', ResourceRecordSet: { Name: recordName(record.name, domain), Type: record.type, TTL: 300, ResourceRecords: record.raw.map((Value) => ({ Value })) } };
+  return { Action: 'UPSERT', ResourceRecordSet: route53RecordSet(record, domain) };
 }
 
 // ---------------------------------------------------------------- the sites service
 
 export function createSites(ctx) {
   const { ddb, TABLE, FUNCTIONS_TABLE, PROXY_DISTRIBUTION_ID, FUNCTION_DISTRIBUTION_ID, APP_DISTRIBUTION_ID } = ctx;
+  // Optional features, each off until its infrastructure exists: edge rules (KeyValueStore + shared firewall),
+  // DNSSEC, email forwarding and traffic statistics.
+  const { kvs = null, KVS_ARN = '', FIREWALL_ARN = '', logs = null, CDN_LOG_GROUP = '' } = ctx;
+  const dnssec = () => ctx.dnssec?.();
+  const mail = () => ctx.mail?.();
   const getItem = async (key, table = TABLE) => (await ddb.send(new GetCommand({ TableName: table, Key: key }))).Item;
   const putItem = (item, condition) => ddb.send(new PutCommand({ TableName: TABLE, Item: item, ...(condition || {}) }));
   async function save(site, set, remove = []) {
@@ -198,6 +257,10 @@ export function createSites(ctx) {
       activatedAt: site.activatedAt || null, checkedAt: site.checkedAt || null, registered: site.source === 'registered',
       cdn: cdn ? { mode: cdn.mode, origin: cdn.origin || null, fn: cdn.fn || null, status: cdn.status, hosts: cdn.hosts, message: cdn.message || null, liveAt: cdn.liveAt || null } : null,
       cdnAvailable: cdnOn(),
+      protect: { ...DEFAULT_PROTECT, ...(site.protect || {}) },
+      features: { edge: Boolean(KVS_ARN), firewall: Boolean(FIREWALL_ARN), dnssec: Boolean(dnssec()?.available()), email: Boolean(mail()?.on()), stats: Boolean(logs && CDN_LOG_GROUP) },
+      dnssec: dnssec() ? dnssec().publicState(site) : { status: 'off' },
+      email: mail() ? mail().publicState(site) : { status: 'off', routes: [] },
       ...(records ? { records } : {}),
     };
   }
@@ -205,11 +268,14 @@ export function createSites(ctx) {
   // Customer-editable records, plus read-only entries for what the CDN and its certificate manage.
   async function recordsOf(site) {
     const sets = await zoneRecords(site.zoneId);
+    const endpoint = site.cdn?.status === 'live' ? await routingEndpoint().catch(() => null) : null;
     const out = [];
     for (const set of sets) {
       const name = setName(set);
       if (set.AliasTarget) {
-        out.push({ type: set.Type, name, label: name === site.domain ? '@' : name.slice(0, -(site.domain.length + 1)), values: ['Lyrcloud CDN'], ttl: null, managed: 'cdn' });
+        const target = String(set.AliasTarget.DNSName).toLowerCase().replace(/\.$/, '');
+        const cdn = endpoint && target === String(endpoint).toLowerCase().replace(/\.$/, '');
+        out.push({ type: set.Type, name, label: name === site.domain ? '@' : name.slice(0, -(site.domain.length + 1)), values: [cdn ? 'Lyrcloud CDN' : `Alias to ${target}`], ttl: null, managed: cdn ? 'cdn' : 'alias' });
         continue;
       }
       if (site.cdn?.validation?.some((v) => v.name === name && set.Type === 'CNAME')) {
@@ -224,7 +290,9 @@ export function createSites(ctx) {
 
   // ---- adding and removing
 
-  async function addSite({ domain: input, ownerId, ownerEmail, plan, source = 'external', importRecords = true, isStaffCaller = false }) {
+  // `records`, when given, is the complete record list to start with (a registrar zone read in full) instead
+  // of what public DNS answers for the common names.
+  async function addSite({ domain: input, ownerId, ownerEmail, plan, source = 'external', importRecords = true, isStaffCaller = false, records: given }) {
     const domain = cleanDomain(input);
     if (!domain) throw new SiteError(400, 'Enter a domain like example.com.');
     if (await getItem(siteKey(domain))) throw new SiteError(409, `${domain} is already on Lyrcloud.`);
@@ -233,7 +301,8 @@ export function createSites(ctx) {
       const mine = (await ctx.itemsOf(ownerId)).filter((item) => item.kind === 'site');
       if (mine.length >= limit) throw new SiteError(409, `Your plan includes ${limit} sites. Upgrade to add more.`);
     }
-    const records = importRecords ? await currentRecords(domain).catch(() => []) : [];
+    const extraLabels = ctx.extraLabels ? await ctx.extraLabels(domain).catch(() => []) : [];
+    const records = given || (importRecords ? await currentRecords(domain, { extraLabels }).catch(() => []) : []);
     const { zoneId, nameservers } = await createZone(domain);
     const site = {
       ...siteKey(domain), kind: 'site', domain, ownerId, ownerEmail: ownerEmail || null, source, zoneId, nameservers,
@@ -247,9 +316,19 @@ export function createSites(ctx) {
       throw err;
     }
     // Route 53 takes up to 1000 changes in a batch; a domain's common names are far fewer.
-    await change(zoneId, records.map((record) => ({ Action: 'UPSERT', ResourceRecordSet: route53RecordSet(record, domain) })), 'Copied when the site was added')
+    await change(zoneId, records.map((record) => importChange(record, domain)), 'Copied when the site was added')
       ?.catch((err) => console.error('record import failed', domain, err.name, err.message));
     return site;
+  }
+
+  // Deletes a site and its zone regardless of where it came from (a DNS move that was called off).
+  async function discardSite(site) {
+    if (site.cdn) throw new SiteError(409, 'Turn the CDN off first.');
+    const sets = await zoneRecords(site.zoneId);
+    const deletable = sets.filter((set) => !(['NS', 'SOA'].includes(set.Type) && setName(set) === site.domain));
+    await change(site.zoneId, deletable.map((set) => ({ Action: 'DELETE', ResourceRecordSet: set })));
+    await route53.send(new DeleteHostedZoneCommand({ Id: site.zoneId }));
+    await ddb.send(new DeleteCommand({ TableName: TABLE, Key: siteKey(site.domain) }));
   }
 
   async function removeSite(site) {
@@ -414,7 +493,8 @@ export function createSites(ctx) {
   async function switchToCdn(site) {
     const endpoint = await routingEndpoint();
     const sets = await zoneRecords(site.zoneId);
-    const previous = sets.filter((set) => site.cdn.hosts.includes(setName(set)) && ['A', 'AAAA', 'CNAME'].includes(set.Type) && !set.AliasTarget);
+    const ours = (set) => set.AliasTarget && String(set.AliasTarget.DNSName).toLowerCase().replace(/\.$/, '') === String(endpoint).toLowerCase().replace(/\.$/, '');
+    const previous = sets.filter((set) => site.cdn.hosts.includes(setName(set)) && ['A', 'AAAA', 'CNAME'].includes(set.Type) && !ours(set));
     const alias = (name, type) => ({ Action: 'UPSERT', ResourceRecordSet: { Name: name, Type: type, AliasTarget: { HostedZoneId: CLOUDFRONT_ZONE, DNSName: endpoint, EvaluateTargetHealth: false } } });
     await change(site.zoneId, [
       ...previous.map((set) => ({ Action: 'DELETE', ResourceRecordSet: set })),
@@ -425,7 +505,8 @@ export function createSites(ctx) {
 
   async function restoreRecords(site) {
     const sets = await zoneRecords(site.zoneId);
-    const aliases = sets.filter((set) => set.AliasTarget && site.cdn.hosts.includes(setName(set)));
+    const endpoint = String(await routingEndpoint()).toLowerCase().replace(/\.$/, '');
+    const aliases = sets.filter((set) => set.AliasTarget && site.cdn.hosts.includes(setName(set)) && String(set.AliasTarget.DNSName).toLowerCase().replace(/\.$/, '') === endpoint);
     await change(site.zoneId, [
       ...aliases.map((set) => ({ Action: 'DELETE', ResourceRecordSet: set })),
       ...(site.cdn.previous || []).map((set) => ({ Action: 'CREATE', ResourceRecordSet: set })),
@@ -452,7 +533,7 @@ export function createSites(ctx) {
         const made = await cloudfront.send(new CreateDistributionTenantCommand({
           DistributionId: distributionFor(site.cdn.mode), Name: tenantName(site.domain), Enabled: true,
           Domains: site.cdn.hosts.map((Domain) => ({ Domain })), Parameters: originParam(site.cdn),
-          Customizations: { Certificate: { Arn: site.cdn.certificateArn } },
+          Customizations: tenantCustomizations(site.protect, site.cdn.certificateArn, FIREWALL_ARN),
           Tags: { Items: [{ Key: 'lyrcloud', Value: 'site' }, { Key: 'site', Value: site.domain }] },
         }));
         return advanceCdn(await save(site, { cdn: { ...site.cdn, status: 'deploying', tenantId: made.DistributionTenant.Id, message: 'Deploying to CloudFront’s edge locations.' } }));
@@ -516,6 +597,32 @@ export function createSites(ctx) {
     return { purged: paths };
   }
 
+  // ---- security and redirects (edge.mjs)
+
+  async function setProtect(site, body) {
+    if (!KVS_ARN) throw new SiteError(503, 'Security rules aren’t switched on for Lyrcloud yet.');
+    let protect;
+    try {
+      protect = cleanProtect({ ...DEFAULT_PROTECT, ...(site.protect || {}), ...(body || {}) }, site.domain);
+    } catch (err) {
+      if (err instanceof EdgeError) throw new SiteError(400, err.message);
+      throw err;
+    }
+    if (protect.firewall === 'on' && !FIREWALL_ARN) throw new SiteError(503, 'The firewall isn’t switched on for Lyrcloud yet.');
+    if (protect.ips.allow.length && protect.ips.block.length) throw new SiteError(400, 'Use either an allow list or a block list of IP addresses, not both.');
+    const hosts = [site.domain, `www.${site.domain}`];
+    await writeEdge(kvs, KVS_ARN, hosts, protect, site.domain);
+    // The firewall and country rules belong to the CDN tenant; update it if it exists.
+    if (site.cdn?.tenantId) {
+      const { DistributionTenant: tenant, ETag } = await cloudfront.send(new GetDistributionTenantCommand({ Identifier: site.cdn.tenantId }));
+      await cloudfront.send(new UpdateDistributionTenantCommand({
+        Id: tenant.Id, IfMatch: ETag, DistributionId: tenant.DistributionId, Domains: tenant.Domains.map(({ Domain }) => ({ Domain })),
+        Parameters: tenant.Parameters, Customizations: tenantCustomizations(protect, tenant.Customizations?.Certificate?.Arn || site.cdn.certificateArn, FIREWALL_ARN), Enabled: tenant.Enabled,
+      }));
+    }
+    return save(site, { protect });
+  }
+
   // ---- routes
 
   async function owned(domain, who) {
@@ -539,7 +646,7 @@ export function createSites(ctx) {
         }
         return error(404, 'not_found');
       }
-      const match = path.match(/^\/domains\/sites\/([^/]+)(\/records|\/cdn|\/purge)?$/);
+      const match = path.match(/^\/domains\/sites\/([^/]+)(\/records|\/cdn|\/purge|\/protect|\/dnssec|\/email|\/email\/destinations|\/stats)?$/);
       if (!match) return error(404, 'not_found');
       let site = await owned(decodeURIComponent(match[1]), who);
       if (!site) return error(404, 'That site isn’t in your account.');
@@ -547,6 +654,8 @@ export function createSites(ctx) {
       if (!part) {
         if (method === 'GET') {
           site = await advanceCdn(await checkDelegation(site));
+          if (site.dnssec && site.dnssec.status !== 'on' && dnssec()) site = await dnssec().advance(site);
+          if (site.email?.status === 'setting-up' && mail()) site = await mail().advance(site);
           return json(200, { site: publicSite(site, await recordsOf(site)) });
         }
         if (method === 'DELETE') {
@@ -563,9 +672,51 @@ export function createSites(ctx) {
       }
       if (part === '/cdn' && method === 'PUT') return json(200, { site: publicSite(await setCdn(site, parseJson(event))) });
       if (part === '/purge' && method === 'POST') return json(200, await purge(site, parseJson(event)));
+      if (part === '/protect' && method === 'PUT') return json(200, { site: publicSite(await setProtect(site, parseJson(event))) });
+      if (part === '/dnssec' && method === 'PUT') {
+        if (!dnssec()) return error(503, 'DNSSEC isn’t switched on for Lyrcloud yet.');
+        const body = parseJson(event);
+        site = body?.enabled === true ? await dnssec().enable(site) : body?.enabled === false ? await dnssec().disable(site) : null;
+        if (!site) return error(400, 'Send { "enabled": true | false }.');
+        return json(200, { site: publicSite(site) });
+      }
+      if (part === '/email') {
+        if (!mail()) return error(503, 'Email forwarding isn’t switched on for Lyrcloud yet.');
+        if (method === 'GET') return json(200, { email: mail().publicState(site), destinations: await mail().destinations(site.ownerId) });
+        if (method === 'PUT') {
+          const body = parseJson(event);
+          site = body?.enabled === false ? await mail().disable(site) : await mail().enable(site, body?.routes, { replaceMx: body?.replaceMx === true });
+          return json(200, { email: mail().publicState(site), destinations: await mail().destinations(site.ownerId) });
+        }
+        return error(404, 'not_found');
+      }
+      if (part === '/email/destinations') {
+        if (!mail()) return error(503, 'Email forwarding isn’t switched on for Lyrcloud yet.');
+        if (method === 'POST') {
+          const added = await mail().addDestination(site.ownerId, parseJson(event)?.address, `https://${event.requestContext?.domainName}/public/mail/verify`);
+          return json(200, { destination: added, destinations: await mail().destinations(site.ownerId) });
+        }
+        if (method === 'DELETE') {
+          const address = String(event.queryStringParameters?.address || '').toLowerCase();
+          if ((site.email?.routes || []).some((route) => route.to === address)) return error(409, 'An address still forwards there. Change that first.');
+          await mail().removeDestination(site.ownerId, address);
+          return json(200, { destinations: await mail().destinations(site.ownerId) });
+        }
+        return error(404, 'not_found');
+      }
+      if (part === '/stats' && method === 'GET') {
+        if (!logs || !CDN_LOG_GROUP) return error(503, 'Traffic statistics aren’t switched on for Lyrcloud yet.');
+        const range = event.queryStringParameters?.range in STATS_RANGES ? event.queryStringParameters.range : '7d';
+        try {
+          return json(200, { stats: await siteStats(logs, CDN_LOG_GROUP, [site.domain, `www.${site.domain}`], range) });
+        } catch (err) {
+          if (err.status === 504) return error(504, err.message);
+          throw err;
+        }
+      }
       return error(404, 'not_found');
     } catch (err) {
-      if (err instanceof SiteError) return error(err.status, err.message);
+      if (err instanceof SiteError || err instanceof DnssecError || err instanceof MailError) return error(err.status, err.message);
       throw err;
     }
   }
@@ -575,11 +726,13 @@ export function createSites(ctx) {
     let next = site;
     if (next.status !== 'active') next = await checkDelegation(next);
     if (next.cdn && next.cdn.status !== 'live') next = await advanceCdn(next);
+    if (next.dnssec && next.dnssec.status !== 'on' && dnssec()) next = await dnssec().advance(next);
+    if (next.email?.status === 'setting-up' && mail()) next = await mail().advance(next);
     return next;
   }
 
   return {
-    routes, addSite, tickSite, publicSite, delegationSet, createZone, checkDelegation, advanceCdn, putRecord, deleteRecord, recordsOf, save,
+    routes, addSite, discardSite, tickSite, publicSite, delegationSet, createZone, checkDelegation, advanceCdn, putRecord, deleteRecord, recordsOf, save, zoneRecords, change,
     getSite: (domain) => getItem(siteKey(domain)),
   };
 }

@@ -14,7 +14,7 @@ STACK="${STACK:-lyrcloud-domains}"
 SUBDOMAIN_ZONE="${SUBDOMAIN_ZONE:-lyr.cloud}"
 ARTIFACTS_BUCKET="${ARTIFACTS_BUCKET:-lyrcloud-deploy-artifacts}"
 
-node --test api/domains/rules.test.mjs api/domains/lyrdns.test.mjs api/domains/lyrca.test.mjs api/domains/handler.test.mjs api/domains/opensrs.test.mjs api/domains/sites.test.mjs
+node --test api/domains/rules.test.mjs api/domains/lyrdns.test.mjs api/domains/lyrca.test.mjs api/domains/handler.test.mjs api/domains/opensrs.test.mjs api/domains/features.test.mjs api/domains/sites.test.mjs
 
 param() {
   aws cloudformation describe-stacks --stack-name lyrcloud-account-api \
@@ -40,13 +40,38 @@ sites_output() {
 proxy_dist="$(sites_output ProxyDistributionId)"; [[ "$proxy_dist" == None ]] && proxy_dist=""
 function_dist="$(sites_output FunctionDistributionId)"; [[ "$function_dist" == None ]] && function_dist=""
 app_dist="$(sites_output AppDistributionId)"; [[ "$app_dist" == None ]] && app_dist=""
+kvs_arn="$(sites_output EdgeStoreArn)"; [[ "$kvs_arn" == None ]] && kvs_arn=""
+firewall_arn="$(sites_output FirewallArn)"; [[ "$firewall_arn" == None ]] && firewall_arn=""
+log_group="$(sites_output CdnLogGroupName)"; [[ "$log_group" == None ]] && log_group=""
 [[ -n "$proxy_dist" ]] && echo "CDN for sites is on (proxy $proxy_dist, functions $function_dist)." || echo "No lyrcloud-sites stack: the CDN for sites stays off."
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
 python3 - "$work/code.zip" <<'PY'
-import glob, os, re, sys, zipfile
+import glob, json, os, re, sys, zipfile
+
+# The KeyValueStore client must sign with SigV4A, so it ships with its own copies of the client and the
+# signer (sigv4a.mjs), like the projects API does. Everything else comes from the Lambda runtime's SDK.
+def requirements(package_json):
+    meta = json.load(open(package_json))
+    return {**meta.get('dependencies', {}), **meta.get('optionalDependencies', {})}
+
+def deps(name, seen):
+    if name in seen:
+        return
+    folder = os.path.join('node_modules', name)
+    if not os.path.exists(os.path.join(folder, 'package.json')):
+        return
+    seen.add(name)
+    for root, dirs, files in os.walk(folder):
+        if 'package.json' in files and (root == folder or os.path.basename(os.path.dirname(root)) in ('node_modules',) or os.path.basename(os.path.dirname(os.path.dirname(root))) == 'node_modules'):
+            for dep in requirements(os.path.join(root, 'package.json')):
+                deps(dep, seen)
+
+needed = set()
+for root in ['@aws-sdk/client-cloudfront-keyvaluestore', '@aws-sdk/signature-v4a', '@smithy/signature-v4a']:
+    deps(root, needed)
 # Every module in api/domains (not the tests), so a new file can't be left out of the Lambda.
 names = sorted(os.path.basename(p)[:-4] for p in glob.glob('api/domains/*.mjs') if not p.endswith('.test.mjs'))
 for name in names:  # and fail here, not in production, if an import points at a file that isn't there
@@ -58,6 +83,12 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
         z.write(f'api/domains/{name}.mjs', f'domains/{name}.mjs')
     for name in ['roles', 'phone']:
         z.write(f'api/account/{name}.mjs', f'account/{name}.mjs')
+    for dep in sorted(needed):
+        for root, _, files in os.walk(os.path.join('node_modules', dep)):
+            for f in files:
+                if not f.endswith(('.d.ts', '.map', '.md')):
+                    z.write(os.path.join(root, f))
+print(f'{len(needed)} packages bundled', file=sys.stderr)
 PY
 key="domains/$(sha256sum "$work/code.zip" | cut -d' ' -f1).zip"
 aws s3 cp "$work/code.zip" "s3://$ARTIFACTS_BUCKET/$key" --only-show-errors
@@ -69,7 +100,8 @@ aws cloudformation deploy \
   --no-fail-on-empty-changeset \
   --parameter-overrides "LambdaCodeS3Key=$key" "ArtifactsBucketName=$ARTIFACTS_BUCKET" "UserPoolId=$pool" "UserPoolClientId=$client" \
     "SubdomainZone=$sub_zone" "SubdomainZoneId=$zone_id" \
-    "ProxyDistributionId=$proxy_dist" "FunctionDistributionId=$function_dist" "AppDistributionId=$app_dist"
+    "ProxyDistributionId=$proxy_dist" "FunctionDistributionId=$function_dist" "AppDistributionId=$app_dist" \
+    "SitesKvsArn=$kvs_arn" "SitesFirewallArn=$firewall_arn" "CdnLogGroupName=$log_group"
 
 if [[ -n "${DNA_API_KEY:-}" && -n "${DNA_RESELLER_ID:-}" ]]; then
   # Read from the environment by Python, so the keys never appear in a command line or the shell history.
