@@ -28,14 +28,15 @@
   --font-display: "Plus Jakarta Sans", Inter, ui-sans-serif, system-ui, sans-serif;
   font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   color-scheme: light;
-  --bg: #f7f9fc;
+  --bg: #f8fbff;
   --body-bg:
-    radial-gradient(circle at top left, rgba(14, 165, 233, 0.12), transparent 34rem),
-    radial-gradient(circle at 85% 10%, rgba(124, 58, 237, 0.08), transparent 30rem),
-    linear-gradient(180deg, #ffffff 0%, #f4f7fb 45%, #eef1f7 100%);
-  --grid-line: rgba(15, 23, 42, 0.035);
-  --header-bg: rgba(255, 255, 255, 0.78);
-  --panel: rgba(255, 255, 255, 0.78);
+    radial-gradient(circle at 8% 0%, rgba(56, 189, 248, 0.18), transparent 34rem),
+    radial-gradient(circle at 92% 8%, rgba(167, 139, 250, 0.16), transparent 30rem),
+    radial-gradient(circle at 50% 60%, rgba(52, 211, 153, 0.07), transparent 40rem),
+    linear-gradient(180deg, #ffffff 0%, #f6faff 45%, #eef4fb 100%);
+  --grid-line: rgba(15, 23, 42, 0.03);
+  --header-bg: rgba(255, 255, 255, 0.7);
+  --panel: rgba(255, 255, 255, 0.72);
   --panel-strong: rgba(255, 255, 255, 0.94);
   --surface-solid: #ffffff;
   --surface-input: #ffffff;
@@ -62,9 +63,8 @@
   --shadow: 0 24px 70px rgba(15, 23, 42, 0.1);
 }
 
-/* Dark theme follows the visitor's OS setting. */
-@media (prefers-color-scheme: dark) {
-  :root {
+/* Light is the default; the header toggle (main.js) sets data-theme="dark" and remembers it. */
+:root[data-theme="dark"] {
     color-scheme: dark;
     --bg: #06080d;
     --body-bg:
@@ -98,7 +98,6 @@
     --danger-ink: #ff8a8a;
     --orange-ink: #ffbf80;
     --shadow: 0 30px 120px rgba(0, 0, 0, 0.4);
-  }
 }
 
 /* Terminal, code, and network-map cards stay dark in both themes. */
@@ -1150,6 +1149,7 @@ code.inline {
 
 .steps li {
   position: relative;
+  min-width: 0; /* lets wide code blocks scroll inside the step instead of widening the page */
   padding: 24px 24px 24px 76px;
   border: 1px solid var(--line);
   border-radius: 24px;
@@ -2397,10 +2397,8 @@ code.inline {
   --map-land: rgba(15, 23, 42, 0.18);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --map-land: rgba(226, 232, 240, 0.16);
-  }
+:root[data-theme="dark"] {
+  --map-land: rgba(226, 232, 240, 0.16);
 }
 
 .world-map {
@@ -2558,3 +2556,296 @@ code.inline {
 .form-ok-text { color: #0a8f5a; }
 .form-error-text { color: #d0263e; }
 .platforms-menu .mega-grid { grid-template-columns: 1fr; }
+
+/* ================================================================== Gloss, theme toggle, interactions
+   Glassy panels with a bright top edge, glossy buttons with a light sweep, a soft aurora behind
+   the page, copy buttons on every code block (added by main.js) and a scroll progress bar. */
+
+:root {
+  --gloss-bg: linear-gradient(165deg, rgba(255, 255, 255, 0.95), rgba(255, 255, 255, 0.66) 52%, rgba(239, 246, 255, 0.72));
+  --gloss-edge: inset 0 1px 0 rgba(255, 255, 255, 1), inset 0 -1px 0 rgba(15, 23, 42, 0.04);
+  --glow: 0 22px 60px rgba(14, 165, 233, 0.18);
+  --aurora-a: rgba(56, 189, 248, 0.22);
+  --aurora-b: rgba(167, 139, 250, 0.2);
+  --aurora-c: rgba(52, 211, 153, 0.14);
+}
+:root[data-theme="dark"] {
+  --gloss-bg: linear-gradient(165deg, rgba(24, 34, 58, 0.86), rgba(12, 18, 31, 0.74));
+  --gloss-edge: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --glow: 0 22px 70px rgba(50, 211, 255, 0.2);
+  --aurora-a: rgba(50, 211, 255, 0.16);
+  --aurora-b: rgba(139, 92, 246, 0.16);
+  --aurora-c: rgba(48, 230, 161, 0.08);
+}
+
+/* Slowly drifting colour behind everything. */
+html::before {
+  content: "";
+  position: fixed;
+  inset: -20vmax;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(28vmax 28vmax at 20% 25%, var(--aurora-a), transparent 70%),
+    radial-gradient(26vmax 26vmax at 80% 20%, var(--aurora-b), transparent 70%),
+    radial-gradient(30vmax 30vmax at 60% 80%, var(--aurora-c), transparent 70%);
+  animation: aurora 26s ease-in-out infinite alternate;
+}
+@keyframes aurora {
+  from { transform: translate3d(0, 0, 0) rotate(0deg); }
+  to { transform: translate3d(-4vmax, 3vmax, 0) rotate(8deg); }
+}
+
+/* Glass panels: bright top edge, soft shadow, lift on hover. Dark code/map cards keep their look. */
+.glass-card:not(.map-card):not(.terminal-card),
+.feature-card,
+.price-card,
+.metric,
+.steps li,
+.table-wrap,
+.install-pill {
+  background: var(--gloss-bg);
+  box-shadow: var(--shadow), var(--gloss-edge);
+}
+.final-cta {
+  background:
+    radial-gradient(circle at 50% 0%, rgba(56, 189, 248, 0.26), transparent 28rem),
+    var(--gloss-bg);
+}
+.price-card,
+.metric,
+.steps li {
+  transition: transform 220ms ease, box-shadow 220ms ease, border-color 220ms ease;
+}
+.price-card:hover,
+.metric:hover,
+.steps li:hover {
+  transform: translateY(-3px);
+  border-color: rgba(14, 165, 233, 0.35);
+  box-shadow: var(--shadow), var(--glow), var(--gloss-edge);
+}
+.feature-card:hover { box-shadow: var(--shadow), var(--glow), var(--gloss-edge); }
+.terminal-card,
+.snippet,
+.map-card {
+  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+.snippet,
+.terminal-card { background: linear-gradient(165deg, #111c33, #0b1220); }
+
+.site-header { transition: box-shadow 220ms ease, background 220ms ease; }
+.site-header.scrolled { box-shadow: 0 10px 34px rgba(15, 23, 42, 0.08); }
+
+/* Glossy buttons: a highlight on the top half and a light sweep on hover. */
+.button { position: relative; overflow: hidden; isolation: isolate; }
+.button.primary {
+  box-shadow: 0 14px 38px rgba(14, 165, 233, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.6);
+}
+.button.primary::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 50%;
+  z-index: -1;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.45), rgba(255, 255, 255, 0.08));
+  pointer-events: none;
+}
+.button.primary::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -60%;
+  width: 40%;
+  background: linear-gradient(100deg, transparent, rgba(255, 255, 255, 0.6), transparent);
+  transform: skewX(-20deg);
+  transition: left 600ms ease;
+  pointer-events: none;
+}
+.button.primary:hover::after { left: 130%; }
+.button.primary:hover { box-shadow: 0 18px 46px rgba(14, 165, 233, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.6); }
+.button.secondary,
+.button.ghost {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.95), rgba(241, 245, 252, 0.8));
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.06), inset 0 1px 0 #fff;
+}
+:root[data-theme="dark"] .button.secondary,
+:root[data-theme="dark"] .button.ghost {
+  background: rgba(255, 255, 255, 0.06);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+.button.secondary:hover,
+.button.ghost:hover { border-color: var(--brand); }
+.button:active { transform: translateY(0) scale(0.98); }
+
+/* Click ripple (main.js). */
+.ripple {
+  position: absolute;
+  z-index: -1;
+  width: 12px;
+  height: 12px;
+  margin: -6px 0 0 -6px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.55);
+  transform: scale(0);
+  animation: ripple 600ms ease-out forwards;
+  pointer-events: none;
+}
+.button.secondary .ripple,
+.button.ghost .ripple { background: rgba(14, 165, 233, 0.25); }
+@keyframes ripple { to { transform: scale(30); opacity: 0; } }
+
+/* Scroll progress along the top of the window (main.js). */
+.scroll-progress {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 60;
+  height: 3px;
+  background: linear-gradient(90deg, var(--brand), var(--accent), var(--success));
+  transform: scaleX(var(--progress, 0));
+  transform-origin: 0 50%;
+  pointer-events: none;
+}
+
+/* Theme toggle in the header. */
+.theme-toggle {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--text);
+  background: var(--gloss-bg);
+  box-shadow: var(--gloss-edge);
+  font-size: 1.05rem;
+  cursor: pointer;
+  transition: transform 300ms ease, border-color 160ms ease;
+}
+.theme-toggle:hover { border-color: var(--brand); transform: rotate(18deg); }
+.theme-toggle > span { grid-area: 1 / 1; transition: opacity 200ms ease, transform 300ms ease; }
+.theme-toggle .theme-moon { opacity: 0; transform: scale(0.5) rotate(-90deg); }
+:root[data-theme="dark"] .theme-toggle .theme-sun { opacity: 0; transform: scale(0.5) rotate(90deg); }
+:root[data-theme="dark"] .theme-toggle .theme-moon { opacity: 1; transform: none; }
+
+@media (max-width: 1020px) {
+  .theme-toggle { margin-left: auto; }
+  .site-header .brand { order: 0; }
+  .site-header .theme-toggle,
+  .site-header .menu-button { order: 1; }
+  .site-header nav,
+  .site-header .header-actions,
+  .site-header .user-menu { order: 2; }
+  .site-header.nav-open .theme-toggle { order: -1; }
+  .menu-button {
+    width: 40px;
+    height: 40px;
+    place-items: center;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--gloss-bg);
+    font-size: 1.1rem;
+    cursor: pointer;
+  }
+  .site-header { gap: 12px; }
+}
+
+/* Install command: fits any screen, the command itself is selectable, and clicking it copies. */
+.install-pill {
+  display: flex;
+  width: fit-content;
+  max-width: 100%;
+  min-width: 0;
+}
+.install-pill code {
+  flex: 1 1 auto;
+  min-width: 0;
+  cursor: copy;
+  user-select: all;
+  scrollbar-width: none;
+}
+.install-pill code::-webkit-scrollbar { display: none; }
+@media (max-width: 520px) {
+  .install-pill { width: 100%; padding-left: 14px; }
+  .install-pill code { font-size: 0.84rem; }
+  .copy-button { min-width: 64px; padding: 8px 12px; }
+}
+
+/* Code blocks get a copy button in the corner (main.js wraps each one). */
+.code-block { position: relative; min-width: 0; max-width: 100%; }
+.code-block > pre { margin: 0; padding-right: 76px; }
+.code-copy {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 2;
+  padding: 5px 11px;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  border-radius: 999px;
+  color: #e2e8f0;
+  background: rgba(255, 255, 255, 0.08);
+  backdrop-filter: blur(8px);
+  font: inherit;
+  font-size: 0.76rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 160ms ease, border-color 160ms ease, color 160ms ease;
+}
+.code-copy:hover { border-color: #38bdf8; background: rgba(56, 189, 248, 0.16); }
+.code-copy.copied { color: #04101a; background: #34d399; border-color: transparent; }
+.pg-foot .copy-button { min-width: 0; margin-left: 4px; padding: 5px 11px; }
+@media (max-width: 520px) {
+  .code-block > pre { padding-right: 16px; padding-top: 44px; }
+}
+
+/* "Copied" toast. */
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: calc(24px + env(safe-area-inset-bottom, 0px));
+  z-index: 70;
+  padding: 10px 18px;
+  border-radius: 999px;
+  color: #fff;
+  background: rgba(15, 23, 42, 0.9);
+  box-shadow: 0 14px 40px rgba(15, 23, 42, 0.25);
+  font-size: 0.88rem;
+  font-weight: 650;
+  transform: translate(-50%, 20px);
+  opacity: 0;
+  transition: opacity 200ms ease, transform 200ms ease;
+  pointer-events: none;
+}
+.toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+/* Grid children may shrink below their content so nothing pushes the page sideways on phones. */
+.section-grid > *,
+.card-grid > *,
+.pricing-grid > *,
+.metrics > * { min-width: 0; }
+pre { max-width: 100%; }
+img, svg, video { max-width: 100%; }
+
+@media (max-width: 520px) {
+  .section,
+  .section-grid,
+  .metrics,
+  .footer,
+  .final-cta { width: calc(100% - 32px); }
+  .feature-card,
+  .price-card { min-height: 0; padding: 22px; border-radius: 22px; }
+  .feature-icon { margin-bottom: 20px; }
+  .cta-row .button { flex: 1 1 auto; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html::before,
+  .ripple { animation: none; }
+  .button.primary::after { display: none; }
+  .price-card:hover,
+  .metric:hover,
+  .steps li:hover { transform: none; }
+}

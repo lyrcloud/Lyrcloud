@@ -65,6 +65,7 @@ function header(active) {
         <a class="button ghost" href="/contact/">Contact sales</a>
         <a class="button primary" href="/sign-up/">Start building</a>
       </div>
+      <button class="theme-toggle" type="button" aria-label="Switch to dark theme" title="Switch theme"><span class="theme-sun" aria-hidden="true">☀</span><span class="theme-moon" aria-hidden="true">☾</span></button>
       <button class="menu-button" type="button" aria-label="Open menu" aria-expanded="false">☰</button>
     </header>`;
 }
@@ -132,6 +133,7 @@ export function renderPage({ route, title, description, body, bodyClass = '', ch
     <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=${iconVersion}" />
     <link rel="manifest" href="/site.webmanifest?v=${iconVersion}" />
     <meta name="theme-color" content="#0ea5e9" />
+    <script>try{if(localStorage.getItem('lyr-theme')==='dark')document.documentElement.dataset.theme='dark'}catch(e){}</script>
     ${styleTags}
   </head>
   <body${bodyClass ? ` class="${bodyClass}"` : ''}>${chrome ? header(route) : ''}

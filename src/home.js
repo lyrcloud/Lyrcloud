@@ -1,34 +1,9 @@
-// Home page interactions: copy-to-clipboard, the clickable network demo, the edge function playground
-// (runs your code in a sandboxed Web Worker in this browser), the typed terminal, count-up metrics and
-// card spotlights. Everything degrades to a readable static page without JS or with reduced motion.
+// Home page interactions: the clickable network demo, the edge function playground (runs your code in a
+// sandboxed Web Worker in this browser), the typed terminal and count-up metrics. Copy buttons and card
+// spotlights are site-wide, in main.js. Everything degrades to a readable static page without JS.
 
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const finePointer = matchMedia('(hover: hover) and (pointer: fine)').matches;
-
-// ------------------------------------------------------------------ copy buttons
-
-for (const button of document.querySelectorAll('[data-copy]')) {
-  button.addEventListener('click', async () => {
-    const text = button.dataset.copy;
-    try {
-      await navigator.clipboard.writeText(text);
-    } catch {
-      const area = Object.assign(document.createElement('textarea'), { value: text });
-      document.body.append(area);
-      area.select();
-      document.execCommand('copy');
-      area.remove();
-    }
-    const label = button.querySelector('.copy-label') || button;
-    const before = label.textContent;
-    label.textContent = 'Copied';
-    button.classList.add('copied');
-    setTimeout(() => {
-      label.textContent = before;
-      button.classList.remove('copied');
-    }, 1600);
-  });
-}
 
 // ------------------------------------------------------------------ network demo
 
@@ -411,16 +386,4 @@ if (counts.length && !reducedMotion && 'IntersectionObserver' in window) {
     }
   }, { threshold: 0.6 });
   for (const el of counts) watcher.observe(el);
-}
-
-// ------------------------------------------------------------------ card spotlight
-
-if (finePointer && !reducedMotion) {
-  for (const card of document.querySelectorAll('.feature-card, .price-card')) {
-    card.addEventListener('pointermove', (event) => {
-      const box = card.getBoundingClientRect();
-      card.style.setProperty('--spot-x', `${event.clientX - box.left}px`);
-      card.style.setProperty('--spot-y', `${event.clientY - box.top}px`);
-    });
-  }
 }
