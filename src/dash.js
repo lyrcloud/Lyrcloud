@@ -881,7 +881,7 @@ siteViews.security = (site) => {
     <form class="stack" data-form="site-protect">
       <section class="panel">
         <div class="panel-head"><h2>Firewall</h2>${p.firewall === 'on' ? '<span class="status ok">● On</span>' : '<span class="status">Off</span>'}</div>
-        <label class="check-row"><input type="checkbox" name="firewall"${p.firewall === 'on' ? ' checked' : ''}${f.firewall ? '' : ' disabled'} /> Block common attacks (SQL injection, cross-site scripting, Log4Shell, known bad IPs) with AWS WAF managed rules, and limit each visitor to 1,000 requests per 5 minutes</label>
+        <label class="check-row"><input type="checkbox" name="firewall"${p.firewall === 'on' ? ' checked' : ''}${f.firewall ? '' : ' disabled'} /> Block common attacks (SQL injection, cross-site scripting, Log4Shell, known bad IPs) with AWS WAF managed rules, and limit each visitor to 1,000 requests per 5 minutes${f.firewall ? '' : ' <span class="muted">(coming soon: <a class="link" href="/contact/">contact us</a> to have it switched on)</span>'}</label>
         <label class="check-row"><input type="checkbox" name="bots"${p.bots === 'block' ? ' checked' : ''} /> Refuse automated tools (curl, scripts, headless browsers). Search engines that use a browser user agent still get through.</label>
         <label class="check-row"><input type="checkbox" name="headers"${p.headers ? ' checked' : ''} /> Add secure headers: HSTS, nosniff, frame and referrer policies (headers your site sends itself are kept)</label>
       </section>

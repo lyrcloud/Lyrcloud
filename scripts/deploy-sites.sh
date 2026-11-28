@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Deploys the Lyrcloud CDN for customer domains (infra/aws/sites.yml): multi-tenant CloudFront distributions
 # (customer origins, cloud apps, and Edge Functions through the router's URL), the per-site rules at the edge
-# (CloudFront Functions + KeyValueStore), the shared firewall and the access logs. Run after
+# (CloudFront Functions + KeyValueStore), the access logs, and the shared firewall when FIREWALL=on (it costs
+# about $10/month fixed, so it's left out until a customer needs it; rerun with FIREWALL=on to add it, then
+# rerun scripts/deploy-domains.sh so the domains API learns its ARN). Run after
 # scripts/deploy-functions.sh (it creates the router URL), then rerun scripts/deploy-domains.sh so the
 # domains API learns the distribution IDs.
 set -euo pipefail
@@ -20,10 +22,11 @@ trap 'rm -rf "$work"' EXIT
 aws secretsmanager get-secret-value --secret-id lyrcloud/functions-platform --query SecretString --output text |
   node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(require("crypto").createHmac("sha256",s.trim()).update("lyr-cdn-origin").digest("hex")))' >"$work/secret"
 python3 - "$work/secret" "$router_host" >"$work/params.json" <<'PY'
-import json, sys
+import json, os, sys
 print(json.dumps([
     {"ParameterKey": "RouterUrlHost", "ParameterValue": sys.argv[2]},
     {"ParameterKey": "OriginSecret", "ParameterValue": open(sys.argv[1]).read().strip()},
+    {"ParameterKey": "EnableFirewall", "ParameterValue": "true" if os.environ.get("FIREWALL") == "on" else "false"},
 ]))
 PY
 

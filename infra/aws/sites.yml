@@ -21,6 +21,14 @@ Parameters:
     Type: String
     NoEcho: true
     Description: The router's CDN origin secret (cdnOriginSecret in api/functions/rules.mjs).
+  EnableFirewall:
+    Type: String
+    AllowedValues: ['true', 'false']
+    Default: 'false'
+    Description: Create the shared WAF firewall sites can switch on (about $10/month fixed). FIREWALL=on scripts/deploy-sites.sh.
+
+Conditions:
+  FirewallOn: !Equals [!Ref EnableFirewall, 'true']
 
 Resources:
   # Each site's security and redirect rules, keyed by host name (api/domains/edge.mjs writes them).
@@ -75,9 +83,11 @@ Resources:
 
   # The firewall a site can switch on (its tenant overrides the distribution's web ACL with this one):
   # AWS managed rules for common attacks, SQL injection, known bad inputs and bad IPs, plus a rate limit
-  # per visitor per site. One web ACL for every site keeps the cost flat.
+  # per visitor per site. One web ACL for every site keeps the cost flat (about $10/month), so it only exists
+  # once it's wanted: deploy with FIREWALL=on.
   Firewall:
     Type: AWS::WAFv2::WebACL
+    Condition: FirewallOn
     Properties:
       Name: lyrcloud-sites-firewall
       Scope: CLOUDFRONT
@@ -345,6 +355,7 @@ Outputs:
   EdgeStoreArn:
     Value: !GetAtt EdgeStore.Arn
   FirewallArn:
+    Condition: FirewallOn
     Value: !GetAtt Firewall.Arn
   CdnLogGroupName:
     Value: !Ref CdnLogGroup
