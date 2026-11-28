@@ -25,11 +25,11 @@ const ctaBand = (title = 'Start building on Lyrcloud today.', text = 'Create a f
       </section>`;
 
 const productCard = (product) => `
-          <article class="feature-card">
+          <article class="feature-card linked">
             <span class="feature-icon">${product.icon}</span>
             <h3>${product.name}</h3>
             <p>${escape(product.summary)}</p>
-            <a href="${productHref(product)}">Learn more <span aria-hidden="true">→</span></a>
+            <a class="card-link" href="${productHref(product)}">Learn more <span aria-hidden="true">→</span></a>
           </article>`;
 
 const plans = [

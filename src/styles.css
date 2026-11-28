@@ -678,6 +678,19 @@ h3 {
   font-weight: 800;
 }
 
+/* The whole card is clickable: the card's one link stretches over it */
+.feature-card.linked { cursor: pointer; }
+.feature-card .card-link::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  z-index: 1;
+}
+.feature-card.linked:hover .card-link { text-decoration: underline; }
+.feature-card .card-link:focus-visible { outline: none; }
+.feature-card.linked:has(.card-link:focus-visible) { outline: 2px solid var(--brand); outline-offset: 3px; }
+
 .workflow {
   padding: 110px 0 30px;
   align-items: center;
