@@ -7,6 +7,7 @@ import { Route53Client } from '@aws-sdk/client-route-53';
 import { SecretsManagerClient } from '@aws-sdk/client-secrets-manager';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { readResponse, wireQuery } from './dns-test-helpers.mjs';
+import { envelope, fromOps, signature } from './opensrs.mjs';
 
 process.env.TABLE_NAME = 'domains';
 process.env.USERS_TABLE_NAME = 'users';
@@ -281,6 +282,68 @@ Route53Client.prototype.send = async function send(command) {
   throw new Error(`unexpected ${name}`);
 };
 
+// ---------------------------------------------------------------- OpenSRS fake (rr-n1-tor and horizon.opensrs.net)
+
+const OPENSRS_KEYS = { username: 'lyrcloud', apiKey: 'osrs-live', testApiKey: 'osrs-test' };
+let osrsCalls; // [ACTION, attributes, env, domain] for every OpenSRS call
+let osrsState;
+const osrsCalled = (action) => osrsCalls.filter(([name]) => name === action);
+const osrsReply = (code, text, attributes = {}, success = code < 300 || [210, 211].includes(code)) => ({ is_success: success ? '1' : '0', response_code: String(code), response_text: text, attributes });
+
+function osrsAnswer(action, attributes, domain) {
+  const state = osrsState;
+  const name = attributes.domain || domain;
+  switch (action) {
+    case 'GET_BALANCE':
+      return osrsReply(200, 'Command successful', { balance: String(state.balance), hold_balance: '0.00' });
+    case 'GET_PRICE': {
+      const tld = name.split('.').pop();
+      const price = state.prices[tld];
+      if (price === undefined) return osrsReply(701, 'TLD not serviced by OpenSRS', {}, false);
+      return osrsReply(200, 'Command Successful', { price: String(price), prices: { 1: String(price), 2: String(price * 2) } });
+    }
+    case 'LOOKUP':
+      return state.taken.includes(name) ? osrsReply(211, 'Domain taken', { status: 'taken' }) : osrsReply(210, 'Domain available', { status: 'available' });
+    case 'SW_REGISTER':
+      if (state.timeout) return 'timeout';
+      if (state.refuse) return osrsReply(state.refuse, state.refuse === 440 ? 'Registration Failed: over quota' : 'Registration failed', {}, false);
+      state.held[name] = { expiredate: '2027-11-04 00:00:00', nameserver_list: (attributes.nameserver_list || [{ name: 'ns1.systemdns.com' }, { name: 'ns2.systemdns.com' }]).map(({ name: ns }) => ({ name: ns })), transfer: attributes.reg_type === 'transfer' };
+      return osrsReply(200, 'Registration successful', attributes.reg_type === 'transfer' ? { id: '77', transfer_id: 'T77' } : { id: '55', whois_privacy_state: 'enabled' });
+    case 'GET': {
+      const held = state.held[name];
+      if (!held || (held.transfer && state.transfer !== 'completed')) return osrsReply(480, 'Domain not owned by user', {}, false);
+      return osrsReply(200, 'Query Successful', { expiredate: held.expiredate, registry_expiredate: held.expiredate, nameserver_list: held.nameserver_list, sponsoring_rsp: '1' });
+    }
+    case 'CHECK_TRANSFER':
+      if (attributes.check_status === '1') return osrsReply(200, 'Query successful', { status: state.transfer, reason: state.transfer === 'cancelled' ? 'Rejected by the losing registrar' : '' });
+      return state.locked.includes(name) ? osrsReply(200, 'Query successful', { transferrable: '0', reason: 'Domain is locked' }) : osrsReply(200, 'Query successful', { transferrable: '1', type: 'reg2reg' });
+    case 'RENEW':
+      state.held[name].expiredate = '2028-11-04 00:00:00';
+      return osrsReply(200, 'Command completed successfully', { order_id: '99', 'registration expiration date': '2028-11-04 00:00:00' });
+    case 'MODIFY':
+      return osrsReply(200, 'Whois Privacy successfully enabled');
+    case 'GET_REGISTRANT_VERIFICATION_STATUS':
+      return osrsReply(200, 'Query successful', { registrant_verification_status: state.verification, verification_deadline: '2026-12-20 00:00:00' });
+    case 'SEND_REGISTRANT_VERIFICATION_EMAIL':
+      return osrsReply(200, 'Email sent');
+    default:
+      throw new Error(`unexpected OpenSRS ${action}`);
+  }
+}
+
+async function opensrsFetch(url, { body, headers }) {
+  const env = url.hostname.startsWith('horizon.') ? 'test' : 'live';
+  const request = fromOps(body);
+  const key = env === 'test' ? OPENSRS_KEYS.testApiKey : OPENSRS_KEYS.apiKey;
+  assert.equal(headers['X-Username'], OPENSRS_KEYS.username);
+  if (headers['X-Signature'] !== signature(body, key)) return new Response(envelope(osrsReply(410, 'Authentication Error.', {}, false)), { status: 200 });
+  osrsCalls.push([request.action, request.attributes, env, request.domain]);
+  if (env === 'live' && osrsState.ipBlocked) return new Response(envelope(osrsReply(400, 'Access denied: invalid IP address', {}, false)), { status: 200 });
+  const answer = osrsAnswer(request.action, request.attributes || {}, request.domain);
+  if (answer === 'timeout') throw Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' });
+  return new Response(envelope(answer), { status: 200, headers: { 'content-type': 'text/xml' } });
+}
+
 // ---------------------------------------------------------------- Stripe fake
 
 let stripeCalls;
@@ -289,6 +352,7 @@ let upstreamQueries;
 globalThis.fetch = async (url, { method, body, headers } = {}) => {
   const host = new URL(url).hostname;
   if (host.endsWith('domainresellerapi.com')) return dnaFetch(new URL(url), { method, body, headers });
+  if (host.endsWith('opensrs.net')) return opensrsFetch(new URL(url), { method, body, headers });
   if (host === 'cloudflare-dns.com') {
     upstreamQueries.push(Buffer.from(body));
     const reply = Buffer.from(body);
@@ -376,6 +440,9 @@ beforeEach(() => {
     { Name: 'lyr.cloud.', Type: 'NS', TTL: 172800, ResourceRecords: [{ Value: 'ns-9.awsdns-09.net.' }] },
     { Name: 'lyr.cloud.', Type: 'SOA', TTL: 900, ResourceRecords: [{ Value: 'ns-9.awsdns-09.net. hostmaster 1 7200 900 1209600 86400' }] },
   ];
+  delete process.env.OPENSRS_JSON;
+  osrsCalls = [];
+  osrsState = { balance: 500, prices: { com: 9, net: 10 }, taken: ['taken.com'], locked: [], refuse: null, timeout: false, ipBlocked: false, held: {}, transfer: 'pending_owner', verification: 'unverified' };
   stripeCalls = [];
   stripeState = { decline: false };
   upstreamQueries = [];
@@ -1117,4 +1184,175 @@ test('without Lyrpay keys the option is hidden and refused', async () => {
   const res = await call(ALICE, 'POST', '/domains/checkout', { action: 'register', domain: 'wonder.com', contact: CONTACT, payWith: 'lyrpay' });
   assert.equal(res.status, 503);
   assert.notEqual(domainItem('wonder.com')?.status, 'awaiting_payment');
+});
+
+// ---------------------------------------------------------------- OpenSRS, the second registrar
+
+// Stores the key, then lets the scheduled run read OpenSRS's prices as it does in production.
+const connectOpenSrs = async () => {
+  process.env.OPENSRS_JSON = JSON.stringify(OPENSRS_KEYS);
+  await tick();
+  resetCaches();
+};
+
+test('without an OpenSRS key nothing changes: every TLD is priced and sold by DNA', async () => {
+  const { body } = await call(null, 'GET', '/public/domains/prices');
+  assert.equal(body.tlds.find((item) => item.tld === 'com').register, 1616);
+  assert.equal(osrsCalls.length, 0, 'OpenSRS is never called');
+});
+
+test('with OpenSRS connected it sells the TLDs it prices, DNA the rest, and the super admin can keep TLDs on DNA', async () => {
+  await connectOpenSrs();
+  const { body } = await call(null, 'GET', '/public/domains/prices');
+  const price = (tld) => body.tlds.find((item) => item.tld === tld)?.register;
+  assert.equal(price('com'), 909, 'OpenSRS’s $9 plus 1%');
+  assert.equal(price('net'), 1010);
+  assert.equal(price('io'), 7171, 'OpenSRS has no .io price here, so DNA sells it');
+  assert.deepEqual(osrsCalled('GET_PRICE').filter(([, attributes]) => attributes.domain.endsWith('.com')).map(([, attributes]) => attributes.reg_type).sort(), ['new', 'renewal', 'transfer']);
+
+  assert.equal((await call(ALICE, 'PUT', '/admin/registrar', { routing: { primary: 'dna', dnaOnly: [] } })).status, 403);
+  const saved = await call(SUPER, 'PUT', '/admin/registrar', { routing: { primary: 'opensrs', dnaOnly: ['com'] } });
+  assert.equal(saved.status, 200);
+  assert.deepEqual(saved.body.routing, { primary: 'opensrs', dnaOnly: ['com'] });
+  assert.equal(saved.body.opensrs.live, true);
+  assert.equal(saved.body.opensrs.balanceCents, 50000);
+  const after = (await call(null, 'GET', '/public/domains/prices')).body.tlds;
+  assert.equal(after.find((item) => item.tld === 'com').register, 1616, '.com is back on DNA');
+  assert.equal(after.find((item) => item.tld === 'net').register, 1010);
+  const pricing = await call(SUPER, 'GET', '/admin/domain-pricing');
+  assert.deepEqual(['com', 'net'].map((tld) => pricing.body.tlds.find((row) => row.tld === tld).registrar), ['dna', 'opensrs']);
+});
+
+test('a test-mode order priced at OpenSRS registers at Horizon with WHOIS privacy, and verification shows in the dashboard', async () => {
+  await connectOpenSrs();
+  await connectStripe();
+  const { order, session } = await buy(ALICE, 'wonder.com');
+  assert.deepEqual([order.registrar, order.amountCents, order.costCents], ['opensrs', 909, 900]);
+  assert.equal(osrsCalled('LOOKUP')[0][1].domain, 'wonder.com', 'availability came from OpenSRS');
+  await webhook('checkout.session.completed', session);
+
+  const [[, input, env]] = osrsCalled('SW_REGISTER');
+  assert.equal(env, 'test');
+  assert.deepEqual([input.reg_type, input.period, input.f_whois_privacy, input.custom_nameservers, input.handle], ['new', '1', '1', '0', 'process']);
+  assert.deepEqual([input.contact_set.owner.email, input.contact_set.owner.phone, input.contact_set.tech.country], ['alice@example.com', '+1.6615550100', 'US']);
+  assert.match(input.reg_username, /^lc[A-Za-z0-9]{3,18}$/);
+  assert.equal(called(REGISTER).length, 0, 'DNA wasn’t used');
+  const item = domainItem('wonder.com');
+  assert.deepEqual([item.status, item.registrar, item.registrarEnv, item.expiresAt], ['active', 'opensrs', 'test', '2027-11-04T00:00:00.000Z']);
+  assert.equal(ordersOf()[0].status, 'fulfilled');
+
+  const detail = await call(ALICE, 'GET', '/domains/wonder.com');
+  assert.deepEqual(detail.body.verification, { pending: true, email: 'alice@example.com', deadline: '2026-12-20T00:00:00.000Z', expired: false });
+  assert.equal(detail.body.domain.renewPrice, 909, 'renewals are priced at OpenSRS');
+  assert.equal((await call(ALICE, 'POST', '/domains/wonder.com/verify-email')).body.sent, true);
+  assert.equal(osrsCalled('SEND_REGISTRANT_VERIFICATION_EMAIL').length, 1);
+  osrsState.verification = 'verified';
+  assert.deepEqual((await call(ALICE, 'GET', '/domains/wonder.com')).body.verification, { pending: false });
+});
+
+test('an OpenSRS domain renews at OpenSRS even after its TLD moves to DNA', async () => {
+  await connectOpenSrs();
+  await connectStripe();
+  const { session } = await buy(ALICE, 'wonder.com');
+  await webhook('checkout.session.completed', session);
+  await call(SUPER, 'PUT', '/admin/registrar', { routing: { primary: 'dna', dnaOnly: [] } });
+  const res = await call(ALICE, 'POST', '/domains/checkout', { action: 'renew', domain: 'wonder.com' });
+  assert.equal(res.status, 200);
+  const renewal = ordersOf().find((item) => item.orderId === res.body.orderId);
+  assert.deepEqual([renewal.registrar, renewal.amountCents], ['opensrs', 909]);
+  await webhook('checkout.session.completed', { id: renewal.sessionId, metadata: { orderId: renewal.orderId }, payment_status: 'paid', amount_total: 909, currency: 'usd', payment_intent: 'pi_r', customer: 'cus_1' });
+  const [[, input]] = osrsCalled('RENEW');
+  assert.deepEqual([input.domain, input.currentexpirationyear, input.period], ['wonder.com', '2027', '1']);
+  assert.equal(domainItem('wonder.com').expiresAt, '2028-11-04T00:00:00.000Z');
+  assert.equal(called('POST domains/renew').length, 0);
+});
+
+test('when OpenSRS can’t pay, DNA takes the order if it costs no more than the customer paid', async () => {
+  osrsState.prices.com = 20; // OpenSRS is the main registrar even when dearer
+  await connectOpenSrs();
+  await connectStripe();
+  osrsState.refuse = 440;
+  const { order, session } = await buy(ALICE, 'wonder.com');
+  assert.deepEqual([order.registrar, order.amountCents], ['opensrs', 2020]);
+  await webhook('checkout.session.completed', session);
+  assert.equal(osrsCalled('SW_REGISTER').length, 1);
+  assert.equal(called(REGISTER).length, 1, 'DNA registered it instead');
+  const item = domainItem('wonder.com');
+  assert.deepEqual([item.status, item.registrar], ['active', 'dna']);
+  assert.equal(ordersOf().find((row) => row.orderId === order.orderId).registrar, 'dna');
+  assert.equal(stripeCalls.filter((item) => item.path === '/refunds').length, 0);
+});
+
+test('a backup that would cost more than the customer paid is not used: the order is refunded', async () => {
+  await connectOpenSrs();
+  await connectStripe();
+  osrsState.refuse = 440;
+  const { session } = await buy(ALICE, 'wonder.com'); // $9.09 paid; DNA would cost $16
+  await webhook('checkout.session.completed', session);
+  assert.equal(called(REGISTER).length, 0);
+  assert.equal(stripeCalls.filter((item) => item.path === '/refunds').length, 1);
+  assert.equal(domainItem('wonder.com').status, 'failed');
+});
+
+test('a registry refusal at OpenSRS is refunded, never sent to DNA', async () => {
+  osrsState.prices.com = 20;
+  await connectOpenSrs();
+  await connectStripe();
+  osrsState.refuse = 485;
+  const { session } = await buy(ALICE, 'wonder.com');
+  await webhook('checkout.session.completed', session);
+  assert.equal(called(REGISTER).length, 0);
+  assert.equal(ordersOf()[0].status, 'refunded');
+});
+
+test('an OpenSRS order that timed out is never refunded straight away; the scheduled run finds it', async () => {
+  await connectOpenSrs();
+  await connectStripe();
+  osrsState.timeout = true;
+  const { session } = await buy(ALICE, 'wonder.com');
+  await webhook('checkout.session.completed', session);
+  assert.equal(domainItem('wonder.com').status, 'registering');
+  assert.equal(stripeCalls.filter((item) => item.path === '/refunds').length, 0);
+  assert.equal(called(REGISTER).length, 0, 'nor sent to DNA: it may have gone through');
+  osrsState.held['wonder.com'] = { expiredate: '2027-11-04 00:00:00', nameserver_list: [{ name: 'ns1.systemdns.com' }] };
+  await tick();
+  assert.equal(domainItem('wonder.com').status, 'active');
+  assert.equal(ordersOf()[0].status, 'fulfilled');
+});
+
+test('a live OpenSRS sale with no Lyrcloud DNS zone goes to DNA; live calls from a blocked IP fall back too', async () => {
+  osrsState.prices.com = 20;
+  await connectOpenSrs();
+  await connectStripe('sk_live_1234567890abcdef');
+  const { session } = await buy(ALICE, 'wonder.com');
+  await webhook('checkout.session.completed', session);
+  assert.equal(osrsCalled('SW_REGISTER').length, 0, 'OpenSRS registrations need Lyrcloud DNS');
+  assert.deepEqual([domainItem('wonder.com').registrar, domainItem('wonder.com').status], ['dna', 'active']);
+
+  osrsState.ipBlocked = true;
+  const status = await call(SUPER, 'GET', '/admin/registrar');
+  assert.match(status.body.opensrs.problem, /IP Access Rules/);
+});
+
+test('an OpenSRS transfer waits for approval, then goes live with WHOIS privacy; a locked domain is refused up front', async () => {
+  await connectOpenSrs();
+  await connectStripe();
+  osrsState.locked = ['locked.com'];
+  const refused = await call(ALICE, 'POST', '/domains/checkout', { action: 'transfer', domain: 'locked.com', authCode: 'good-code', contact: CONTACT });
+  assert.equal(refused.status, 409);
+  assert.match(refused.body.error, /locked/);
+
+  const res = await call(ALICE, 'POST', '/domains/checkout', { action: 'transfer', domain: 'wonder.com', authCode: 'good-code', contact: CONTACT });
+  assert.equal(res.status, 200);
+  const order = ordersOf().find((item) => item.orderId === res.body.orderId);
+  await webhook('checkout.session.completed', { id: order.sessionId, metadata: { orderId: order.orderId }, payment_status: 'paid', amount_total: order.amountCents, currency: 'usd', payment_intent: 'pi_t', customer: 'cus_1' });
+  const [[, input]] = osrsCalled('SW_REGISTER');
+  assert.deepEqual([input.reg_type, input.auth_info], ['transfer', 'good-code']);
+  assert.equal(domainItem('wonder.com').status, 'transferring');
+  await tick();
+  assert.match(domainItem('wonder.com').operationMessage, /approve the transfer/);
+  osrsState.transfer = 'completed';
+  await tick();
+  assert.equal(domainItem('wonder.com').status, 'active');
+  assert.equal(osrsCalled('MODIFY')[0][1].data, 'whois_privacy_state');
 });

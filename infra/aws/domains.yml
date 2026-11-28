@@ -99,6 +99,15 @@ Resources:
       Description: DNA Rest API credentials for Lyrcloud Domains. Written by deploy-domains.sh.
       SecretString: '{}'
 
+  # OpenSRS (the second registrar) credentials: { username, apiKey, testUsername, testApiKey }. deploy-domains.sh
+  # writes them from OPENSRS_*; while there's no live key every sale stays with DNA. Leave '{}' unchanged.
+  OpenSrsSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: lyrcloud/opensrs
+      Description: OpenSRS API credentials for Lyrcloud Domains. Written by deploy-domains.sh.
+      SecretString: '{}'
+
   # The Lyr Root CA: { keyPem, certPem }, made once by scripts/lyr-root-ca.mjs. It signs HTTPS certificates for
   # .lyr names only (a critical name constraint). Leave this placeholder unchanged: replacing the key means
   # everyone installs the root again. Retained if the stack is deleted, for the same reason.
@@ -133,7 +142,7 @@ Resources:
               # confirms the customer paid.
               - Effect: Allow
                 Action: secretsmanager:GetSecretValue
-                Resource: !Ref DnaSecret
+                Resource: [!Ref DnaSecret, !Ref OpenSrsSecret]
               # Low DNA balance alerts to the super admin. identity/* because the SES sandbox also checks the recipient.
               - Effect: Allow
                 Action: ses:SendEmail
@@ -195,6 +204,7 @@ Resources:
           USERS_TABLE_NAME: !Ref UsersTableName
           STRIPE_SECRET_NAME: !Ref StripeSecret
           DNA_SECRET_NAME: !Ref DnaSecret
+          OPENSRS_SECRET_NAME: !Ref OpenSrsSecret
           LYR_CA_SECRET_NAME: !Ref LyrCaSecretName
           LYRPAY_SECRET_NAME: lyrcloud/lyrpay
           SUPER_ADMIN_EMAIL: !Ref SuperAdminEmail

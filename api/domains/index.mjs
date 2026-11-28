@@ -1,5 +1,10 @@
-// Lyrcloud Domains API: search, buy, transfer in and renew domains, resold from DNA (Domain Name API,
-// dna.mjs) with Lyrcloud's commission on top (rules.mjs) and paid with Stripe Checkout.
+// Lyrcloud Domains API: search, buy, transfer in and renew domains, resold from two registrars with
+// Lyrcloud's commission on top (rules.mjs) and paid with Stripe Checkout or Lyrpay:
+//   - OpenSRS (opensrs.mjs) sells every TLD it can with the standard checkout, once a live key is stored;
+//   - DNA (Domain Name API, dna.mjs) sells the rest, and everything until OpenSRS is connected.
+// Each is the other's backup: when the chosen one can't act for account reasons (funds, key, IP, outage)
+// before anything happened, the other takes the order if it costs no more than the customer paid.
+// The super admin can make DNA the main registrar or keep TLDs on it (PUT /admin/registrar { routing }).
 //
 //   GET    /public/domains/search?q=name     availability and prices for a name across TLDs
 //   GET    /public/domains/prices            the price list for every TLD Lyrcloud sells
@@ -68,6 +73,23 @@ import {
   TRANSFER_REFUSALS,
   zoneStruct,
 } from './dna.mjs';
+import {
+  nameserverList,
+  OPENSRS_LIVE,
+  OPENSRS_TEST,
+  opensrsAccountProblem,
+  opensrsAvailability,
+  opensrsCall,
+  opensrsContactSet,
+  opensrsDate,
+  OpenSrsError,
+  opensrsMaybeDone,
+  opensrsPriceEntry,
+  opensrsTransferRefusal,
+  opensrsTransferState,
+  opensrsVerification,
+  profileCredentials,
+} from './opensrs.mjs';
 import { isStaff, planFor, roleFor } from '../account/roles.mjs';
 import { createSites, SiteError } from './sites.mjs';
 import { issueCertificate, LEAF_DAYS, publicKeyFrom } from './lyrca.mjs';
@@ -111,6 +133,8 @@ import {
   stripeMode,
   tldOf,
   validStripeSignature,
+  pricesAt,
+  routePrices,
 } from './rules.mjs';
 
 const env = process.env;
@@ -119,6 +143,9 @@ const USERS_TABLE = env.USERS_TABLE_NAME;
 const STRIPE_SECRET_NAME = env.STRIPE_SECRET_NAME;
 // DNA credentials: { apiKey, resellerId, testApiKey }, written by deploy-domains.sh.
 const DNA_SECRET_NAME = env.DNA_SECRET_NAME;
+// OpenSRS credentials: { username, apiKey, testUsername, testApiKey }, written by deploy-domains.sh. Until a live
+// key is stored, every sale goes to DNA exactly as before.
+const OPENSRS_SECRET_NAME = env.OPENSRS_SECRET_NAME;
 // The Lyr Root CA's key and certificate: { keyPem, certPem }, written once by scripts/lyr-root-ca.mjs.
 const LYR_CA_SECRET_NAME = env.LYR_CA_SECRET_NAME;
 const SUPER_ADMIN_EMAIL = env.SUPER_ADMIN_EMAIL || 'lyrclouds@gmail.com';
@@ -163,6 +190,11 @@ const billingKey = (userId) => ({ pk: `user#${userId}`, sk: 'billing' });
 const PRICING_KEY = { pk: '#pricing', sk: 'dna' };
 const LEGACY_PRICING_KEY = { pk: '#pricing', sk: 'config' };
 const PRICES_KEY = { pk: '#prices', sk: 'dna' };
+const OPENSRS_PRICES_KEY = { pk: '#prices', sk: 'opensrs' };
+// Which registrar sells what: { primary: 'opensrs' | 'dna', dnaOnly: [tld] } (super admin, Admin -> Domains).
+const ROUTING_KEY = { pk: '#registrar', sk: 'routing' };
+const OPENSRS_BALANCE_KEY = { pk: '#registrar', sk: 'opensrs-balance' };
+export const REGISTRARS = ['dna', 'opensrs'];
 
 const getItem = async (key) => (await ddb.send(new GetCommand({ TableName: TABLE, Key: key }))).Item;
 const isConditionFailure = (err) => err?.name === 'ConditionalCheckFailedException';
@@ -274,9 +306,27 @@ async function getLyrCa() {
   return lyrCaCache.value;
 }
 
-// Whether the live DNA balance covers `costCents` (USD). If the balance can't be read, checkout goes ahead:
-// a failed order is still refunded, so a registrar hiccup shouldn't stop every sale.
-async function registrarCanPay(costCents) {
+// OpenSRS's spendable balance in cents: the balance less what pending orders have set aside.
+async function opensrsBalanceCents() {
+  const reply = await osrs('GET_BALANCE', {});
+  return Math.round((Number(reply.attributes.balance || 0) - Number(reply.attributes.hold_balance || 0)) * 100);
+}
+
+// Whether the live balance at `registrar` covers `costCents` (USD). If the balance can't be read, checkout
+// goes ahead: a failed order is still refunded, so a registrar hiccup shouldn't stop every sale.
+async function registrarCanPay(costCents, registrar = 'dna') {
+  if (registrar === 'opensrs') {
+    try {
+      const balance = await opensrsBalanceCents();
+      if (balance >= costCents) return true;
+      console.error('REGISTRAR ACCOUNT PROBLEM: top up OpenSRS. Spendable', usd(balance), '; this order needs', usd(costCents));
+      await checkOpenSrsBalance({ balanceCents: balance, blockedCents: costCents }).catch((err) => console.error('balance alert failed', err));
+      return false;
+    } catch (err) {
+      console.error('Couldn’t read the OpenSRS balance before checkout', err.code || err.name, err.message);
+      return true;
+    }
+  }
   try {
     const account = await dna('GET', 'deposit/accounts/me');
     const enough = Math.round(Number(account?.usdBalance ?? 0) * 100) >= costCents;
@@ -347,14 +397,79 @@ export async function checkRegistrarBalance({ account, force = false, blockedCen
   return next;
 }
 
+// The OpenSRS balance, checked at most hourly from the scheduled run (or now, with `balanceCents` known),
+// emailing the super admin when it's under the same alert level as DNA's, at most once a day.
+export async function checkOpenSrsBalance({ balanceCents, blockedCents, force = false } = {}) {
+  const state = (await getItem(OPENSRS_BALANCE_KEY)) || {};
+  if (balanceCents === undefined && !force && state.checkedAt && Date.now() - Date.parse(state.checkedAt) < CHECK_EVERY_MS) return state;
+  if (!(await opensrsOn())) return state;
+  const cents = balanceCents ?? await opensrsBalanceCents();
+  const thresholdCents = (await getItem(REGISTRAR_KEY))?.thresholdCents ?? DEFAULT_BALANCE_ALERT_CENTS;
+  const low = cents < thresholdCents || blockedCents !== undefined;
+  const next = { ...OPENSRS_BALANCE_KEY, ...state, balanceCents: cents, checkedAt: now(), problem: null };
+  if (!low) {
+    delete next.alertedAt;
+  } else if (!state.alertedAt || Date.now() - Date.parse(state.alertedAt) > ALERT_EVERY_MS) {
+    const why = blockedCents !== undefined
+      ? `A customer just tried to buy a domain that costs Lyrcloud ${usd(blockedCents)} at OpenSRS, but the spendable OpenSRS balance is ${usd(cents)}. Checkout sent it to DNA if DNA could take it, otherwise refused it without charging them.`
+      : `The spendable OpenSRS balance is ${usd(cents)}, under your alert level of ${usd(thresholdCents)}. When it can't cover an order, sales go to DNA where they can, or pause.`;
+    const sent = await sendAdminEmail(
+      blockedCents !== undefined ? 'Lyrcloud: top up OpenSRS' : `Lyrcloud: OpenSRS balance is low (${usd(cents)})`,
+      `${why}\n\nAdd funds in the OpenSRS reseller panel (manage.opensrs.com).\n\nAdmin console: ${SITE_URL}/dash/#/admin`,
+    );
+    if (sent) next.alertedAt = now();
+  }
+  await ddb.send(new PutCommand({ TableName: TABLE, Item: next }));
+  return next;
+}
+
+// How OpenSRS stands, for the admin console: connected or not, the balance, and any error from it.
+async function opensrsStatus() {
+  const config = await getOpenSrsConfig();
+  const status = { live: Boolean(config.username && config.apiKey), test: Boolean(config.testApiKey), username: config.username || config.testUsername || null, balanceCents: null, checkedAt: null, problem: null, prices: 0, pricesAt: null, pricesProblem: null };
+  if (status.live) {
+    try {
+      const state = await checkOpenSrsBalance({ force: true });
+      Object.assign(status, { balanceCents: state.balanceCents ?? null, checkedAt: state.checkedAt || null });
+    } catch (err) {
+      status.problem = err.code === 'Lyrcloud:IpNotAllowed'
+        ? 'OpenSRS refused this server’s IP address. Add the domains API’s fixed outbound IP under Account Settings → IP Access Rules in the OpenSRS panel.'
+        : err.message;
+    }
+    const stored = await getItem(OPENSRS_PRICES_KEY);
+    Object.assign(status, { prices: Object.keys(stored?.table || {}).length, pricesAt: stored?.fetchedAt || null, pricesProblem: stored?.problem || null });
+  } else if (status.test) {
+    try {
+      const reply = await osrs('GET_BALANCE', {}, {}, 'test');
+      status.testBalanceCents = Math.round(Number(reply.attributes.balance || 0) * 100);
+    } catch (err) {
+      status.problem = `Test system (Horizon): ${err.message}`;
+    }
+  }
+  return status;
+}
+
 async function registrarAdmin(event, method, isSuper) {
   if (method === 'PUT') {
-    if (!isSuper) return error(403, 'Only the super admin can change the balance alert.');
+    if (!isSuper) return error(403, 'Only the super admin can change registrar settings.');
     const body = parseJson(event);
-    const cents = Math.round(Number(body?.thresholdCents));
-    if (!Number.isInteger(cents) || cents < 0 || cents > 10_000_000) return error(400, 'Send { "thresholdCents": 0 to 10000000 }.');
-    const state = (await getItem(REGISTRAR_KEY)) || REGISTRAR_KEY;
-    await ddb.send(new PutCommand({ TableName: TABLE, Item: { ...state, ...REGISTRAR_KEY, thresholdCents: cents, alertedAt: undefined } }));
+    if (body?.routing) {
+      const { primary, dnaOnly } = body.routing;
+      if (!REGISTRARS.includes(primary)) return error(400, 'The main registrar must be "opensrs" or "dna".');
+      if (!Array.isArray(dnaOnly) || dnaOnly.length > 200 || !dnaOnly.every((tld) => typeof tld === 'string' && /^[a-z]{2,63}$/.test(tld))) {
+        return error(400, 'List the TLDs to keep on DNA in lowercase, without the dot.');
+      }
+      await ddb.send(new PutCommand({ TableName: TABLE, Item: { ...ROUTING_KEY, primary, dnaOnly: [...new Set(dnaOnly)], updatedAt: now() } }));
+      routingCache = { value: null, at: 0 };
+    }
+    if (body && 'thresholdCents' in body) {
+      const cents = Math.round(Number(body.thresholdCents));
+      if (!Number.isInteger(cents) || cents < 0 || cents > 10_000_000) return error(400, 'Send { "thresholdCents": 0 to 10000000 }.');
+      const state = (await getItem(REGISTRAR_KEY)) || REGISTRAR_KEY;
+      await ddb.send(new PutCommand({ TableName: TABLE, Item: { ...state, ...REGISTRAR_KEY, thresholdCents: cents, alertedAt: undefined } }));
+    } else if (!body?.routing) {
+      return error(400, 'Send { "thresholdCents" } or { "routing": { "primary", "dnaOnly" } }.');
+    }
   } else if (method !== 'GET') {
     return error(404, 'not_found');
   }
@@ -385,6 +500,8 @@ async function registrarAdmin(event, method, isSuper) {
     alertsTo: SUPER_ADMIN_EMAIL ? SUPER_ADMIN_EMAIL.replace(/^(.).*(@.*)$/, '$1…$2') : null,
     transactions,
     problem,
+    opensrs: await opensrsStatus(),
+    routing: await getRouting(),
   });
 }
 
@@ -397,9 +514,119 @@ async function dna(method, path, options, registrarEnv = 'live') {
   return dnaCall({ base: test ? DNA_TEST : DNA_LIVE, apiKey, resellerId: config.resellerId }, method, path, options);
 }
 
+// ---------------------------------------------------------------- OpenSRS, the second registrar
+
+let opensrsCache = { value: null, at: 0 };
+async function getOpenSrsConfig() {
+  if (env.OPENSRS_JSON) return JSON.parse(env.OPENSRS_JSON);
+  if (!OPENSRS_SECRET_NAME) return {};
+  if (!opensrsCache.value || Date.now() - opensrsCache.at > 300_000) {
+    let value = {};
+    try {
+      value = JSON.parse((await secrets.send(new GetSecretValueCommand({ SecretId: OPENSRS_SECRET_NAME }))).SecretString || '{}');
+    } catch (err) {
+      if (err.name !== 'ResourceNotFoundException') console.error('OpenSRS credentials unreadable', err.name);
+    }
+    opensrsCache = { value, at: Date.now() };
+  }
+  return opensrsCache.value;
+}
+
+// The credentials for one environment, or null when that environment isn't connected.
+async function opensrsAccount(registrarEnv = 'live') {
+  const config = await getOpenSrsConfig();
+  const test = registrarEnv === 'test';
+  const username = test ? config.testUsername || config.username : config.username;
+  const apiKey = test ? config.testApiKey : config.apiKey;
+  return username && apiKey ? { base: test ? OPENSRS_TEST : OPENSRS_LIVE, username, apiKey } : null;
+}
+const opensrsOn = async (registrarEnv = 'live') => Boolean(await opensrsAccount(registrarEnv));
+const dnaOn = async (registrarEnv = 'live') => {
+  const config = await getDnaConfig();
+  return Boolean(config.resellerId && (registrarEnv === 'test' ? config.testApiKey : config.apiKey));
+};
+
+// One OpenSRS command, live unless `registrarEnv` is 'test'. `domain` goes beside the attributes, as the
+// reseller-level get and modify commands want it.
+async function osrs(action, attributes, { domain, ...options } = {}, registrarEnv = 'live') {
+  const account = await opensrsAccount(registrarEnv);
+  if (!account) throw new OpenSrsError('The registrar isn’t connected yet.', { status: 503, code: 'Lyrcloud:RegistrarNotConnected', sent: false });
+  return opensrsCall(account, action, attributes, { domain, ...options });
+}
+
+let routingCache = { value: null, at: 0 };
+async function getRouting() {
+  if (!routingCache.value || Date.now() - routingCache.at > 30_000) {
+    const stored = (await getItem(ROUTING_KEY)) || {};
+    routingCache = { value: { primary: stored.primary === 'dna' ? 'dna' : 'opensrs', dnaOnly: Array.isArray(stored.dnaOnly) ? stored.dnaOnly : [] }, at: Date.now() };
+  }
+  return routingCache.value;
+}
+
+// What OpenSRS charges for each TLD Lyrcloud sells (three GET_PRICE calls a TLD, too slow for a web
+// request), so the scheduled run refreshes it twice a day and requests read the stored table. A table more
+// than two days old isn't used: OpenSRS may have raised prices, and DNA sells meanwhile.
+const OPENSRS_PRICES_USABLE_MS = 2 * 86_400_000;
+let opensrsPricesCache = { value: null, at: 0 };
+async function opensrsWholesale() {
+  if (!(await opensrsOn())) return {};
+  if (opensrsPricesCache.value && Date.now() - opensrsPricesCache.at < 300_000) return opensrsPricesCache.value;
+  const stored = await getItem(OPENSRS_PRICES_KEY);
+  const table = stored?.table && Date.now() - Date.parse(stored.fetchedAt) < OPENSRS_PRICES_USABLE_MS ? stored.table : {};
+  opensrsPricesCache = { value: table, at: Date.now() };
+  return table;
+}
+
+// Re-reads OpenSRS's prices when the stored table is over 12 hours old (or `force`), at most every 15 minutes.
+export async function refreshOpenSrsPrices({ force = false } = {}) {
+  if (!(await opensrsOn())) return null;
+  const stored = await getItem(OPENSRS_PRICES_KEY);
+  const fresh = stored?.fetchedAt && Date.now() - Date.parse(stored.fetchedAt) < PRICES_MAX_AGE_MS;
+  const tried = stored?.attemptedAt && Date.now() - Date.parse(stored.attemptedAt) < 15 * 60_000;
+  if (!force && (fresh || tried)) return stored?.table || null;
+  await ddb.send(new PutCommand({ TableName: TABLE, Item: { ...OPENSRS_PRICES_KEY, ...(stored || {}), attemptedAt: now() } }));
+  const config = await getPricing();
+  const table = {};
+  let failures = 0;
+  let problem = null;
+  await pool(config.tlds, 4, async (tld) => {
+    const domain = `lyrcloud-price-check.${tld}`;
+    const ask = (regType) => osrs('GET_PRICE', { domain, period: 1, reg_type: regType, all_periods: 1 }).catch((err) => {
+      if (err instanceof OpenSrsError && err.status === 409) return null; // not sold there
+      failures += 1;
+      problem = err.message;
+      throw err;
+    });
+    try {
+      const [register, renew, transfer] = await Promise.all([ask('new'), ask('renewal'), ask('transfer')]);
+      const entry = opensrsPriceEntry(tld, { register, renew, transfer });
+      if (entry) table[tld] = entry;
+    } catch (err) {
+      console.error('OpenSRS price failed', tld, err.code || err.name, err.message);
+    }
+  });
+  // Keep the last good table while OpenSRS is unreachable (an IP that isn't allowed fails every call).
+  if (failures && !Object.keys(table).length) {
+    await update(OPENSRS_PRICES_KEY, { problem });
+    return stored?.table || null;
+  }
+  await ddb.send(new PutCommand({ TableName: TABLE, Item: { ...OPENSRS_PRICES_KEY, table, fetchedAt: now(), attemptedAt: now(), problem: null } }));
+  opensrsPricesCache = { value: null, at: 0 };
+  return table;
+}
+
+async function wholesale() {
+  const [dnaTable, opensrsTable, routing] = await Promise.all([
+    dnaWholesale(),
+    opensrsWholesale().catch((err) => { console.error('OpenSRS prices unavailable', err.code || err.name, err.message); return {}; }),
+    getRouting(),
+  ]);
+  return routePrices(dnaTable, opensrsTable, routing);
+}
+
 // What DNA charges, per TLD, refreshed twice a day: the live catalogue, read for the account's price group.
 let pricesCache = { value: null, at: 0 };
-async function wholesale() {
+async function dnaWholesale() {
   if (pricesCache.value && Date.now() - pricesCache.at < PRICES_MAX_AGE_MS) return pricesCache.value;
   const stored = await getItem(PRICES_KEY);
   if (stored && Date.now() - Date.parse(stored.fetchedAt) < PRICES_MAX_AGE_MS) {
@@ -510,13 +737,34 @@ async function cacheAvailability(domain, status) {
   await ddb.send(new PutCommand({ TableName: TABLE, Item: { ...availKey(domain), availability: status, expiresAt: Math.floor(Date.now() / 1000) + AVAILABILITY_CACHE_SECONDS } }));
 }
 
-async function availability(domain, { fresh = false } = {}) {
+// OpenSRS's answer for one name, straight from the registry (no_cache).
+async function opensrsLookup(domain) {
+  try {
+    return opensrsAvailability(await osrs('LOOKUP', { domain, no_cache: 1 }));
+  } catch (err) {
+    if (err instanceof OpenSrsError && err.code === 701) return 'NOT_SOLD';
+    if (err instanceof OpenSrsError && err.status === 409) return 'INVALID';
+    throw err;
+  }
+}
+
+// One name, from the registrar that would sell it (`registrar`), asking the other if that one can't answer.
+async function availability(domain, { fresh = false, registrar = 'dna' } = {}) {
   if (!fresh) {
     const cached = await getItem(availKey(domain));
     if (cached && cached.expiresAt > Date.now() / 1000) return cached.availability;
   }
-  const answer = await dna('POST', 'domains/search', { body: { domainName: domain } });
-  const status = dnaAvailability(answer?.info);
+  const askDna = async () => dnaAvailability((await dna('POST', 'domains/search', { body: { domainName: domain } }))?.info);
+  const order = registrar === 'opensrs' ? [opensrsLookup, askDna] : [askDna, opensrsLookup];
+  let status;
+  try {
+    status = await order[0](domain);
+  } catch (err) {
+    const otherOn = registrar === 'opensrs' ? await dnaOn() : await opensrsOn();
+    if (!otherOn) throw err;
+    console.error('availability: first registrar failed, asking the other', domain, err.code || err.name, err.message);
+    status = await order[1](domain);
+  }
   await cacheAvailability(domain, status);
   return status;
 }
@@ -543,7 +791,16 @@ async function availabilityMany(domains) {
       });
     } catch (err) {
       console.error('bulk search failed', err.code || err.name, err.message);
-      for (const domain of batch) statuses.set(domain, 'DONT_KNOW');
+      // DNA down or not connected: OpenSRS answers the names one at a time instead.
+      const backup = await opensrsOn();
+      await pool(batch, 4, async (domain) => {
+        let status = 'DONT_KNOW';
+        if (backup) {
+          status = await opensrsLookup(domain).catch(() => 'DONT_KNOW');
+          if (status !== 'DONT_KNOW') await cacheAvailability(domain, status);
+        }
+        statuses.set(domain, status);
+      });
     }
   }
   return statuses;
@@ -588,7 +845,8 @@ async function priceList() {
 
 // The domain as the browser sees it.
 function publicDomain(item, config, prices) {
-  const q = prices && config ? quote(prices, item.tld, config) : null;
+  // Renewals are priced by the registrar the domain is at.
+  const q = prices && config ? quote(REGISTRARS.includes(item.registrar) ? pricesAt(prices, item.registrar) : prices, item.tld, config) : null;
   return {
     domain: item.domain,
     tld: item.tld,
@@ -649,10 +907,20 @@ const UNTRANSFERABLE = 'This domain can’t be transferred right now. Unlock it 
 
 // Asks DNA whether `domain` can move to Lyrcloud with `authCode`. Returns a refusal message, or null.
 // DNA answers a refusal with an error code rather than a false field (docs: "Transfer a domain in").
-async function transferRefusal(domain, authCode, prices) {
+async function transferRefusal(domain, authCode, prices, registrar = 'dna') {
   const facts = prices[tldOf(domain)];
   if (facts?.transferable === false) return `.${tldOf(domain)} domains can’t be transferred to Lyrcloud.`;
   if (facts?.transferCheck === false) return null; // the registry has no pre-transfer check; /transfer decides
+  if (registrar === 'opensrs') {
+    // OpenSRS can't check the code beforehand; a wrong one fails the transfer itself, which is refunded.
+    try {
+      return opensrsTransferRefusal((await osrs('CHECK_TRANSFER', { domain, check_status: 0 })).attributes);
+    } catch (err) {
+      if (opensrsAccountProblem(err)) return null; // DNA may take it as the backup
+      if (err instanceof OpenSrsError && err.status === 409) return err.message || UNTRANSFERABLE;
+      throw err;
+    }
+  }
   try {
     const check = await dna('POST', 'domains/transfers/check', { body: { domainName: domain, authCode } });
     if (check?.isPremium) return 'Premium domains can’t be transferred to Lyrcloud yet.';
@@ -678,10 +946,13 @@ async function checkout(event, who) {
   const tld = tldOf(domain);
   const { action } = body;
   const years = body.years ?? 1;
-  const [config, prices] = await Promise.all([getPricing(), wholesale()]);
-  if (!sellable(prices, config, tld)) return error(400, `Lyrcloud doesn’t sell .${tld} domains yet.`);
-  const q = quote(prices, tld, config);
+  const [config, routed] = await Promise.all([getPricing(), wholesale()]);
+  if (!sellable(routed, config, tld)) return error(400, `Lyrcloud doesn’t sell .${tld} domains yet.`);
   const existing = await getItem(domainKey(domain));
+  // A renewal stays at the domain's registrar; a new order goes where the price table sends its TLD.
+  let registrar = action === 'renew' && REGISTRARS.includes(existing?.registrar) ? existing.registrar : routed[tld].registrar || 'dna';
+  const prices = pricesAt(routed, registrar);
+  const q = quote(prices, tld, config);
 
   let amount;
   let costCents;
@@ -689,7 +960,7 @@ async function checkout(event, who) {
   if (terms?.length && !terms.includes(years)) return error(400, `.${tld} domains can be ${action === 'renew' ? 'renewed' : 'registered'} for ${[...terms].sort((a, b) => a - b).join(', ')} years.`);
   if (action === 'renew') {
     if (!existing || existing.ownerId !== who.userId) return error(404, 'That domain isn’t in your account.');
-    if (existing.registrar !== 'dna') return error(409, 'This domain was bought through Lyrcloud’s previous registrar. Contact support to renew it.');
+    if (!REGISTRARS.includes(existing.registrar)) return error(409, 'This domain was bought through Lyrcloud’s previous registrar. Contact support to renew it.');
     if (existing.status !== 'active') return error(409, 'Only active domains can be renewed.');
     if (existing.renewing) return error(409, 'A renewal for this domain is already in progress.');
     const withDns = lyrcloudDns(existing);
@@ -700,21 +971,30 @@ async function checkout(event, who) {
     const free = !existing || ['failed', 'cancelled'].includes(existing.status) || staleHold(existing) || (existing.status === 'awaiting_payment' && existing.ownerId === who.userId);
     if (!free) return error(409, `${domain} is being bought by someone else. Try again in half an hour, or pick another name.`);
     if (action === 'register') {
-      const status = await availability(domain, { fresh: true });
+      const status = await availability(domain, { fresh: true, registrar });
       if (status === 'PREMIUM') return error(409, `${domain} is a premium name with its own registry price. Lyrcloud doesn’t sell premium names yet.`);
       if (status === 'DOCUMENTS') return error(409, `The registry wants documents before ${domain} can be registered. Lyrcloud can’t take those yet.`);
       if (status !== 'AVAILABLE') return error(409, `${domain} isn’t available to register. If it’s yours, transfer it in instead.`);
     } else {
-      const refusal = await transferRefusal(domain, body.authCode.trim(), prices);
+      const refusal = await transferRefusal(domain, body.authCode.trim(), prices, registrar);
       if (refusal) return error(409, refusal);
     }
     amount = orderAmount(q, action, years);
     costCents = action === 'register' ? q.cost.register + q.cost.renew * (years - 1) : q.cost.transfer;
   }
   if (!Number.isFinite(amount) || amount < 50) return error(400, 'There’s no price for this domain right now.');
-  // Don't take a customer's money when Lyrcloud's registrar account can't pay for the domain.
-  if (stripeMode(stripeConfig.secretKey) === 'live' && !(await registrarCanPay(costCents))) {
-    return error(503, 'Domain purchases are paused for a short while. Nothing was charged — please try again later.');
+  // Don't take a customer's money when Lyrcloud's registrar account can't pay for the domain. A new order
+  // moves to the backup registrar when that one can pay and costs no more than the customer is paying.
+  if (stripeMode(stripeConfig.secretKey) === 'live' && !(await registrarCanPay(costCents, registrar))) {
+    const backup = action === 'renew' ? null : routed[tld].backup;
+    const backupPrices = backup ? pricesAt(routed, backup) : null;
+    const backupQ = backupPrices ? quote(backupPrices, tld, config) : null;
+    const backupCost = backupQ ? (action === 'register' ? backupQ.cost.register + backupQ.cost.renew * (years - 1) : backupQ.cost.transfer) : NaN;
+    if (!(Number.isFinite(backupCost) && backupCost <= amount && (await registrarCanPay(backupCost, backup)))) {
+      return error(503, 'Domain purchases are paused for a short while. Nothing was charged — please try again later.');
+    }
+    registrar = backup;
+    costCents = backupCost;
   }
 
   const orderId = randomUUID();
@@ -744,7 +1024,7 @@ async function checkout(event, who) {
   await ddb.send(new PutCommand({
     TableName: TABLE,
     Item: {
-      ...orderKey(orderId), kind: 'order', orderId, domain, tld, ownerId: who.userId, action, years, amountCents: amount, costCents,
+      ...orderKey(orderId), kind: 'order', orderId, domain, tld, ownerId: who.userId, action, years, amountCents: amount, costCents, registrar,
       status: 'open', createdAt, ...(contact ? { contact } : {}), ...(action === 'transfer' ? { authCode: body.authCode.trim() } : {}),
     },
   }));
@@ -836,6 +1116,15 @@ const dnaZones = (item) => item.dnsProvider === 'dna' && item.registrarEnv !== '
 // The registrant's e-mail verification. For most TLDs the registry suspends a domain whose registrant
 // hasn't clicked DNA's verification link within 15 days, so the dashboard shows it until it's done.
 async function verificationFor(item) {
+  if (item.registrar === 'opensrs' && item.status === 'active') {
+    try {
+      const reply = await osrs('GET_REGISTRANT_VERIFICATION_STATUS', { domain: item.domain }, {}, item.registrarEnv);
+      return opensrsVerification(reply.attributes, item.contact?.email);
+    } catch (err) {
+      console.error('verification check failed', item.domain, err.code || err.name);
+      return null;
+    }
+  }
   if (item.registrar !== 'dna' || item.status !== 'active' || !item.registrantHandle) return null;
   try {
     const answer = await dna('GET', 'contacts/verification/check', { query: { handleCode: item.registrantHandle } }, item.registrarEnv);
@@ -865,6 +1154,15 @@ async function domainDetail(item, who) {
 // Sends DNA's verification e-mail to the registrant again (a fresh 15-day link if the old one lapsed).
 async function resendVerification(item, who) {
   if (item.ownerId !== who.userId && !isStaff(who.role)) return error(403, 'Only the owner can do that.');
+  if (item.registrar === 'opensrs') {
+    try {
+      await osrs('SEND_REGISTRANT_VERIFICATION_EMAIL', { domain: item.domain }, {}, item.registrarEnv);
+    } catch (err) {
+      if (err instanceof OpenSrsError && err.status === 409) return error(409, err.message);
+      throw err;
+    }
+    return json(200, { sent: true });
+  }
   if (item.registrar !== 'dna' || !item.registrantHandle) return error(409, 'This domain has no e-mail verification to send.');
   try {
     await dna('POST', 'contacts/verification/request', { body: { handleCode: item.registrantHandle } }, item.registrarEnv);
@@ -980,17 +1278,78 @@ async function domainRoutes(event, method, path, who) {
 // ---------------------------------------------------------------- payments -> registrar
 
 // A refusal the customer may read; DNA's wording for most, but never Lyrcloud's own account problems.
+const DNA_ACCOUNT_CODES = ['Dna.DomainService:Deposit:10001', 'Dna.DomainService:Reseller:10001', 'Lyrcloud:RegistrarAuth', 'Lyrcloud:RegistrarNotConnected'];
+
+// The registrar couldn't act for Lyrcloud's own reasons (funds, key, IP) or wasn't reachable: nothing
+// happened at the registry, so the other registrar may take the order.
+export function accountProblem(err) {
+  if (err instanceof DnaError) return DNA_ACCOUNT_CODES.includes(err.code);
+  if (err instanceof OpenSrsError) return opensrsAccountProblem(err);
+  return err instanceof TypeError; // fetch failed before any answer (DNS, refused connection)
+}
+
 function refusalReason(err) {
-  if (err instanceof DnaError && ['Dna.DomainService:Deposit:10001', 'Dna.DomainService:Reseller:10001', 'Lyrcloud:RegistrarAuth', 'Lyrcloud:RegistrarNotConnected'].includes(err.code)) {
-    console.error('REGISTRAR ACCOUNT PROBLEM: top up or reconnect DNA', err.code, err.message, JSON.stringify(err.data || {}));
+  if (accountProblem(err)) {
+    console.error('REGISTRAR ACCOUNT PROBLEM: top up or reconnect the registrar', err.name, err.code, err.message, JSON.stringify(err.data || {}));
     return 'Lyrcloud couldn’t complete this purchase right now';
   }
   return err.message || err.name;
 }
 
+// Starts the paid operation at OpenSRS, as startOperation does at DNA. Registrations go onto Lyrcloud DNS
+// (live) or the reseller's default name servers (test); renewals need the current expiry year.
+async function startOpenSrs(order, registrarEnv) {
+  const domain = order.domain;
+  if (order.action === 'renew') {
+    const info = await osrs('GET', { type: 'all_info' }, { domain }, registrarEnv);
+    const year = String(info.attributes.registry_expiredate || info.attributes.expiredate || '').slice(0, 4);
+    try {
+      const renewed = await osrs('RENEW', { domain, period: order.years, currentexpirationyear: year, auto_renew: 0, handle: 'process' }, {}, registrarEnv);
+      return `opensrs-renew:${renewed.attributes.order_id || ''}`;
+    } catch (err) {
+      // Already renewed to that year (a retry after a lost answer): read the new expiry from GET.
+      if (err instanceof OpenSrsError && [465, 555].includes(err.code)) return 'opensrs-renew:already';
+      throw err;
+    }
+  }
+  const nameServers = registrarEnv === 'live' ? await lyrcloudNameservers(order, null) : null;
+  if (registrarEnv === 'live' && !nameServers) {
+    // No Lyrcloud DNS zone: DNA (which has free DNS of its own) takes the order instead.
+    throw new OpenSrsError('Lyrcloud DNS couldn’t be prepared for this domain.', { status: 503, code: 'Lyrcloud:NoDns', sent: false });
+  }
+  const common = {
+    domain,
+    contact_set: opensrsContactSet(order.contact),
+    custom_tech_contact: 1,
+    auto_renew: 0,
+    f_lock_domain: 1,
+    handle: 'process',
+    ...profileCredentials(),
+  };
+  if (order.action === 'transfer') {
+    const started = await osrs('SW_REGISTER', {
+      ...common, reg_type: 'transfer', auth_info: order.authCode, period: 1, change_contact: 1,
+    }, {}, registrarEnv);
+    return `opensrs-transfer:${started.attributes.transfer_id || started.attributes.id || ''}`;
+  }
+  const registered = await osrs('SW_REGISTER', {
+    ...common,
+    reg_type: 'new',
+    period: order.years,
+    f_whois_privacy: 1,
+    custom_nameservers: nameServers ? 1 : 0,
+    ...(nameServers ? { nameserver_list: nameserverList(nameServers) } : {}),
+  }, {}, registrarEnv);
+  return `opensrs-register:${registered.attributes.id || ''}${registered.code === 250 ? ':async' : ''}`;
+}
+
+// Whether `registrar` can act in `registrarEnv` (test orders need that registrar's test key).
+const registrarUsable = (registrar, registrarEnv) => (registrar === 'opensrs' ? opensrsOn(registrarEnv) : dnaOn(registrarEnv));
+
 // Starts the paid operation at DNA. Registrations and renewals usually finish in the call; transfers wait
 // days for approval. followOperation (now, and from the scheduled run) reads the outcome.
-async function startOperation(order, registrarEnv) {
+async function startOperation(order, registrarEnv, registrar = 'dna') {
+  if (registrar === 'opensrs') return startOpenSrs(order, registrarEnv);
   const domainName = order.domain;
   if (order.action === 'renew') {
     const check = await dna('POST', 'domains/renew/check', { body: { domainName, period: order.years } }, registrarEnv);
@@ -1024,20 +1383,21 @@ async function startOperation(order, registrarEnv) {
 }
 
 // A live registration goes straight onto Lyrcloud DNS: the buyer's site (a Route 53 zone with the shared
-// name servers), made now. If that can't be done, the domain falls back to DNA's DNS rather than failing.
-async function lyrcloudNameservers(order) {
+// name servers), made now. If that can't be done, the domain falls back to DNA's DNS rather than failing
+// (`fallback`; OpenSRS passes null and hands the order to DNA instead).
+async function lyrcloudNameservers(order, fallback = DNA_NAMESERVERS) {
   try {
     let site = await sites.getSite(order.domain);
     if (site && site.ownerId !== order.ownerId) {
-      console.error('site for a newly bought domain belongs to someone else; using DNA DNS', order.domain);
-      return DNA_NAMESERVERS;
+      console.error('site for a newly bought domain belongs to someone else; not using Lyrcloud DNS', order.domain);
+      return fallback;
     }
     if (site) site = await sites.save(site, { source: 'registered' });
     else site = await sites.addSite({ domain: order.domain, ownerId: order.ownerId, ownerEmail: order.contact?.email, source: 'registered', importRecords: false });
     return site.nameservers;
   } catch (err) {
-    console.error('could not make the Lyrcloud DNS zone; using DNA DNS', order.domain, err.name, err.message);
-    return DNA_NAMESERVERS;
+    console.error('could not make the Lyrcloud DNS zone', order.domain, err.name, err.message);
+    return fallback;
   }
 }
 
@@ -1094,32 +1454,64 @@ async function fulfil(order) {
   }
   const domainItem = order.action === 'renew' ? await getItem(domainKey(order.domain)) : null;
   const registrarEnv = domainItem?.registrarEnv || (testMode ? 'test' : 'live');
-  if (registrarEnv === 'test' && !(await getDnaConfig()).testApiKey) {
-    await refund(order, TEST_MODE_REASON);
+  // A renewal stays where the domain is; a new order tries the registrar it was priced for, then the backup.
+  const first = order.action === 'renew' ? domainItem?.registrar || 'dna' : order.registrar || 'dna';
+  const candidates = [first];
+  if (order.action !== 'renew') {
+    const other = REGISTRARS.find((name) => name !== first);
+    const [config, prices] = await Promise.all([getPricing(), wholesale().catch(() => ({}))]);
+    const backupQ = prices[order.tld]?.byRegistrar?.[other] ? quote(pricesAt(prices, other), order.tld, config) : null;
+    const backupCost = backupQ ? (order.action === 'register' ? backupQ.cost.register + backupQ.cost.renew * ((order.years || 1) - 1) : backupQ.cost.transfer) : NaN;
+    // Only when it costs Lyrcloud no more than the customer paid.
+    if (Number.isFinite(backupCost) && backupCost <= order.amountCents) candidates.push(other);
+  }
+  const usable = [];
+  for (const name of candidates) if (await registrarUsable(name, registrarEnv)) usable.push(name);
+  if (!usable.length) {
+    await refund(order, registrarEnv === 'test' ? TEST_MODE_REASON : 'Lyrcloud couldn’t complete this purchase right now');
     return;
   }
   let operationId;
   let reconcile = false;
-  try {
-    operationId = await startOperation(order, registrarEnv);
-  } catch (err) {
-    if (!alreadyDone(err)) {
+  let registrar;
+  for (const [index, name] of usable.entries()) {
+    registrar = name;
+    try {
+      operationId = await startOperation(order, registrarEnv, name);
+      break;
+    } catch (err) {
+      if (name === 'dna' && alreadyDone(err)) {
+        // The registry did it but DNA couldn't record it: never retry, never refund. DNA reconciles it, and
+        // the scheduled run picks the domain up once /domains/info knows it.
+        console.error('REGISTRAR RECONCILING (do not retry)', order.orderId, order.domain, err.code, err.message);
+        operationId = `dna-reconcile:${err.code}`;
+        reconcile = true;
+        break;
+      }
+      if (name === 'opensrs' && opensrsMaybeDone(err)) {
+        // No answer: it may have gone through. The scheduled run asks OpenSRS until it knows, and refunds
+        // only if the domain still isn't there two days later.
+        console.error('REGISTRAR RECONCILING (do not retry)', order.orderId, order.domain, err.code, err.message);
+        operationId = `opensrs-reconcile:${Date.now()}`;
+        reconcile = true;
+        break;
+      }
+      const next = usable[index + 1];
+      if (next && accountProblem(err)) {
+        console.error(`REGISTRAR FALLBACK: ${name} couldn’t act (${err.code || err.name}: ${err.message}); trying ${next}`, order.orderId, order.domain);
+        continue;
+      }
       await refund(order, refusalReason(err));
       return;
     }
-    // The registry did it but DNA couldn't record it: never retry, never refund. DNA reconciles it, and
-    // the scheduled run picks the domain up once /domains/info knows it.
-    console.error('REGISTRAR RECONCILING (do not retry)', order.orderId, order.domain, err.code, err.message);
-    operationId = `dna-reconcile:${err.code}`;
-    reconcile = true;
   }
-  await update(orderKey(order.orderId), { status: 'processing', operationId, registrarEnv }, ['authCode']);
+  await update(orderKey(order.orderId), { status: 'processing', operationId, registrarEnv, registrar }, ['authCode']);
   if (order.action === 'renew') {
     await update(domainKey(order.domain), { renewing: true, renewOrderId: order.orderId, renewOperationId: operationId, lastRenewalError: null });
   } else {
     await update(domainKey(order.domain), {
       status: order.action === 'register' ? 'registering' : 'transferring',
-      registrar: 'dna', registrarEnv, ...(order.action === 'register' ? await dnsFor(order, registrarEnv) : {}),
+      registrar, registrarEnv, ...(order.action === 'register' ? await dnsFor(order, registrarEnv, registrar) : {}),
       operationId, orderId: order.orderId, paidAt: now(), contact: order.contact,
       stripeCustomerId: order.stripeCustomerId, paymentMethodId: order.paymentMethodId,
       ...(reconcile ? { operationMessage: 'The registry is confirming this order.' } : {}),
@@ -1135,12 +1527,12 @@ async function fulfil(order) {
   }
 }
 
-// Which DNS a new registration ended up on: its Lyrcloud site's zone, or DNA's.
-async function dnsFor(order, registrarEnv) {
+// Which DNS a new registration ended up on: its Lyrcloud site's zone, or the registrar's own.
+async function dnsFor(order, registrarEnv, registrar = 'dna') {
   const site = registrarEnv === 'live' ? await sites.getSite(order.domain) : null;
   return site && site.ownerId === order.ownerId && site.source === 'registered'
     ? { dnsProvider: 'route53', hostedZoneId: site.zoneId, nameservers: site.nameservers }
-    : { dnsProvider: 'dna' };
+    : { dnsProvider: registrar };
 }
 
 async function onCheckoutCompleted(session) {
@@ -1364,8 +1756,61 @@ const WAITING_WORDS = {
   ConfirmationEmailSend: 'Waiting for the domain owner to approve the transfer by e-mail.',
 };
 
+// As followOperation, for a domain at OpenSRS. A domain OpenSRS can't GET isn't in the account yet.
+const RECONCILE_GIVE_UP_MS = 2 * 86_400_000;
+async function followOpenSrs(item) {
+  const renewal = item.renewing && item.renewOperationId;
+  const orderId = renewal ? item.renewOrderId : item.orderId;
+  const env = item.registrarEnv;
+  const operationId = renewal ? item.renewOperationId : item.operationId;
+  const finish = async () => { if (orderId) await update(orderKey(orderId), { status: 'fulfilled', fulfilledAt: now() }); };
+  const failed = async (reason) => {
+    const order = orderId && (await getItem(orderKey(orderId)));
+    if (order && order.status !== 'refunded') await refund(order, reason);
+  };
+
+  if (!renewal && item.status === 'transferring') {
+    const reply = await osrs('CHECK_TRANSFER', { domain: item.domain, check_status: 1 }, {}, env);
+    const transfer = opensrsTransferState(reply.attributes);
+    if (transfer.state === 'failed') return failed(transfer.reason);
+    if (transfer.state === 'waiting') {
+      await update(domainKey(item.domain), { operationStatus: 'pending', operationMessage: transfer.message, checkedAt: now() });
+      return;
+    }
+  }
+
+  let info;
+  try {
+    info = (await osrs('GET', { type: 'all_info' }, { domain: item.domain }, env)).attributes;
+  } catch (err) {
+    if (!(err instanceof OpenSrsError) || err.status !== 409) throw err;
+    // Not there yet: an asynchronous registry, or an order whose answer was lost. Give a lost one two days.
+    const started = Number(String(operationId).split(':')[1]);
+    if (String(operationId).startsWith('opensrs-reconcile:') && Number.isFinite(started) && Date.now() - started > RECONCILE_GIVE_UP_MS) {
+      return failed('The registrar never confirmed this order.');
+    }
+    await update(domainKey(item.domain), { checkedAt: now() });
+    return;
+  }
+  const expiresAt = opensrsDate(info.registry_expiredate || info.expiredate) || undefined;
+  const nameservers = Array.isArray(info.nameserver_list) ? info.nameserver_list.map((ns) => ns?.name).filter(Boolean) : [];
+  const facts = { expiresAt, nameservers: nameservers.length ? nameservers : undefined, checkedAt: now() };
+  if (renewal) {
+    await update(domainKey(item.domain), { ...facts, renewing: false, lastRenewedAt: now(), lastRenewalError: null }, ['renewOperationId', 'renewOrderId']);
+    return finish();
+  }
+  await update(domainKey(item.domain), { ...facts, status: 'active', activatedAt: now(), operationStatus: 'Active' }, ['operationMessage']);
+  if (item.action === 'transfer') {
+    // Registrations asked for WHOIS privacy when they were made; a transfer gets it now, where offered.
+    await osrs('MODIFY', { affect_domains: 0, data: 'whois_privacy_state', state: 'enable' }, { domain: item.domain }, env)
+      .catch((err) => console.error('privacy failed', item.domain, err.code || err.name, err.message));
+  }
+  return finish();
+}
+
 // Reads where a paid operation stands at DNA and moves the domain on: live, still waiting, or refunded.
 async function followOperation(item) {
+  if (item.registrar === 'opensrs') return followOpenSrs(item);
   if (item.registrar !== 'dna') return; // bought from Route 53 before the switch; nothing to follow here
   const renewal = item.renewing && item.renewOperationId;
   const orderId = renewal ? item.renewOrderId : item.orderId;
@@ -1428,7 +1873,7 @@ async function chargeRenewal(item) {
     return;
   }
   const [config, prices] = await Promise.all([getPricing(), wholesale()]);
-  const q = quote(prices, item.tld, config);
+  const q = quote(pricesAt(prices, item.registrar), item.tld, config);
   const withDns = lyrcloudDns(item);
   const amount = withDns ? q.renew : q.renewNoDns;
   if (!Number.isFinite(amount)) return;
@@ -1468,7 +1913,7 @@ export async function tick() {
         await subdomainTick(item);
       } else if (item.kind === 'site') {
         await sites.tickSite(item);
-      } else if (item.registrar !== 'dna' && item.status !== 'awaiting_payment') {
+      } else if (!REGISTRARS.includes(item.registrar) && item.status !== 'awaiting_payment') {
         // Bought from Route 53 before the switch to DNA: no automatic follow-up or renewal charges.
       } else if ((['registering', 'transferring'].includes(item.status) && item.operationId) || (item.renewing && item.renewOperationId)) {
         await followOperation(item);
@@ -1485,6 +1930,8 @@ export async function tick() {
     }
   });
   await checkRegistrarBalance().catch((err) => console.error('registrar balance check failed', err));
+  await checkOpenSrsBalance().catch((err) => console.error('OpenSRS balance check failed', err.code || err.name, err.message));
+  await refreshOpenSrsPrices().catch((err) => console.error('OpenSRS price refresh failed', err.code || err.name, err.message));
   const lyrpayOrders = await sweepLyrpayOrders().catch((err) => { console.error('Lyrpay sweep failed', err); return 0; });
   const lapsedPlans = await sweepPlans().catch((err) => { console.error('plan sweep failed', err); return 0; });
   return { checked: items.length, lyrpayOrders, lapsedPlans };
@@ -2031,7 +2478,7 @@ async function adminRoutes(event, method, path, who) {
     const [config, prices, stripeConfig] = await Promise.all([getPricing(), wholesale(), getStripe()]);
     const tlds = config.tlds.map((tld) => {
       const q = quote(prices, tld, config);
-      return { tld, sold: sellable(prices, config, tld), wholesale: prices[tld] || null, ...q, fee: Number.isFinite(q.register) ? stripeFeeCents(q.register) : null };
+      return { tld, sold: sellable(prices, config, tld), wholesale: prices[tld] ? { ...prices[tld], byRegistrar: undefined } : null, registrar: prices[tld]?.registrar || null, backup: prices[tld]?.backup || null, ...q, fee: Number.isFinite(q.register) ? stripeFeeCents(q.register) : null };
     });
     return json(200, {
       config,
@@ -2094,6 +2541,9 @@ export function resetCaches() {
   lyrpayCache = { value: null, at: 0 };
   dnaCache = { value: null, at: 0 };
   lyrCaCache = { value: null, at: 0 };
+  opensrsCache = { value: null, at: 0 };
+  opensrsPricesCache = { value: null, at: 0 };
+  routingCache = { value: null, at: 0 };
 }
 
 export const handler = async (event) => {

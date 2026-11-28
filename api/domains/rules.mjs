@@ -301,3 +301,31 @@ export function cleanLabel(input) {
   if (!LABEL_RE.test(label) || (label.slice(2, 4) === '--' && !label.startsWith('xn--'))) return null;
   return label;
 }
+
+// ------------------------------------------------------------------ registrar routing
+
+// The price table every sale reads: for each TLD, the entry of the registrar that sells it, with
+// `registrar` naming it and `byRegistrar` keeping both, so renewals stay priced where the domain lives.
+// OpenSRS sells every TLD it can with the standard checkout (unless the super admin keeps it on DNA);
+// the rest stay on DNA.
+export function routePrices(dnaTable, opensrsTable, routing) {
+  const usable = (entry) => entry && entry.plain !== false && Number.isFinite(entry.register) && Number.isFinite(entry.renew);
+  const table = {};
+  for (const tld of new Set([...Object.keys(dnaTable || {}), ...Object.keys(opensrsTable || {})])) {
+    const byRegistrar = {};
+    if (dnaTable?.[tld]) byRegistrar.dna = { ...dnaTable[tld], registrar: 'dna' };
+    if (opensrsTable?.[tld]) byRegistrar.opensrs = { ...opensrsTable[tld], registrar: 'opensrs' };
+    const opensrsFirst = routing.primary === 'opensrs' && !routing.dnaOnly.includes(tld);
+    const order = opensrsFirst ? ['opensrs', 'dna'] : ['dna', 'opensrs'];
+    const chosen = order.find((name) => usable(byRegistrar[name])) || order.find((name) => byRegistrar[name]);
+    if (!chosen) continue;
+    const backup = order.find((name) => name !== chosen && usable(byRegistrar[name]));
+    table[tld] = { ...byRegistrar[chosen], byRegistrar, backup: backup || null };
+  }
+  return table;
+}
+
+// The table as one registrar prices it (a renewal is charged by the registrar the domain is at).
+export function pricesAt(prices, registrar) {
+  return Object.fromEntries(Object.entries(prices || {}).map(([tld, entry]) => [tld, entry.byRegistrar?.[registrar] || entry]));
+}

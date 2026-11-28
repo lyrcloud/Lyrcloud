@@ -14,7 +14,7 @@ STACK="${STACK:-lyrcloud-domains}"
 SUBDOMAIN_ZONE="${SUBDOMAIN_ZONE:-lyr.cloud}"
 ARTIFACTS_BUCKET="${ARTIFACTS_BUCKET:-lyrcloud-deploy-artifacts}"
 
-node --test api/domains/rules.test.mjs api/domains/lyrdns.test.mjs api/domains/lyrca.test.mjs api/domains/handler.test.mjs api/domains/sites.test.mjs
+node --test api/domains/rules.test.mjs api/domains/lyrdns.test.mjs api/domains/lyrca.test.mjs api/domains/handler.test.mjs api/domains/opensrs.test.mjs api/domains/sites.test.mjs
 
 param() {
   aws cloudformation describe-stacks --stack-name lyrcloud-account-api \
@@ -79,6 +79,18 @@ if [[ -n "${DNA_API_KEY:-}" && -n "${DNA_RESELLER_ID:-}" ]]; then
   echo "Stored the DNA credentials in lyrcloud/dna."
 elif [[ "$(aws secretsmanager get-secret-value --secret-id lyrcloud/dna --query SecretString --output text)" == '{}' ]]; then
   echo "WARNING: no DNA credentials stored yet. Rerun with DNA_API_KEY, DNA_RESELLER_ID and DNA_TEST_API_KEY set; until then nothing can be bought."
+fi
+
+# OpenSRS, the second registrar. OPENSRS_TEST_API_KEY (Horizon, free; OPENSRS_TEST_USERNAME if it differs)
+# can be stored alone to try it; OPENSRS_USERNAME + OPENSRS_API_KEY switch live sales on for the TLDs it
+# prices. Live calls only work from IPs allowed in the OpenSRS panel (Account Settings -> IP Access Rules).
+if [[ -n "${OPENSRS_API_KEY:-}${OPENSRS_TEST_API_KEY:-}" ]]; then
+  python3 -c 'import json, os; print(json.dumps({k: v for k, v in {"username": os.environ.get("OPENSRS_USERNAME", ""), "apiKey": os.environ.get("OPENSRS_API_KEY", ""), "testUsername": os.environ.get("OPENSRS_TEST_USERNAME", ""), "testApiKey": os.environ.get("OPENSRS_TEST_API_KEY", "")}.items() if v}))' \
+    >"$work/opensrs.json"
+  aws secretsmanager put-secret-value --secret-id lyrcloud/opensrs --secret-string "file://$work/opensrs.json" >/dev/null
+  echo "Stored the OpenSRS credentials in lyrcloud/opensrs."
+elif [[ "$(aws secretsmanager get-secret-value --secret-id lyrcloud/opensrs --query SecretString --output text)" == '{}' ]]; then
+  echo "NOTE: OpenSRS isn't connected, so DNA sells every domain. Set OPENSRS_USERNAME and OPENSRS_API_KEY (or OPENSRS_TEST_API_KEY) to add it."
 fi
 
 if [[ "$(aws secretsmanager get-secret-value --secret-id lyrcloud/lyr-ca --query SecretString --output text)" == '{}' ]]; then

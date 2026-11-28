@@ -1982,7 +1982,7 @@ function registrarPanel(registrar, isSuper) {
       <td class="mono">${tx.balance === null ? '' : Number(tx.balance).toFixed(2)}</td></tr>`).join('');
   return `
     <section class="panel">
-      <div class="panel-head"><h2>Registrar balance (DNA)</h2>${status}</div>
+      <div class="panel-head"><h2>Main registrar balance (DNA)</h2>${status}</div>
       ${registrar.problem ? `<p class="form-error">${esc(registrar.problem)}</p>` : ''}
       <div class="stat-grid">
         <div class="stat"><span>Balance</span><strong>${balance === null || balance === undefined ? '—' : money(balance)}</strong></div>
@@ -2002,6 +2002,43 @@ function registrarPanel(registrar, isSuper) {
     </section>`;
 }
 
+// OpenSRS, the second registrar: whether it's connected, its balance, and which TLDs it sells (the rest,
+// and everything while it isn't connected, are sold by DNA, each registrar the other's backup).
+function opensrsPanel(registrar, isSuper) {
+  const osrs = registrar?.opensrs;
+  if (!osrs) return '';
+  const routing = registrar.routing || { primary: 'opensrs', dnaOnly: [] };
+  const status = osrs.live
+    ? (osrs.problem ? '<span class="status error">● Live, with a problem</span>' : '<span class="status ok">● Live</span>')
+    : osrs.test ? '<span class="status pending">◌ Test system only</span>' : '<span class="status pending">◌ Not connected</span>';
+  const lock = isSuper ? '' : ' disabled';
+  return `
+    <section class="panel">
+      <div class="panel-head"><h2>Second registrar (OpenSRS)</h2>${status}</div>
+      ${osrs.problem ? `<p class="form-error">${esc(osrs.problem)}</p>` : ''}
+      ${osrs.pricesProblem ? `<p class="form-error">Prices: ${esc(osrs.pricesProblem)}</p>` : ''}
+      <div class="stat-grid">
+        <div class="stat"><span>Balance</span><strong>${osrs.balanceCents === null || osrs.balanceCents === undefined ? (osrs.testBalanceCents !== undefined ? `${money(osrs.testBalanceCents)} (test)` : '—') : money(osrs.balanceCents)}</strong></div>
+        <div class="stat"><span>TLDs priced</span><strong>${osrs.prices || 0}</strong></div>
+        <div class="stat"><span>Prices read</span><strong>${osrs.pricesAt ? formatDate(osrs.pricesAt) : '—'}</strong></div>
+        <div class="stat"><span>Main registrar</span><strong>${routing.primary === 'opensrs' ? 'OpenSRS' : 'DNA'}</strong></div>
+      </div>
+      <p class="muted">${osrs.live
+        ? 'OpenSRS sells every TLD it prices that needs no extra registry details; DNA sells the rest. If one registrar can’t take an order (no funds, key or IP refused, outage), the other takes it when it costs no more than the customer paid; otherwise the customer is refunded. Renewals stay with the registrar that holds the domain. Prices are read again every 12 hours.'
+        : 'Until a live OpenSRS key is stored, DNA sells every domain exactly as before. To connect it, rerun scripts/deploy-domains.sh with OPENSRS_USERNAME and OPENSRS_API_KEY (or OPENSRS_TEST_API_KEY to try the free Horizon test system), and allow the domains API’s outbound IP in the OpenSRS panel under Account Settings → IP Access Rules.'}</p>
+      <form class="stack" data-form="admin-registrar-routing">
+        <div class="field-grid">
+          <label class="field">Main registrar<select name="primary"${lock}>
+            <option value="opensrs"${routing.primary === 'opensrs' ? ' selected' : ''}>OpenSRS (DNA as backup)</option>
+            <option value="dna"${routing.primary === 'dna' ? ' selected' : ''}>DNA (OpenSRS as backup)</option>
+          </select></label>
+          <label class="field">Always sell on DNA (comma separated TLDs)<input name="dnaOnly" class="mono" value="${esc((routing.dnaOnly || []).join(', '))}" placeholder="e.g. io, ai"${lock} /></label>
+        </div>
+        ${isSuper ? '<div class="row"><button class="btn primary" type="submit">Save routing</button></div>' : ''}
+      </form>
+    </section>`;
+}
+
 function adminDomainsTab(isSuper) {
   if (adminDomains.error) return `<section class="panel"><p class="form-error">${esc(adminDomains.error)}</p><button class="btn" data-action="admin-refresh">Try again</button></section>`;
   if (!adminDomains.data) return '<section class="panel"><p class="muted">Loading domains…</p></section>';
@@ -2017,6 +2054,7 @@ function adminDomainsTab(isSuper) {
       ${stat('Profit (est.)', money(data.totals.profit))}
     </div>
     ${registrarPanel(adminDomains.registrar, isSuper)}
+    ${opensrsPanel(adminDomains.registrar, isSuper)}
     <section class="panel">
       <div class="panel-head"><h2>Payments</h2>${stripe.connected ? `<span class="status ok">● Stripe ${esc(stripe.mode)} mode</span>` : '<span class="status pending">◌ Not connected</span>'}</div>
       ${stripe.connected
@@ -2045,11 +2083,12 @@ function adminDomainsTab(isSuper) {
         <label class="field">Per-TLD commission (one per line, e.g. “io 5% +2.00”)<textarea name="overrides" rows="3" class="mono"${lock}>${esc(overridesText(config.overrides))}</textarea></label>
         ${isSuper ? '<div class="row"><button class="btn primary" type="submit">Save prices</button></div>' : '<p class="muted">Only the super admin can change prices.</p>'}
       </form>
-      <p class="muted small">Price = (registrar cost + DNS hosting) × (1 + commission) + flat fee. Domains are bought from DNA, paid from Lyrcloud’s prepaid DNA balance, and DNA hosts their DNS for free; transfers keep their own DNS, so they never include it. Stripe’s fee is paid out of the commission.</p>
+      <p class="muted small">Price = (registrar cost + DNS hosting) × (1 + commission) + flat fee. Each TLD is bought from the registrar shown, paid from Lyrcloud’s prepaid balance there; transfers keep their own DNS, so they never include it. Stripe’s fee is paid out of the commission.</p>
       <div class="table-scroll"><table class="table">
-        <thead><tr><th>TLD</th><th>Your cost</th><th>Register</th><th>Renew</th><th>Transfer</th><th>Card fee</th><th>Margin / yr</th></tr></thead>
+        <thead><tr><th>TLD</th><th>Registrar</th><th>Your cost</th><th>Register</th><th>Renew</th><th>Transfer</th><th>Card fee</th><th>Margin / yr</th></tr></thead>
         <tbody>${pricing.tlds.map((row) => `<tr${row.sold ? '' : ' class="muted"'}>
           <td class="mono">.${esc(row.tld)}${row.sold ? '' : ' <small>(no registrar price)</small>'}</td>
+          <td>${row.registrar === 'opensrs' ? 'OpenSRS' : row.registrar === 'dna' ? 'DNA' : '—'}${row.backup ? ` <small class="muted">(backup ${row.backup === 'opensrs' ? 'OpenSRS' : 'DNA'})</small>` : ''}</td>
           <td>${money(row.cost.register)}</td><td><b>${money(row.register)}</b></td><td>${money(row.renew)}</td><td>${money(row.transfer)}</td>
           <td>${money(row.fee)}</td><td>${Number.isFinite(row.register) ? money(row.register - row.cost.register - row.fee) : '—'}</td>
         </tr>`).join('')}</tbody>
@@ -2458,6 +2497,20 @@ const domainFormActions = {
       adminDomains.registrar = await domainsApi('/admin/registrar', { method: 'PUT', body: JSON.stringify({ thresholdCents: Math.round(dollars * 100) }) });
       render();
       toast('Balance alert saved');
+    } catch (error) {
+      button.disabled = false;
+      toast(error.message);
+    }
+  },
+  'admin-registrar-routing': async (form, data) => {
+    const button = form.querySelector('[type="submit"]');
+    const dnaOnly = String(data.get('dnaOnly') || '').split(/[\s,]+/).map((tld) => tld.trim().toLowerCase().replace(/^\./, '')).filter(Boolean);
+    button.disabled = true;
+    try {
+      adminDomains.registrar = await domainsApi('/admin/registrar', { method: 'PUT', body: JSON.stringify({ routing: { primary: data.get('primary'), dnaOnly } }) });
+      adminDomains.pricing = await domainsApi('/admin/domain-pricing');
+      render();
+      toast('Registrar routing saved');
     } catch (error) {
       button.disabled = false;
       toast(error.message);
