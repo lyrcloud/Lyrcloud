@@ -29,7 +29,8 @@ import { Resolver } from 'node:dns/promises';
 import { isIP } from 'node:net';
 import {
   ChangeResourceRecordSetsCommand, CreateHostedZoneCommand, CreateReusableDelegationSetCommand, DeleteHostedZoneCommand,
-  GetReusableDelegationSetCommand, ListResourceRecordSetsCommand, ListReusableDelegationSetsCommand, Route53Client,
+  GetHostedZoneCommand, GetReusableDelegationSetCommand, ListHostedZonesByNameCommand, ListResourceRecordSetsCommand,
+  ListReusableDelegationSetsCommand, Route53Client,
 } from '@aws-sdk/client-route-53';
 import {
   CloudFrontClient, CreateDistributionTenantCommand, CreateInvalidationForDistributionTenantCommand, DeleteDistributionTenantCommand,
@@ -292,7 +293,18 @@ export function createSites(ctx) {
 
   // `records`, when given, is the complete record list to start with (a registrar zone read in full) instead
   // of what public DNS answers for the common names.
-  async function addSite({ domain: input, ownerId, ownerEmail, plan, source = 'external', importRecords = true, isStaffCaller = false, records: given }) {
+  // A public zone for `domain` already in this AWS account but not a site (made by hand before), or null.
+  async function existingZone(domain) {
+    const listed = await route53.send(new ListHostedZonesByNameCommand({ DNSName: domain, MaxItems: 10 }));
+    const zones = (listed.HostedZones || []).filter((zone) => zone.Name === `${domain}.` && !zone.Config?.PrivateZone);
+    if (zones.length !== 1) return null; // none, or ambiguous: don't guess
+    const zoneId = zones[0].Id.replace('/hostedzone/', '');
+    const detail = await route53.send(new GetHostedZoneCommand({ Id: zoneId }));
+    return { zoneId, nameservers: lower(detail.DelegationSet?.NameServers || []), adopted: true };
+  }
+
+  // `adopt`: if this account already has a zone for the domain, use it (keeping its records) instead of failing.
+  async function addSite({ domain: input, ownerId, ownerEmail, plan, source = 'external', importRecords = true, isStaffCaller = false, records: given, adopt = false }) {
     const domain = cleanDomain(input);
     if (!domain) throw new SiteError(400, 'Enter a domain like example.com.');
     if (await getItem(siteKey(domain))) throw new SiteError(409, `${domain} is already on Lyrcloud.`);
@@ -303,20 +315,43 @@ export function createSites(ctx) {
     }
     const extraLabels = ctx.extraLabels ? await ctx.extraLabels(domain).catch(() => []) : [];
     const records = given || (importRecords ? await currentRecords(domain, { extraLabels }).catch(() => []) : []);
-    const { zoneId, nameservers } = await createZone(domain);
+    let zone;
+    try {
+      zone = await createZone(domain);
+    } catch (err) {
+      zone = adopt && err instanceof SiteError && err.status === 409 ? await existingZone(domain) : null;
+      if (!zone) throw err;
+    }
+    const { zoneId, nameservers } = zone;
     const site = {
       ...siteKey(domain), kind: 'site', domain, ownerId, ownerEmail: ownerEmail || null, source, zoneId, nameservers,
-      status: 'pending', createdAt: now(), importedRecords: records.length,
+      status: 'pending', createdAt: now(), importedRecords: records.length, ...(zone.adopted ? { adoptedZone: true } : {}),
     };
     try {
       await putItem(site, { ConditionExpression: 'attribute_not_exists(pk)' });
     } catch (err) {
-      await route53.send(new DeleteHostedZoneCommand({ Id: zoneId })).catch(() => {});
+      if (!zone.adopted) await route53.send(new DeleteHostedZoneCommand({ Id: zoneId })).catch(() => {});
       if (err.name === 'ConditionalCheckFailedException') throw new SiteError(409, `${domain} is already on Lyrcloud.`);
       throw err;
     }
+    // An adopted zone keeps what it has; only names and types it lacks are added.
+    let changes = records.map((record) => importChange(record, domain));
+    if (zone.adopted) {
+      // A CNAME can't share its name with anything, so a name the zone already uses keeps what it has.
+      const sets = await zoneRecords(zoneId);
+      const have = new Set(sets.map((set) => `${setName(set)}|${set.Type}`));
+      const names = new Map();
+      for (const set of sets) names.set(setName(set), [...(names.get(setName(set)) || []), set.Type]);
+      const nameOf = (c) => String(c.ResourceRecordSet.Name).replace(/\.$/, '').replace(/\\052/g, '*');
+      changes = changes.filter((c) => {
+        const name = nameOf(c);
+        const types = names.get(name) || [];
+        if (have.has(`${name}|${c.ResourceRecordSet.Type}`)) return false;
+        return !(types.length && (c.ResourceRecordSet.Type === 'CNAME' || types.includes('CNAME')));
+      });
+    }
     // Route 53 takes up to 1000 changes in a batch; a domain's common names are far fewer.
-    await change(zoneId, records.map((record) => importChange(record, domain)), 'Copied when the site was added')
+    await change(zoneId, changes, 'Copied when the site was added')
       ?.catch((err) => console.error('record import failed', domain, err.name, err.message));
     return site;
   }
@@ -324,6 +359,10 @@ export function createSites(ctx) {
   // Deletes a site and its zone regardless of where it came from (a DNS move that was called off).
   async function discardSite(site) {
     if (site.cdn) throw new SiteError(409, 'Turn the CDN off first.');
+    if (site.adoptedZone) {
+      await ddb.send(new DeleteCommand({ TableName: TABLE, Key: siteKey(site.domain) }));
+      return;
+    }
     const sets = await zoneRecords(site.zoneId);
     const deletable = sets.filter((set) => !(['NS', 'SOA'].includes(set.Type) && setName(set) === site.domain));
     await change(site.zoneId, deletable.map((set) => ({ Action: 'DELETE', ResourceRecordSet: set })));

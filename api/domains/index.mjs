@@ -58,6 +58,7 @@ import { ChangeResourceRecordSetsCommand, ListResourceRecordSetsCommand, Route53
 import { GetEmailIdentityCommand, SendEmailCommand, SESv2Client } from '@aws-sdk/client-sesv2';
 import { SESClient } from '@aws-sdk/client-ses';
 import { S3Client } from '@aws-sdk/client-s3';
+import { ACMClient, DescribeCertificateCommand, ListCertificatesCommand } from '@aws-sdk/client-acm';
 import { CloudWatchLogsClient } from '@aws-sdk/client-cloudwatch-logs';
 import {
   alreadyDone,
@@ -259,15 +260,40 @@ const kvsClient = KVS_ARN
 export const sesRules = new SESClient({ region: 'us-east-1' }); // receipt rules exist only in the classic SES API
 export const s3 = new S3Client({ region: 'us-east-1' });
 export const logs = new CloudWatchLogsClient({ region: 'us-east-1' });
+export const acm = new ACMClient({ region: 'us-east-1' }); // certificates for CloudFront live in us-east-1
 
-// SES identities in this account publish DKIM CNAMEs under random names; copy them when moving a domain's DNS.
-async function sesDkimLabels(domain) {
+// Records this AWS account relies on live under random names nobody can guess from outside: SES DKIM CNAMEs and
+// the validation CNAMEs that let ACM renew certificates. Copy them when moving a domain's DNS.
+async function accountLabels(domain) {
+  const labels = new Set();
+  const relative = (name) => {
+    const host = String(name).toLowerCase().replace(/\.$/, '');
+    return host.endsWith(`.${domain}`) ? host.slice(0, -(domain.length + 1)) : null;
+  };
   try {
     const identity = await ses.send(new GetEmailIdentityCommand({ EmailIdentity: domain }));
-    return (identity.DkimAttributes?.Tokens || []).map((token) => `${token}._domainkey`);
+    for (const token of identity.DkimAttributes?.Tokens || []) labels.add(`${token}._domainkey`);
   } catch {
-    return [];
+    // not an SES identity here
   }
+  try {
+    const covers = (name) => name === domain || name.endsWith(`.${domain}`);
+    let next;
+    do {
+      const page = await acm.send(new ListCertificatesCommand({ NextToken: next, MaxItems: 1000, Includes: { keyTypes: ['RSA_2048', 'EC_prime256v1', 'EC_secp384r1'] } }));
+      for (const cert of (page.CertificateSummaryList || []).filter((c) => covers(String(c.DomainName).replace(/^\*\./, '')))) {
+        const { Certificate } = await acm.send(new DescribeCertificateCommand({ CertificateArn: cert.CertificateArn }));
+        for (const option of Certificate?.DomainValidationOptions || []) {
+          const label = option.ResourceRecord?.Name && relative(option.ResourceRecord.Name);
+          if (label) labels.add(label);
+        }
+      }
+      next = page.NextToken;
+    } while (next);
+  } catch (err) {
+    console.error('certificate lookup failed', domain, err.name);
+  }
+  return [...labels];
 }
 
 // DNS, CDN and HTTPS for any domain (sites.mjs), with its security rules, DNSSEC, email forwarding and stats.
@@ -278,7 +304,7 @@ const sites = createSites({
   FUNCTION_DISTRIBUTION_ID: env.FUNCTION_DISTRIBUTION_ID || '', itemsOf, isStaff, json: (...a) => json(...a), error: (...a) => error(...a), parseJson: (e) => parseJson(e),
   APP_DISTRIBUTION_ID: env.APP_DISTRIBUTION_ID || '',
   kvs: kvsClient, KVS_ARN, FIREWALL_ARN: env.SITES_FIREWALL_ARN || '', logs, CDN_LOG_GROUP: env.CDN_LOG_GROUP || '',
-  extraLabels: sesDkimLabels,
+  extraLabels: accountLabels,
   dnssec: () => dnssecService,
   mail: () => mailService,
 });
@@ -973,7 +999,7 @@ async function dnsMove(event, item, who) {
         ? fromDnaZone(await dna('GET', 'domains/zones', { query: { domainName: item.domain } }), item.domain).map((r) => ({ type: r.type, name: r.label, values: r.values, ttl: r.ttl ?? 300 }))
         : undefined;
       try {
-        site = await sites.addSite({ domain: item.domain, ownerId: item.ownerId, ownerEmail: item.ownerEmail, source: 'registered', records, isStaffCaller: true });
+        site = await sites.addSite({ domain: item.domain, ownerId: item.ownerId, ownerEmail: item.ownerEmail, source: 'registered', records, isStaffCaller: true, adopt: true });
       } catch (err) {
         if (err instanceof SiteError) return error(err.status, err.message);
         throw err;

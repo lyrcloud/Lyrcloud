@@ -229,7 +229,7 @@ Resources:
                 Resource: 'arn:aws:route53:::hostedzone/*'
               # Sites (sites.mjs): a zone per customer domain on one shared delegation set.
               - Effect: Allow
-                Action: [route53:CreateHostedZone, route53:CreateReusableDelegationSet, route53:ListReusableDelegationSets, route53:GetReusableDelegationSet]
+                Action: [route53:CreateHostedZone, route53:CreateReusableDelegationSet, route53:ListReusableDelegationSets, route53:GetReusableDelegationSet, route53:ListHostedZonesByName]
                 Resource: '*'
               # The CDN: ACM certificates for customer domains, and tenants on the two sites distributions.
               - Effect: Allow
