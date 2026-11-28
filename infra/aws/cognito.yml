@@ -67,7 +67,7 @@ Resources:
             Version: '2012-10-17'
             Statement:
               - Effect: Allow
-                Action: [cognito-idp:AdminInitiateAuth, cognito-idp:AdminGetUser]
+                Action: [cognito-idp:AdminInitiateAuth, cognito-idp:AdminGetUser, cognito-idp:ListUsers]
                 Resource: !Sub 'arn:aws:cognito-idp:${AWS::Region}:${AWS::AccountId}:userpool/${LyrUserPoolId}'
               - Effect: Allow
                 Action: lambda:InvokeFunction
@@ -89,7 +89,7 @@ Resources:
           LYRSHOP_FUNCTION: !Ref LyrshopFunctionName
       Code:
         ZipFile: |
-          const { CognitoIdentityProviderClient, AdminInitiateAuthCommand, AdminGetUserCommand } = require('@aws-sdk/client-cognito-identity-provider');
+          const { CognitoIdentityProviderClient, AdminInitiateAuthCommand, AdminGetUserCommand, ListUsersCommand } = require('@aws-sdk/client-cognito-identity-provider');
           const { LambdaClient, InvokeCommand } = require('@aws-sdk/client-lambda');
           const lyr = new CognitoIdentityProviderClient({});
           const lambda = new LambdaClient({});
@@ -122,6 +122,24 @@ Resources:
               throw err;
             }
           }
+          // A Lyr account made with Google has no password, and the lookup by email above doesn't find it. On a
+          // password reset only (the code goes to that inbox, which Google verified) it's brought over, so the
+          // person can choose a password now that the Lyr apps sign in with email and password.
+          async function lyrGoogleAccount(email) {
+            if (!/^[^\s"\\]+@[^\s"\\]+$/.test(email)) return null;
+            const found = await lyr.send(new ListUsersCommand({ UserPoolId: process.env.LYR_POOL_ID, Filter: 'email = "' + email + '"', Limit: 10 }));
+            for (const user of found.Users || []) {
+              const attrs = Object.fromEntries((user.Attributes || []).map(a => [a.Name, a.Value]));
+              let providers = [];
+              try { providers = JSON.parse(attrs.identities || '[]').map(i => i.providerName); } catch (err) { providers = []; }
+              if (user.Enabled && user.UserStatus === 'EXTERNAL_PROVIDER' && providers.includes('Google') && String(attrs.email || '').toLowerCase() === email) {
+                const out = { email, email_verified: 'true' };
+                if (attrs.name) out.name = attrs.name;
+                return out;
+              }
+            }
+            return null;
+          }
           exports.handler = async (event) => {
             const email = String(event.userName || '').trim().toLowerCase();
             if (!email.includes('@')) throw new Error('Email or password is incorrect.');
@@ -142,6 +160,7 @@ Resources:
               }
             }
             if (lyrPasswordOk) attributes = await lyrAccount(email);
+            if (!attributes && !signingIn) attributes = await lyrGoogleAccount(email);
             // Then a Lyrshop account (its own password database)
             if (!attributes) {
               from = 'Lyrshop';
