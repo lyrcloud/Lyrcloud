@@ -743,6 +743,9 @@ const cdnBadge = (cdn) => {
   const [cls, label] = CDN_STATUS[cdn.status] || ['pending', cdn.status];
   return `<span class="status ${cls}">${cls === 'ok' ? '●' : cls === 'bad' ? '✕' : '◌'} CDN ${esc(label)}</span>`;
 };
+// A site whose apex already aliases its own CloudFront distribution (set up outside Lyrcloud's CDN).
+const ownCloudFront = (site) => (site.cdn ? null : (site.records || []).find((record) => record.managed === 'alias' && record.label === '@' && /cloudfront\.net$/.test(String(record.values[0])))?.values[0].replace(/^Alias to /, '') || null);
+const ownCloudFrontNote = (site, target) => `<p><span class="status ok">● Already on Amazon CloudFront</span> ${esc(site.domain)} is served by its own CloudFront distribution (<code>${esc(target)}</code>), so it already has caching, HTTPS and DDoS protection. Security rules, cache purges and traffic statistics here work for sites on the Lyrcloud CDN; moving to it means taking ${esc(site.domain)} off that distribution first, so <a class="link" href="/contact/">contact us</a> to plan it.</p>`;
 const cdnOrigin = (cdn) => (cdn.mode === 'function' ? `Edge Function <code>${esc(cdn.fn)}</code>` : cdn.mode === 'app' ? `Cloud app <code>${esc(cdn.origin)}</code>` : `Your server <code>${esc(cdn.origin)}</code>`);
 
 function nameserverPanel(site) {
@@ -769,11 +772,11 @@ const siteViews = {
       ${pageHead(esc(site.domain), `${statusBadge(site.status)} · ${cdnBadge(cdn)}`, `<a class="btn" href="https://${esc(site.domain)}" target="_blank" rel="noopener">Visit site ↗</a>`)}
       ${nameserverPanel(site)}
       <section class="panel">
-        <div class="panel-head"><h2>CDN & HTTPS</h2>${cdnBadge(cdn)}</div>
-        ${cdn
+        <div class="panel-head"><h2>CDN & HTTPS</h2>${ownCloudFront(site) ? '<span class="status ok">● CloudFront</span>' : cdnBadge(cdn)}</div>
+        ${ownCloudFront(site) ? ownCloudFrontNote(site, ownCloudFront(site)) : cdn
           ? `<p>${cdnOrigin(cdn)} is served through Lyrcloud’s CDN at ${cdn.hosts.map((host) => `<code>${esc(host)}</code>`).join(' and ')}.${cdn.message ? ` <span class="muted">${esc(cdn.message)}</span>` : ''}</p>`
           : `<p class="muted">${site.status === 'active' ? 'Put the site behind the CDN for caching, free HTTPS certificates and DDoS protection.' : 'Available once the nameservers point at Lyrcloud.'}</p>`}
-        <a class="btn${cdn ? '' : ' primary'}" href="#/zones/${encodeURIComponent(site.domain)}/cdn">${cdn ? 'Manage CDN' : 'Set up the CDN'}</a>
+        ${ownCloudFront(site) ? '' : `<a class="btn${cdn ? '' : ' primary'}" href="#/zones/${encodeURIComponent(site.domain)}/cdn">${cdn ? 'Manage CDN' : 'Set up the CDN'}</a>`}
       </section>
       <section class="panel">
         <div class="panel-head"><h2>Site</h2></div>
@@ -807,6 +810,7 @@ const siteViews = {
   cdn(site) {
     const cdn = site.cdn;
     const head = pageHead('CDN & HTTPS', `Caching, free HTTPS and DDoS protection for <b>${esc(site.domain)}</b>`);
+    if (ownCloudFront(site)) return `${head}<section class="panel">${ownCloudFrontNote(site, ownCloudFront(site))}</section>`;
     if (!sites.cdnAvailable && !cdn) return `${head}<section class="panel"><p class="muted">The CDN is being switched on. Check back shortly.</p></section>`;
     if (site.status !== 'active') {
       return `${head}<section class="panel callout"><h2>Nameservers first</h2><p>The CDN can be turned on once ${esc(site.domain)} uses Lyrcloud’s nameservers.</p><a class="btn" href="#/zones/${encodeURIComponent(site.domain)}/overview">See the nameservers</a></section>`;
