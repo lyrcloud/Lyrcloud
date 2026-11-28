@@ -2849,3 +2849,52 @@ img, svg, video { max-width: 100%; }
   .metric:hover,
   .steps li:hover { transform: none; }
 }
+
+/* ================================================================== Readability and alignment
+   Slightly larger, heavier, higher-contrast text everywhere; blocks line up on the content's left edge
+   instead of some being centred; an odd card at the end of a grid fills its row. */
+html { font-size: 106.25%; } /* 17px base: every rem grows with it */
+body { font-weight: 450; -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
+:root { --muted: #465066; --ink-soft: #1b2436; }
+:root[data-theme="dark"] { --muted: #b4bfd2; --ink-soft: #e2e8f2; }
+p { line-height: 1.68; }
+h1 { font-weight: 800; letter-spacing: -0.035em; }
+h2 { font-weight: 800; }
+h3 { font-size: 1.18rem; font-weight: 750; }
+nav { font-size: 1rem; font-weight: 550; }
+.button, .link-button { font-weight: 750; }
+.eyebrow { font-size: 0.76rem; font-weight: 750; }
+.hero-lede { font-size: clamp(1.06rem, 1.6vw, 1.18rem); font-weight: 450; }
+.section-heading p, .workflow p, .final-cta p { font-size: 1.04rem; }
+.feature-card p, .price-card p, .steps p, .faq p { font-size: 1rem; }
+.feature-card a, .faq summary, .table-wrap th { font-weight: 750; }
+.data-table { font-size: 1rem; }
+.footer a { font-weight: 500; }
+
+/* Left-aligned like the headings above them, not centred in the page. */
+.domain-search, .lyr-teaser { margin-left: 0; margin-right: 0; border-radius: 18px; }
+.domain-search { max-width: 820px; }
+.lyr-teaser { max-width: 820px; }
+
+/* A lone card on the last row of a three-column grid spans the row. */
+@media (min-width: 681px) {
+  .card-grid.three > :last-child:nth-child(3n + 1) { grid-column: 1 / -1; }
+}
+@media (min-width: 681px) and (max-width: 1020px) {
+  .card-grid.three > :last-child:nth-child(odd) { grid-column: 1 / -1; }
+}
+/* The last menu opens leftwards so it never pokes past the right edge (hidden menus still take up width). */
+.nav-dropdown:last-child .mega-menu { left: auto; right: -24px; }
+.mega-menu { max-width: calc(100vw - 40px); }
+/* The header stays on one line: no wrapping inside links, tighter spacing on smaller desktops. */
+nav a, .nav-dropdown > a, .header-actions > * { white-space: nowrap; }
+.header-actions { flex-wrap: nowrap; }
+@media (min-width: 1021px) and (max-width: 1320px) {
+  .site-header { gap: 14px; }
+  nav { gap: 16px; font-size: 0.93rem; }
+  .header-actions { gap: 8px; }
+  .header-actions .button { padding: 0 14px; min-height: 40px; }
+}
+@media (min-width: 1021px) and (max-width: 1140px) {
+  .header-actions .ghost { display: none; } /* Contact sales stays in the footer and page CTAs */
+}
