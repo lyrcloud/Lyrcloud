@@ -1839,7 +1839,7 @@ async function planRoutes(event, method, path, who) {
     });
   }
   if (path === '/domains/plan/checkout' && method === 'POST') {
-    const body = parseBody(event);
+    const body = parseJson(event);
     const plan = body?.plan;
     const period = PLAN_PERIODS[body?.period] ? body.period : null;
     const amountCents = period && planPriceCents(plan, period);

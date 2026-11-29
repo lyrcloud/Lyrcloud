@@ -119,9 +119,9 @@ DynamoDBDocumentClient.prototype.send = async function send(command) {
     const [, set = '', remove = ''] = input.UpdateExpression.match(/^(?:SET (.*?))?(?: ?REMOVE (.*))?$/);
     for (const part of set ? set.split(', ') : []) {
       const [field, value] = part.split(' = ');
-      item[input.ExpressionAttributeNames[field]] = structuredClone(input.ExpressionAttributeValues[value]);
+      item[input.ExpressionAttributeNames?.[field] ?? field] = structuredClone(input.ExpressionAttributeValues[value]);
     }
-    for (const field of remove ? remove.split(', ') : []) delete item[input.ExpressionAttributeNames[field]];
+    for (const field of remove ? remove.split(', ') : []) delete item[input.ExpressionAttributeNames?.[field] ?? field];
     table.set(key, item);
     return { Attributes: structuredClone(item) };
   }
@@ -1356,3 +1356,23 @@ test('an OpenSRS transfer waits for approval, then goes live with WHOIS privacy;
   assert.equal(domainItem('wonder.com').status, 'active');
   assert.equal(osrsCalled('MODIFY')[0][1].data, 'whois_privacy_state');
 });
+
+test('upgrading to Scale opens a Lyrpay payment and, once paid, puts the account on Scale', () => withLyrpay(async () => {
+  const res = await call(ALICE, 'POST', '/domains/plan/checkout', { plan: 'scale', period: 'month' });
+  assert.equal(res.status, 201, JSON.stringify(res.body));
+  assert.match(res.body.url, /^https:\/\/lyrpay\.com\/pay\/lpp_/);
+  const opened = lyrpayCalls.find((c) => c.path === '/payments').body;
+  assert.deepEqual([opened.amount, opened.currency], ['29.00', 'USD']);
+  assert.equal((await call(ALICE, 'POST', '/domains/plan/checkout', { plan: 'gold', period: 'month' })).status, 400);
+  assert.equal((await call(ALICE, 'POST', '/domains/plan/checkout', { plan: 'scale', period: 'week' })).status, 400);
+
+  const [id] = [...lyrpayPayments.keys()];
+  const payment = { ...lyrpayPayments.get(id), status: 'paid' };
+  lyrpayPayments.set(id, payment);
+  assert.equal((await lyrpayCallback(payment)).status, 200);
+  const profile = tables.users.get(ALICE.userId);
+  assert.deepEqual([profile.plan, profile.planSource], ['scale', 'lyrpay']);
+  assert.ok(Date.parse(profile.planPaidThrough) > Date.now() + 27 * 86_400_000);
+  const check = await call(ALICE, 'POST', `/domains/plan/orders/${res.body.orderId}/check`);
+  assert.deepEqual([check.body.plan, check.body.order.status], ['scale', 'paid']);
+}));
