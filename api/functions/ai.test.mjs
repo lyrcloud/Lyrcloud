@@ -5,7 +5,7 @@ import { beforeEach, test } from 'node:test';
 import { BedrockRuntimeClient, ConverseCommand, InvokeModelCommand } from '@aws-sdk/client-bedrock-runtime';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 
-Object.assign(process.env, { DATA_TABLE_NAME: 'data', USERS_TABLE_NAME: 'users', PLATFORM_SECRET: 'test-secret' });
+Object.assign(process.env, { DATA_TABLE_NAME: 'data', USERS_TABLE_NAME: 'users', PLATFORM_SECRET: 'test-secret', AI_CLAUDE_ENABLED: 'true' });
 const { handler: platform } = await import('./platform.mjs');
 const { signToken, cleanBindings } = await import('./storage.mjs');
 const { makeEnv } = await import('./runtime.mjs');
@@ -154,4 +154,20 @@ test('a model that isn’t switched on gives a clear error, and fallback models 
   assert.equal(out.model, 'nova-lite');
   assert.deepEqual(out.fallback_from, ['claude-haiku-4.5', 'claude-sonnet-4.6']);
   await assert.rejects(env.AI.run('claude-haiku-4.5', { prompt: 'x' }, { fallback: 'gpt-9' }), /Unknown chat model/);
+});
+
+test('with the Claude switch off, Claude is never called and the default model is Nova', async () => {
+  process.env.AI_CLAUDE_ENABLED = 'false';
+  try {
+    const env = envFor('u1');
+    await assert.rejects(env.AI.run('claude-haiku-4.5', { prompt: 'x' }), /isn’t switched on for Lyrcloud yet/);
+    const out = await env.AI.run('claude-sonnet-4.6', { prompt: 'x' }, { fallback: 'nova-micro' });
+    assert.equal(out.model, 'nova-micro');
+    assert.equal(calls.some((c) => c.modelId.includes('anthropic')), false);
+    const models = await env.AI.models();
+    assert.equal(models.find((m) => m.name === 'claude-haiku-4.5').available, false);
+    assert.equal(models.find((m) => m.name === 'nova-micro').available, true);
+  } finally {
+    process.env.AI_CLAUDE_ENABLED = 'true';
+  }
 });

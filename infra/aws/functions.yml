@@ -30,6 +30,11 @@ Parameters:
   SuperAdminEmail:
     Type: String
     Default: lyrclouds@gmail.com
+  AiClaudeEnabled:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: Let the AI Gateway call Claude on Bedrock. Off keeps Claude charges at zero; Nova and Titan stay on.
   AllowedOrigins:
     Type: CommaDelimitedList
     Default: 'https://www.lyrcloud.com,http://localhost:5173'
@@ -163,6 +168,7 @@ Resources:
           OBJECTS_BUCKET: !Ref ObjectsBucket
           PLATFORM_SECRET_NAME: !Ref PlatformSecret
           USERS_TABLE_NAME: !Ref UsersTableName
+          AI_CLAUDE_ENABLED: !Ref AiClaudeEnabled
       Code:
         S3Bucket: !Ref ArtifactsBucketName
         S3Key: !Ref LambdaCodeS3Key
@@ -298,6 +304,7 @@ Resources:
           OBJECTS_BUCKET: !Ref ObjectsBucket
           PLATFORM_SECRET_NAME: !Ref PlatformSecret
           PLATFORM_FUNCTION: !Ref PlatformFunction
+          AI_CLAUDE_ENABLED: !Ref AiClaudeEnabled
       Code:
         S3Bucket: !Ref ArtifactsBucketName
         S3Key: !Ref LambdaCodeS3Key

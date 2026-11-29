@@ -27,7 +27,11 @@ export const MODELS = {
   'nova-lite': { id: 'us.amazon.nova-2-lite-v1:0', kind: 'chat', label: 'Amazon Nova 2 Lite', note: 'Low-cost, understands images', weight: 0.5, plans: ['launch', 'scale', 'enterprise'] },
   'titan-embed-v2': { id: 'amazon.titan-embed-text-v2:0', kind: 'embedding', label: 'Amazon Titan Text Embeddings V2', note: '256, 512 or 1024 dimensions', weight: 0.1, plans: ['launch', 'scale', 'enterprise'] },
 };
-export const DEFAULT_CHAT_MODEL = 'claude-haiku-4.5';
+// Claude stays off until AI_CLAUDE_ENABLED=true (CloudFormation parameter AiClaudeEnabled), so Bedrock
+// charges for Claude can't build up before Lyrcloud chooses to offer it. Nova and Titan are always on.
+export const claudeEnabled = () => process.env.AI_CLAUDE_ENABLED === 'true';
+export const modelEnabled = (name) => claudeEnabled() || !name.startsWith('claude-');
+export const defaultChatModel = () => (claudeEnabled() ? 'claude-haiku-4.5' : 'nova-micro');
 export const DEFAULT_EMBED_MODEL = 'titan-embed-v2';
 
 // Budgets are in weighted tokens per calendar month (UTC).
@@ -44,7 +48,7 @@ const MAX_EMBED_TEXTS = 32;
 const CACHE_MAX_TTL = 7 * 86400;
 
 export const listModels = (plan) => Object.entries(MODELS).map(([name, model]) => ({
-  name, label: model.label, kind: model.kind, note: model.note, available: model.plans.includes(plan),
+  name, label: model.label, kind: model.kind, note: modelEnabled(name) ? model.note : 'Coming soon', available: modelEnabled(name) && model.plans.includes(plan),
 }));
 
 // ---------------------------------------------------------------- request shape
@@ -190,7 +194,7 @@ const bedrockError = (err, modelName) => {
 
 // options.cache: seconds to keep this exact request's answer (0/undefined: don't cache).
 // options.fallback: a model (or list) to try, in order, when the first is busy or unavailable.
-export async function runChat(owner, modelName = DEFAULT_CHAT_MODEL, input = {}, options = {}) {
+export async function runChat(owner, modelName = defaultChatModel(), input = {}, options = {}) {
   const fallbacks = options.fallback === undefined ? [] : Array.isArray(options.fallback) ? options.fallback : [options.fallback];
   if (fallbacks.length > 3) throw new StorageError(400, 'Give at most 3 fallback models.');
   const chain = [modelName, ...fallbacks];
@@ -215,6 +219,9 @@ async function runChatOnce(owner, modelName, input, options) {
       await recordUsage(owner, modelName, {}, true);
       return { ...hit, cached: true };
     }
+  }
+  if (!modelEnabled(modelName)) {
+    throw new StorageError(503, `${MODELS[modelName].label} isn’t switched on for Lyrcloud yet. Use nova-lite or nova-micro for now, or pass { fallback: 'nova-lite' }.`);
   }
   await admit(owner, modelName);
   let res;
