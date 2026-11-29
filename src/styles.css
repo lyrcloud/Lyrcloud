@@ -2898,3 +2898,43 @@ nav a, .nav-dropdown > a, .header-actions > * { white-space: nowrap; }
 @media (min-width: 1021px) and (max-width: 1140px) {
   .header-actions .ghost { display: none; } /* Contact sales stays in the footer and page CTAs */
 }
+
+/* Header dropdowns: descriptions wrap (links in the bar don't), a little wider on desktop, and on phones and
+   tablets the open menu shows them inline: tapping Products or Lyr platforms opens its list (main.js). */
+.mega-menu a, .mega-menu small, .mega-item b { white-space: normal; }
+.mega-menu { width: min(760px, calc(100vw - 40px)); }
+.mega-item { align-items: flex-start; min-width: 0; }
+.mega-item > span:last-child { min-width: 0; }
+.mega-item small { display: block; margin-top: 2px; font-size: 0.86rem; font-weight: 450; }
+.platforms-menu { width: min(420px, calc(100vw - 40px)); }
+
+@media (max-width: 1020px) {
+  .site-header.nav-open .nav-dropdown > a { display: flex !important; align-items: center; justify-content: space-between; }
+  .site-header.nav-open .nav-dropdown > a span { display: inline !important; font-size: 0.9rem; transition: transform 200ms ease; }
+  .site-header.nav-open .nav-dropdown.open > a span { transform: rotate(180deg); }
+  .site-header.nav-open .nav-dropdown .mega-menu,
+  .site-header.nav-open .nav-dropdown .mega-menu::before { display: none; }
+  .site-header.nav-open .nav-dropdown.open .mega-menu {
+    display: block;
+    position: static;
+    width: 100%;
+    max-width: none;
+    margin: 0 0 6px;
+    padding: 6px 0 8px;
+    border: 0;
+    border-bottom: 1px solid var(--line);
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+    opacity: 1;
+    visibility: visible;
+    transform: none;
+  }
+  .site-header.nav-open .mega-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px; }
+  .site-header.nav-open .mega-item { padding: 10px 8px; }
+  .site-header.nav-open .mega-footer { margin-top: 4px; padding: 10px 8px 0; }
+}
+@media (max-width: 600px) {
+  .site-header.nav-open .mega-grid { grid-template-columns: 1fr; }
+  .site-header.nav-open .mega-item small { font-size: 0.8rem; }
+}

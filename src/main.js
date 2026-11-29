@@ -241,13 +241,29 @@ if (finePointer && !reducedMotion) {
   }
 }
 
+// In the open mobile menu, Products and Lyr platforms open their list instead of leaving the page.
+header?.addEventListener('click', (event) => {
+  const toggle = event.target.closest('.nav-dropdown > a');
+  if (!toggle || !header.classList.contains('nav-open')) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const dropdown = toggle.parentElement;
+  const open = !dropdown.classList.contains('open');
+  for (const other of header.querySelectorAll('.nav-dropdown.open')) other.classList.remove('open');
+  dropdown.classList.toggle('open', open);
+  toggle.setAttribute('aria-expanded', String(open));
+}, true);
+
 // Close the mobile menu after picking a link, and on Escape.
 header?.addEventListener('click', (event) => {
-  if (header.classList.contains('nav-open') && event.target.closest('nav a[href]:not([href="/products/"])')) {
+  if (header.classList.contains('nav-open') && event.target.closest('nav a[href]') && !event.target.closest('.nav-dropdown > a')) {
     header.classList.remove('nav-open');
     menuButton?.setAttribute('aria-expanded', 'false');
     if (menuButton) menuButton.textContent = '☰';
   }
+});
+menuButton?.addEventListener('click', () => {
+  if (!header.classList.contains('nav-open')) for (const open of header.querySelectorAll('.nav-dropdown.open')) open.classList.remove('open');
 });
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape' && header?.classList.contains('nav-open')) menuButton?.click();
