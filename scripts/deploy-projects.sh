@@ -8,7 +8,7 @@ STACK="${STACK:-lyrcloud-projects}"
 ARTIFACTS_BUCKET="${ARTIFACTS_BUCKET:-lyrcloud-deploy-artifacts}"
 SITES_DOMAIN="${SITES_DOMAIN:-lyrcloud.app}"
 
-node --test api/projects/rules.test.mjs api/projects/handler.test.mjs
+node --test api/projects/rules.test.mjs api/projects/handler.test.mjs api/projects/workspaces.test.mjs
 
 zone="$(aws route53 list-hosted-zones-by-name --dns-name "$SITES_DOMAIN" --query "HostedZones[?Name=='$SITES_DOMAIN.'].Id | [0]" --output text)"
 [[ "$zone" != None && -n "$zone" ]] || { echo "No Route 53 hosted zone for $SITES_DOMAIN" >&2; exit 1; }
@@ -19,6 +19,20 @@ param() {
 }
 pool="$(param UserPoolId)"
 client="$(param UserPoolClientId)"
+
+# Browser workspaces switch on once scripts/deploy-workspaces.sh has made the lyrcloud-workspaces stack.
+workspace_params=()
+if ws_outputs="$(aws cloudformation describe-stacks --stack-name lyrcloud-workspaces --query 'Stacks[0].Outputs' --output json 2>/dev/null)"; then
+  ws() { python3 -c 'import json,sys; print(next(o["OutputValue"] for o in json.load(sys.stdin) if o["OutputKey"]==sys.argv[1]))' "$1" <<<"$ws_outputs"; }
+  workspace_params=(
+    "WorkspaceClusterArn=$(ws ClusterArn)" "WorkspaceTaskFamily=$(ws TaskDefinitionFamily)" "WorkspaceExecutionRoleArn=$(ws ExecutionRoleArn)"
+    "WorkspaceSubnetIds=$(ws SubnetIds)" "WorkspaceSecurityGroupId=$(ws TaskSecurityGroupId)" "WorkspaceVpcId=$(ws VpcId)"
+    "WorkspaceListenerArn=$(ws ListenerArn)" "WorkspaceHomesBucket=$(ws HomesBucketName)" "WorkspacesDomain=$(ws WorkspacesDomain)"
+  )
+  echo "Workspaces: on ($(ws WorkspacesDomain))"
+else
+  echo "Workspaces: off (no lyrcloud-workspaces stack)"
+fi
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -47,7 +61,8 @@ def deps(name, seen):
 
 needed = set()
 for root in ['@aws-sdk/client-cloudfront-keyvaluestore', '@aws-sdk/signature-v4a', '@aws-sdk/client-codebuild', '@aws-sdk/client-s3',
-             '@aws-sdk/client-cloudwatch-logs', '@aws-sdk/client-secrets-manager', '@aws-sdk/client-dynamodb', '@aws-sdk/lib-dynamodb']:
+             '@aws-sdk/client-cloudwatch-logs', '@aws-sdk/client-secrets-manager', '@aws-sdk/client-dynamodb', '@aws-sdk/lib-dynamodb',
+             '@aws-sdk/client-ecs', '@aws-sdk/client-elastic-load-balancing-v2', '@aws-sdk/s3-request-presigner']:
     deps(root, needed)
 
 with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
@@ -80,7 +95,7 @@ aws cloudformation deploy \
   --capabilities CAPABILITY_IAM \
   --no-fail-on-empty-changeset \
   --parameter-overrides "LambdaCodeS3Key=$key" "ArtifactsBucketName=$ARTIFACTS_BUCKET" "SitesDomain=$SITES_DOMAIN" \
-    "HostedZoneId=$zone" "UserPoolId=$pool" "UserPoolClientId=$client" "RouterCode=$router"
+    "HostedZoneId=$zone" "UserPoolId=$pool" "UserPoolClientId=$client" "RouterCode=$router" "${workspace_params[@]}"
 
 bucket="$(aws cloudformation describe-stacks --stack-name "$STACK" --query "Stacks[0].Outputs[?OutputKey=='SitesBucketName'].OutputValue" --output text)"
 aws s3 cp infra/cloudfront/sites-404.html "s3://$bucket/_lyrcloud/404.html" --content-type 'text/html; charset=utf-8' \

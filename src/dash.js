@@ -214,7 +214,7 @@ function bindCharts() {
 // ------------------------------------------------------------------ shell
 
 const icons = {
-  home: '⌂', sites: '◎', workers: '{}', projects: '⇪', settings: '⚙', overview: '▤', analytics: '📈',
+  home: '⌂', sites: '◎', workers: '{}', projects: '⇪', workspace: '⌨', settings: '⚙', overview: '▤', analytics: '📈',
   dns: '☍', ssl: '🔒', security: '🛡', caching: '⚡', add: '+', users: '👥', plans: '★', domains: '🌐', cloud: '☁',
 };
 
@@ -241,6 +241,7 @@ function sidebar(route) {
     ...(DOMAINS_ENABLED ? [['#/domains', 'Domains', icons.domains, isDomainView(route.view)]] : []),
     ...(CLOUD_ENABLED ? [['#/cloud', 'Cloud', icons.cloud, isCloudView(route.view)]] : []),
     ...(PROJECTS_ENABLED ? [['#/projects', 'Projects', icons.projects, route.view.startsWith('project')]] : []),
+    ['#/workspace', 'Workspace', icons.workspace, route.view === 'workspace'],
     ['#/workers', 'Edge Functions', icons.workers, route.view.startsWith('worker')],
     ['#/settings', 'Account settings', icons.settings, route.view === 'settings'],
   ];
@@ -641,6 +642,7 @@ const views = {
 
   projects: (route) => (PROJECTS_ENABLED ? projectsView(route) : views.missing()),
   project: (route) => (PROJECTS_ENABLED ? projectView(route) : views.missing()),
+  workspace: (route) => (PROJECTS_ENABLED ? workspaceView(route) : workspaceOffView()),
   domains: (route) => domainsView(route),
   'domain-buy': (route) => domainBuyView(route),
   domain: (route) => domainView(route),
@@ -1236,7 +1238,7 @@ async function loadRepos() {
   } catch (error) {
     projects.reposError = error.message;
   }
-  if (currentRoute?.view === 'projects') render();
+  if (currentRoute?.view === 'projects' || currentRoute?.view === 'workspace') render();
 }
 
 // Loads what the current projects page needs, and polls while a build is running.
@@ -1424,7 +1426,7 @@ function projectView(route) {
   }).join('');
   return `
     ${pageHead(esc(project.name), `<a class="link" href="${esc(project.url)}" target="_blank" rel="noopener">${esc(project.url.replace('https://', ''))}</a> ${deployBadge(project.status)}`,
-      `<a class="btn" href="#/projects">All projects</a>${project.liveDeployId ? `<a class="btn" href="${esc(project.url)}" target="_blank" rel="noopener">Visit ↗</a>` : ''}<button class="btn primary" data-action="project-redeploy"${project.disabled ? ' disabled' : ''}>Redeploy</button>`)}
+      `<a class="btn" href="#/projects">All projects</a>${project.liveDeployId ? `<a class="btn" href="${esc(project.url)}" target="_blank" rel="noopener">Visit ↗</a>` : ''}${project.source ? `<a class="btn" href="#/workspace?clone=${encodeURIComponent(project.github ? `https://github.com/${project.github.fullName}` : project.source.url)}">Open in workspace</a>` : ''}<button class="btn primary" data-action="project-redeploy"${project.disabled ? ' disabled' : ''}>Redeploy</button>`)}
     ${project.disabled ? '<p class="form-error">Lyrcloud has disabled this project, so it’s offline. Contact support@lyrcloud.com.</p>' : ''}
     <section class="panel">
       <dl class="facts">
@@ -1450,6 +1452,182 @@ function projectView(route) {
     <section class="panel">
       ${settingRow('Delete project', `Takes ${esc(project.url.replace('https://', ''))} offline and frees the name. Your GitHub repository isn’t touched.`, '<button class="btn danger" data-action="project-delete">Delete</button>')}
     </section>`;
+}
+
+// ------------------------------------------------------------------ workspace
+// VS Code and a terminal in the browser (api/projects/workspaces.mjs). Opens in its own tab.
+const workspace = { data: null, error: '', loading: false, busy: false };
+let workspaceTimer = null;
+
+async function loadWorkspace() {
+  workspace.loading = true;
+  try {
+    workspace.data = (await projectsApi('/projects/workspace')).workspace;
+    workspace.error = '';
+  } catch (error) {
+    workspace.error = error.message;
+  }
+  workspace.loading = false;
+  if (currentRoute?.view === 'workspace') render();
+}
+
+// Polls while the workspace is on its way up or down.
+function workspaceAfterRender() {
+  clearTimeout(workspaceTimer);
+  if (!workspace.data && !workspace.loading && !workspace.error) return loadWorkspace();
+  const w = workspace.data;
+  if (w && (w.status === 'starting' || w.status === 'stopping' || (w.status === 'running' && !w.ready))) {
+    workspaceTimer = setTimeout(() => currentRoute?.view === 'workspace' && loadWorkspace(), 3000);
+  }
+  if (w?.github.connected && !projects.repos) loadRepos();
+}
+
+const WORKSPACE_STATUS = {
+  stopped: ['', 'Stopped'], starting: ['pending', '◌ Starting'], stopping: ['pending', '◌ Saving and stopping'],
+};
+const hours = (minutes) => (minutes < 60 ? `${minutes} min` : `${Math.round(minutes / 6) / 10} h`);
+const bytes = (n) => (n > 1024 ** 3 ? `${Math.round(n / 1024 ** 3 * 10) / 10} GB` : `${Math.max(1, Math.round(n / 1024 ** 2))} MB`);
+
+const WORKSPACE_HEAD = () => pageHead('Workspace', 'VS Code and a terminal in your browser. Clone from any git host, push anywhere, and your files are kept between sessions.');
+
+// Shown until the workspaces backend is deployed, so the page is visible (not a dead link) meanwhile.
+function workspaceOffView() {
+  const features = [
+    ['⌨', 'VS Code in a tab', 'The full editor with extensions, search, git and debugging. Nothing to install.'],
+    ['>_', 'Terminal in a tab', 'A Linux shell with Node 22, Python 3, git and sudo, in its own browser tab.'],
+    ['⇣', 'Clone from anywhere', 'GitHub, GitLab, Bitbucket, Codeberg or any https git URL, private ones too.'],
+    ['⇡', 'Push anywhere', 'Send a folder to a new GitHub repository or to any git host with a token.'],
+  ];
+  return `${WORKSPACE_HEAD()}
+    <section class="panel">
+      <div class="panel-head"><h2>Your workspace <span class="status pending">Coming soon</span></h2></div>
+      <p class="muted">Workspaces aren’t switched on yet. They’ll come with the Scale (60 hours a month) and Enterprise (300 hours) plans.</p>
+      <div class="row"><button class="btn primary" disabled>Start workspace</button><button class="btn" disabled>Open VS Code ↗</button><button class="btn" disabled>Open terminal ↗</button></div>
+    </section>
+    <div class="grid-2">${features.map(([icon, title, text]) => `<section class="panel"><h3><span aria-hidden="true">${icon}</span> ${title}</h3><p class="muted">${text}</p></section>`).join('')}</div>`;
+}
+
+function workspaceView(route) {
+  const head = WORKSPACE_HEAD();
+  if (/switched on/.test(workspace.error)) return workspaceOffView();
+  if (workspace.error) return `${head}<section class="panel"><p class="form-error">${esc(workspace.error)}</p><button class="btn" data-action="workspace-refresh">Try again</button></section>`;
+  const w = workspace.data;
+  if (!w) return `${head}<section class="panel"><p class="muted">Loading your workspace…</p></section>`;
+  if (!w.allowed) {
+    return `${head}
+      <section class="panel empty">
+        <span class="empty-icon" aria-hidden="true">${icons.workspace}</span>
+        <h2>Workspaces come with Scale</h2>
+        <p>A full VS Code and terminal in a browser tab: ${esc(String(WORKSPACE_HOURS.scale))} hours a month on Scale, ${esc(String(WORKSPACE_HOURS.enterprise))} on Enterprise.</p>
+        <div class="row center"><a class="btn primary" href="#/plans">See plans</a></div>
+      </section>`;
+  }
+  const { limits } = w;
+  const running = w.status === 'running';
+  const ready = running && w.ready;
+  const [cls, label] = running ? (ready ? ['ok', '● Running'] : ['pending', '◌ Getting ready']) : WORKSPACE_STATUS[w.status] || ['', esc(w.status)];
+  const busy = workspace.busy ? ' disabled' : '';
+  const notReady = ready ? busy : ' disabled';
+  const left = Math.max(0, limits.hoursPerMonth * 60 - w.usedMinutes);
+  const controls = running || w.status === 'starting'
+    ? `<button class="btn primary" data-action="workspace-open" data-type="open"${notReady}>Open VS Code ↗</button>
+       <button class="btn" data-action="workspace-open" data-type="terminal"${notReady}>Open terminal ↗</button>
+       <button class="btn" data-action="workspace-stop"${busy}>Stop</button>`
+    : `<button class="btn primary" data-action="workspace-start"${w.status === 'stopping' || left < 5 ? ' disabled' : busy}>Start workspace</button>`;
+  const clone = route.params.get('clone') || '';
+  const repos = projects.repos || [];
+  const ghLogin = w.github.connected ? `@${esc(w.github.login)}` : '';
+  return `
+    ${head}
+    <section class="panel">
+      <div class="panel-head"><h2>Your workspace <span class="status ${cls}">${label}</span></h2></div>
+      <div class="row">${controls}</div>
+      ${w.status === 'starting' ? '<p class="muted">Starting takes about a minute. VS Code opens in a new tab when it’s ready.</p>' : ''}
+      ${w.lastSaveError ? `<p class="form-error">${esc(w.lastSaveError)}</p>` : ''}
+      <dl class="facts">
+        <dt>Size</dt><dd>${limits.cpu / 1024} vCPU · ${limits.memory / 1024} GB memory · 50 GB disk</dd>
+        <dt>This month</dt><dd>${hours(w.usedMinutes)} of ${limits.hoursPerMonth} h used</dd>
+        <dt>Stops</dt><dd>After ${limits.idleMinutes} minutes with no tab open, or ${limits.maxSessionHours} hours in one go</dd>
+        <dt>Your files</dt><dd>${w.lastSavedAt ? `Saved ${formatDate(w.lastSavedAt)}${w.lastSaveBytes ? ` · ${bytes(w.lastSaveBytes)}` : ''}` : 'Nothing saved yet'}. Everything in your home folder is kept; programs you install with apt are not.</dd>
+        ${w.lastStopReason && !running ? `<dt>Last stop</dt><dd>${esc(w.lastStopReason)}${w.lastStoppedAt ? ` · ${formatDate(w.lastStoppedAt)}` : ''}</dd>` : ''}
+        <dt>GitHub</dt><dd>${w.github.connected ? `${ghLogin}: git in the terminal and VS Code pushes to your repositories without a password` : '<a class="link" href="#/projects">Connect GitHub</a> to clone private repositories and push without a password'}</dd>
+      </dl>
+    </section>
+
+    <form class="panel" data-form="workspace-clone">
+      <div class="panel-head"><h2>Clone into your workspace</h2><span class="muted small">GitHub, GitLab, Bitbucket, Codeberg or any https git URL</span></div>
+      <div class="grid-2">
+        <label class="field">Repository URL
+          <input name="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://github.com/owner/repo" value="${esc(clone)}" list="ws-repos" required />
+          ${repos.length ? `<datalist id="ws-repos">${repos.map((repo) => `<option value="https://github.com/${esc(repo.fullName)}">${repo.private ? '🔒 ' : ''}${esc(repo.fullName)}</option>`).join('')}</datalist>` : ''}
+        </label>
+        <label class="field">Branch <span class="muted small">optional</span><input name="branch" autocomplete="off" placeholder="default branch" /></label>
+        <label class="field">Folder <span class="muted small">optional, in ~/projects</span><input name="folder" autocomplete="off" placeholder="named after the repository" /></label>
+        <label class="field">Access token <span class="muted small">private repositories not on your connected GitHub</span><input name="token" type="password" autocomplete="off" /></label>
+      </div>
+      <p class="form-error" role="alert" hidden></p>
+      <div class="row"><button class="btn primary" type="submit"${notReady}>Clone and open ↗</button>${ready ? '' : '<span class="muted small">Start your workspace first.</span>'}</div>
+    </form>
+
+    <form class="panel ws-push" data-form="workspace-push" data-dest="${w.github.connected ? 'github' : 'url'}">
+      <div class="panel-head"><h2>Push to another git host</h2><span class="muted small">Copy a folder from your workspace to GitHub, GitLab or anywhere</span></div>
+      <fieldset class="choice-row">
+        <legend>Destination</legend>
+        <label class="choice"><input type="radio" name="dest" value="github" data-action="workspace-dest"${w.github.connected ? ' checked' : ' disabled'} /> <span><b>New GitHub repository</b><small>${w.github.connected ? `On ${ghLogin}` : 'Connect GitHub first'}</small></span></label>
+        <label class="choice"><input type="radio" name="dest" value="url" data-action="workspace-dest"${w.github.connected ? '' : ' checked'} /> <span><b>Any git URL</b><small>An existing repository anywhere</small></span></label>
+      </fieldset>
+      <div class="grid-2">
+        <label class="field">Folder in ~/projects<input name="folder" autocomplete="off" required placeholder="my-app" /></label>
+        <label class="field">Branch <span class="muted small">optional</span><input name="branch" autocomplete="off" placeholder="the folder’s current branch" /></label>
+        <label class="field only-github">Repository name<input name="repoName" autocomplete="off" maxlength="100" placeholder="my-app" /></label>
+        <label class="field only-github choice-inline"><span><input type="checkbox" name="private" checked /> Private repository</span></label>
+        <label class="field only-url">Repository URL<input name="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://gitlab.com/me/my-app.git" /></label>
+        <label class="field only-url">Access token <span class="muted small">with write access</span><input name="token" type="password" autocomplete="off" /></label>
+        <label class="field only-url">User name <span class="muted small">optional; only some hosts need it</span><input name="username" autocomplete="off" /></label>
+      </div>
+      <p class="muted small only-url">Tokens are passed to git for this push only. They’re never saved in the repository or your files.</p>
+      <p class="form-error" role="alert" hidden></p>
+      <div class="row"><button class="btn primary" type="submit"${notReady}>Push ↗</button></div>
+    </form>
+    <p class="muted">Want it live? Push it to GitHub, then <a class="link" href="#/projects?new=1">import it as a project</a>.</p>`;
+}
+
+const WORKSPACE_HOURS = { scale: 60, enterprise: 300 };
+
+// Opens a tab straight away (so pop-up blockers allow it), then points it at the one-time launch link.
+async function openWorkspace(body, button) {
+  const tab = window.open('about:blank', '_blank');
+  if (button) button.disabled = true;
+  try {
+    const { url, repo } = await projectsApi('/projects/workspace/open', { method: 'POST', body: JSON.stringify(body) });
+    if (tab) {
+      tab.opener = null;
+      tab.location.href = url;
+    } else {
+      location.href = url;
+    }
+    if (repo) toast(`Created github.com/${repo.fullName}`);
+    return true;
+  } catch (error) {
+    tab?.close();
+    toast(error.message);
+    return false;
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+async function workspaceCommand(path, message) {
+  workspace.busy = true;
+  render();
+  try {
+    workspace.data = (await projectsApi(path, { method: 'POST' })).workspace;
+    if (message) toast(message);
+  } catch (error) {
+    toast(error.message);
+  }
+  workspace.busy = false;
+  render();
 }
 
 // Fills the project and repository names from the URL while the person hasn't typed their own.
@@ -3663,6 +3841,7 @@ function render() {
   bindCharts();
   if (currentRoute.view === 'settings') showProfile();
   if (PROJECTS_ENABLED && currentRoute.view.startsWith('project')) projectsAfterRender(currentRoute);
+  if (PROJECTS_ENABLED && currentRoute.view === 'workspace') workspaceAfterRender(currentRoute);
   if (isDomainView(currentRoute.view)) domainsAfterRender(currentRoute);
   sitesAfterRender(currentRoute);
   if (isCloudView(currentRoute.view)) cloudAfterRender(currentRoute);
@@ -4072,6 +4251,16 @@ const clickActions = {
     render();
   },
   'github-connect': (target) => connectGithubAccount(target),
+  'workspace-start': () => workspaceCommand('/projects/workspace/start', 'Starting your workspace…'),
+  'workspace-stop': (target) => {
+    if (!confirmed(target, 'Stop your workspace? Your files are saved first.')) return;
+    workspaceCommand('/projects/workspace/stop', 'Saving your files and stopping');
+  },
+  'workspace-open': (target) => openWorkspace({ type: target.dataset.type }, target),
+  'workspace-refresh': () => {
+    workspace.error = '';
+    loadWorkspace();
+  },
   'github-disconnect': async (target) => {
     if (!confirmed(target, 'Disconnect GitHub? Linked projects stop deploying on push until you reconnect.')) return;
     try {
@@ -4175,6 +4364,9 @@ const changeActions = {
   'import-mode': (target) => {
     target.closest('form').dataset.mode = target.value;
   },
+  'workspace-dest': (target) => {
+    target.closest('form').dataset.dest = target.value;
+  },
   'email-updates': (target) => saveProfile({ emailUpdates: target.checked }, target.checked ? 'You’ll get product updates' : 'Product update emails turned off'),
   'avatar-file': async (target) => {
     const [file] = target.files;
@@ -4213,6 +4405,21 @@ const formActions = {
       toast(error.message);
       button.disabled = false;
     }
+  },
+  'workspace-clone': (form, data) => {
+    const body = Object.fromEntries(['url', 'branch', 'folder', 'token'].map((field) => [field, String(data.get(field) || '').trim()]).filter(([, value]) => value));
+    openWorkspace({ type: 'clone', ...body }, form.querySelector('[type="submit"]')).then((ok) => ok && form.reset());
+  },
+  'workspace-push': (form, data) => {
+    const value = (field) => String(data.get(field) || '').trim();
+    const body = { type: 'push', folder: value('folder'), ...(value('branch') ? { branch: value('branch') } : {}) };
+    if (value('dest') === 'github') {
+      body.github = { name: value('repoName') || value('folder'), private: data.get('private') === 'on' };
+    } else {
+      if (!value('url')) return showFormError(form, 'Enter the repository URL to push to.');
+      Object.assign(body, { url: value('url') }, value('token') ? { token: value('token') } : {}, value('username') ? { username: value('username') } : {});
+    }
+    openWorkspace(body, form.querySelector('[type="submit"]'));
   },
   'project-settings': async (form, data) => {
     const button = form.querySelector('[type="submit"]');

@@ -1,0 +1,278 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Lyrcloud Workspaces - VS Code and a terminal in the browser, one Fargate task per person at <id>.<WorkspacesDomain>.
+# Deploy with scripts/deploy-workspaces.sh, then scripts/deploy-projects.sh (the projects API starts and stops
+# the tasks and routes them; see api/projects/workspaces.mjs). Image: infra/workspace/.
+#
+# Fixed cost while deployed: the load balancer (about $18/month). Each running workspace costs its Fargate
+# time (about $0.06/hour at 1 vCPU and 4 GB); stopped workspaces cost only their S3 snapshot.
+
+Parameters:
+  WorkspacesDomain:
+    Type: String
+    Default: ws.lyrcloud.app
+    Description: Each workspace is served at <id>.<this>.
+  HostedZoneId:
+    Type: AWS::Route53::HostedZone::Id
+    Description: The Route 53 zone that holds WorkspacesDomain (the lyrcloud.app zone).
+  ArtifactsBucketName:
+    Type: String
+    Default: lyrcloud-deploy-artifacts
+    Description: Where the deploy script uploads the image's build context.
+
+Resources:
+  # ---------------------------------------------------------------- network
+
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties: { CidrBlock: 10.92.0.0/16, EnableDnsHostnames: true, EnableDnsSupport: true, Tags: [{ Key: Name, Value: lyrcloud-workspaces }] }
+  Gateway:
+    Type: AWS::EC2::InternetGateway
+  GatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties: { VpcId: !Ref Vpc, InternetGatewayId: !Ref Gateway }
+  SubnetA:
+    Type: AWS::EC2::Subnet
+    Properties: { VpcId: !Ref Vpc, CidrBlock: 10.92.0.0/20, MapPublicIpOnLaunch: true, AvailabilityZone: !Select [0, !GetAZs ''], Tags: [{ Key: Name, Value: lyrcloud-workspaces-a }] }
+  SubnetB:
+    Type: AWS::EC2::Subnet
+    Properties: { VpcId: !Ref Vpc, CidrBlock: 10.92.16.0/20, MapPublicIpOnLaunch: true, AvailabilityZone: !Select [1, !GetAZs ''], Tags: [{ Key: Name, Value: lyrcloud-workspaces-b }] }
+  RouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties: { VpcId: !Ref Vpc }
+  DefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: GatewayAttachment
+    Properties: { RouteTableId: !Ref RouteTable, DestinationCidrBlock: 0.0.0.0/0, GatewayId: !Ref Gateway }
+  SubnetARoutes:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: { SubnetId: !Ref SubnetA, RouteTableId: !Ref RouteTable }
+  SubnetBRoutes:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: { SubnetId: !Ref SubnetB, RouteTableId: !Ref RouteTable }
+
+  LoadBalancerSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Lyrcloud workspaces load balancer (HTTPS from anywhere)
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - { IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0 }
+        - { IpProtocol: tcp, FromPort: 80, ToPort: 80, CidrIp: 0.0.0.0/0 }
+
+  # Workspaces accept only the load balancer, so they can't reach each other's gates either.
+  TaskSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Lyrcloud workspaces (the gate on 8080, from the load balancer only)
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - { IpProtocol: tcp, FromPort: 8080, ToPort: 8080, SourceSecurityGroupId: !Ref LoadBalancerSecurityGroup }
+
+  # ---------------------------------------------------------------- load balancer and name
+
+  Certificate:
+    Type: AWS::CertificateManager::Certificate
+    Properties:
+      DomainName: !Sub '*.${WorkspacesDomain}'
+      ValidationMethod: DNS
+      DomainValidationOptions:
+        - DomainName: !Sub '*.${WorkspacesDomain}'
+          HostedZoneId: !Ref HostedZoneId
+
+  LoadBalancer:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Name: lyrcloud-workspaces
+      Scheme: internet-facing
+      Type: application
+      Subnets: [!Ref SubnetA, !Ref SubnetB]
+      SecurityGroups: [!Ref LoadBalancerSecurityGroup]
+      LoadBalancerAttributes:
+        - { Key: idle_timeout.timeout_seconds, Value: '3600' } # VS Code and the terminal hold websockets open
+        - { Key: routing.http.drop_invalid_header_fields.enabled, Value: 'true' }
+
+  # One rule per running workspace (host <id>.<WorkspacesDomain> → its task) is added and removed by the API.
+  HttpsListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref LoadBalancer
+      Port: 443
+      Protocol: HTTPS
+      SslPolicy: ELBSecurityPolicy-TLS13-1-2-2021-06
+      Certificates: [{ CertificateArn: !Ref Certificate }]
+      DefaultActions:
+        - Type: fixed-response
+          FixedResponseConfig:
+            StatusCode: '404'
+            ContentType: text/html
+            MessageBody: '<!doctype html><meta name="viewport" content="width=device-width"><title>Workspace stopped</title><body style="font-family:system-ui,sans-serif;max-width:32rem;margin:15vh auto;padding:0 1rem"><h1>This workspace isn’t running</h1><p>Start it from your <a href="https://www.lyrcloud.com/dash/#/workspace">Lyrcloud dashboard</a>.</p>'
+
+  HttpListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref LoadBalancer
+      Port: 80
+      Protocol: HTTP
+      DefaultActions:
+        - Type: redirect
+          RedirectConfig: { Protocol: HTTPS, Port: '443', StatusCode: HTTP_301 }
+
+  WildcardRecord:
+    Type: AWS::Route53::RecordSet
+    Properties:
+      HostedZoneId: !Ref HostedZoneId
+      Name: !Sub '*.${WorkspacesDomain}.'
+      Type: A
+      AliasTarget:
+        DNSName: !GetAtt LoadBalancer.DNSName
+        HostedZoneId: !GetAtt LoadBalancer.CanonicalHostedZoneID
+
+  # ---------------------------------------------------------------- files
+
+  # homes/<userId>.tar.zst: each person's home folder, written only through presigned URLs from the API.
+  HomesBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration: [{ ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 } }]
+      PublicAccessBlockConfiguration: { BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true }
+      OwnershipControls: { Rules: [{ ObjectOwnership: BucketOwnerEnforced }] }
+      VersioningConfiguration: { Status: Enabled } # a bad save can be rolled back for a week
+      LifecycleConfiguration:
+        Rules:
+          - { Id: old-snapshots, Status: Enabled, NoncurrentVersionExpiration: { NoncurrentDays: 7 }, AbortIncompleteMultipartUpload: { DaysAfterInitiation: 1 } }
+
+  # ---------------------------------------------------------------- image
+
+  Repository:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: lyrcloud-workspace
+      ImageScanningConfiguration: { ScanOnPush: true }
+      LifecyclePolicy:
+        LifecyclePolicyText: '{"rules":[{"rulePriority":1,"description":"keep the last 5 images","selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":5},"action":{"type":"expire"}}]}'
+
+  ImageBuilderLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: { LogGroupName: /aws/codebuild/lyrcloud-workspace-image, RetentionInDays: 14 }
+
+  ImageBuilderRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement: [{ Effect: Allow, Principal: { Service: codebuild.amazonaws.com }, Action: sts:AssumeRole }]
+      Policies:
+        - PolicyName: BuildAndPush
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - { Effect: Allow, Action: [logs:CreateLogStream, logs:PutLogEvents], Resource: !Sub '${ImageBuilderLogs.Arn}:*' }
+              - { Effect: Allow, Action: [s3:GetObject, s3:GetObjectVersion], Resource: !Sub 'arn:aws:s3:::${ArtifactsBucketName}/workspace-image/*' }
+              - { Effect: Allow, Action: ecr:GetAuthorizationToken, Resource: '*' }
+              - Effect: Allow
+                Action: [ecr:BatchCheckLayerAvailability, ecr:BatchGetImage, ecr:GetDownloadUrlForLayer, ecr:InitiateLayerUpload, ecr:UploadLayerPart, ecr:CompleteLayerUpload, ecr:PutImage]
+                Resource: !GetAtt Repository.Arn
+
+  ImageBuilder:
+    Type: AWS::CodeBuild::Project
+    Properties:
+      Name: lyrcloud-workspace-image
+      Description: Builds infra/workspace/ into the lyrcloud-workspace image. Started by scripts/deploy-workspaces.sh.
+      ServiceRole: !GetAtt ImageBuilderRole.Arn
+      TimeoutInMinutes: 30
+      Source:
+        Type: S3
+        Location: !Sub '${ArtifactsBucketName}/workspace-image/latest.zip'
+        BuildSpec: |
+          version: 0.2
+          phases:
+            build:
+              commands:
+                - aws ecr get-login-password | docker login --username AWS --password-stdin "${REPOSITORY_URI%%/*}"
+                - docker build --pull -t "$REPOSITORY_URI:latest" -t "$REPOSITORY_URI:${IMAGE_TAG:-manual}" .
+                - docker push "$REPOSITORY_URI:latest"
+                - docker push "$REPOSITORY_URI:${IMAGE_TAG:-manual}"
+      Artifacts: { Type: NO_ARTIFACTS }
+      Environment:
+        Type: LINUX_CONTAINER
+        ComputeType: BUILD_GENERAL1_MEDIUM
+        Image: aws/codebuild/standard:7.0
+        PrivilegedMode: true
+        EnvironmentVariables:
+          - { Name: REPOSITORY_URI, Value: !GetAtt Repository.RepositoryUri }
+      LogsConfig:
+        CloudWatchLogs: { Status: ENABLED, GroupName: !Ref ImageBuilderLogs }
+
+  # ---------------------------------------------------------------- tasks
+
+  Cluster:
+    Type: AWS::ECS::Cluster
+    Properties:
+      ClusterName: lyrcloud-workspaces
+      CapacityProviders: [FARGATE, FARGATE_SPOT]
+      ClusterSettings: [{ Name: containerInsights, Value: disabled }]
+
+  TaskLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: { LogGroupName: /lyrcloud/workspaces, RetentionInDays: 7 }
+
+  # Pulls the image and writes logs. The container itself gets no task role, so code people run in a
+  # workspace has no AWS credentials.
+  ExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement: [{ Effect: Allow, Principal: { Service: ecs-tasks.amazonaws.com }, Action: sts:AssumeRole }]
+      ManagedPolicyArns: [arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy]
+
+  # Size (cpu/memory) and the per-session settings are overridden by the API at each start.
+  TaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: lyrcloud-workspace
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      Cpu: '1024'
+      Memory: '4096'
+      RuntimePlatform: { OperatingSystemFamily: LINUX, CpuArchitecture: X86_64 }
+      EphemeralStorage: { SizeInGiB: 50 }
+      ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+      ContainerDefinitions:
+        - Name: workspace
+          Image: !Sub '${Repository.RepositoryUri}:latest'
+          Essential: true
+          StopTimeout: 120
+          PortMappings: [{ ContainerPort: 8080, Protocol: tcp }]
+          LogConfiguration:
+            LogDriver: awslogs
+            Options: { awslogs-group: !Ref TaskLogs, awslogs-region: !Ref 'AWS::Region', awslogs-stream-prefix: ws }
+
+Outputs:
+  ClusterArn:
+    Value: !GetAtt Cluster.Arn
+  TaskDefinitionFamily:
+    Value: lyrcloud-workspace
+  TaskDefinitionArn:
+    Value: !Ref TaskDefinition
+  ExecutionRoleArn:
+    Value: !GetAtt ExecutionRole.Arn
+  SubnetIds:
+    Value: !Join [',', [!Ref SubnetA, !Ref SubnetB]]
+  TaskSecurityGroupId:
+    Value: !Ref TaskSecurityGroup
+  VpcId:
+    Value: !Ref Vpc
+  ListenerArn:
+    Value: !Ref HttpsListener
+  HomesBucketName:
+    Value: !Ref HomesBucket
+  WorkspacesDomain:
+    Value: !Ref WorkspacesDomain
+  RepositoryUri:
+    Value: !GetAtt Repository.RepositoryUri
+  ImageBuilderName:
+    Value: !Ref ImageBuilder

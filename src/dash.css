@@ -1374,6 +1374,26 @@ a.stat:hover {
   display: none;
 }
 
+/* Workspace: push to a new GitHub repository or to any git URL. */
+.ws-push[data-dest="github"] .only-url,
+.ws-push[data-dest="url"] .only-github {
+  display: none;
+}
+
+.ws-push .choice-inline {
+  justify-content: end;
+}
+
+.ws-push .choice-inline span {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.ws-push .choice-row {
+  margin-bottom: 14px;
+}
+
 .name-field {
   display: flex;
   align-items: stretch;

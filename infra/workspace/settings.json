@@ -1,0 +1,9 @@
+{
+  "workbench.colorTheme": "Default Dark Modern",
+  "workbench.startupEditor": "none",
+  "terminal.integrated.defaultProfile.linux": "bash",
+  "git.autofetch": true,
+  "git.confirmSync": false,
+  "security.workspace.trust.enabled": false,
+  "telemetry.telemetryLevel": "off"
+}

@@ -31,6 +31,41 @@ Parameters:
   AllowedOrigins:
     Type: CommaDelimitedList
     Default: 'https://www.lyrcloud.com,http://localhost:5173'
+  # Browser workspaces (infra/aws/workspaces.yml outputs). Empty = workspaces stay switched off.
+  WorkspaceClusterArn:
+    Type: String
+    Default: ''
+  WorkspaceTaskFamily:
+    Type: String
+    Default: lyrcloud-workspace
+  WorkspaceExecutionRoleArn:
+    Type: String
+    Default: ''
+  WorkspaceSubnetIds:
+    Type: String
+    Default: ''
+  WorkspaceSecurityGroupId:
+    Type: String
+    Default: ''
+  WorkspaceVpcId:
+    Type: String
+    Default: ''
+  WorkspaceListenerArn:
+    Type: String
+    Default: ''
+  WorkspaceHomesBucket:
+    Type: String
+    Default: ''
+  WorkspacesDomain:
+    Type: String
+    Default: ws.lyrcloud.app
+  WorkspaceCapacityProvider:
+    Type: String
+    Default: FARGATE
+    AllowedValues: [FARGATE, FARGATE_SPOT]
+
+Conditions:
+  HasWorkspaces: !Not [!Equals [!Ref WorkspaceClusterArn, '']]
 
 Resources:
   # ---------------------------------------------------------------- data and secrets
@@ -246,6 +281,43 @@ Resources:
               - Effect: Allow
                 Action: [cloudfront-keyvaluestore:DescribeKeyValueStore, cloudfront-keyvaluestore:GetKey, cloudfront-keyvaluestore:PutKey, cloudfront-keyvaluestore:DeleteKey]
                 Resource: !GetAtt SitesRoutes.Arn
+        - !If
+          - HasWorkspaces
+          - PolicyName: Workspaces
+            PolicyDocument:
+              Version: '2012-10-17'
+              Statement:
+                - Effect: Allow
+                  Action: ecs:RunTask
+                  Resource: !Sub 'arn:aws:ecs:${AWS::Region}:${AWS::AccountId}:task-definition/${WorkspaceTaskFamily}:*'
+                  Condition: { ArnEquals: { 'ecs:cluster': !Ref WorkspaceClusterArn } }
+                - Effect: Allow
+                  Action: [ecs:StopTask, ecs:DescribeTasks]
+                  Resource: '*'
+                  Condition: { ArnEquals: { 'ecs:cluster': !Ref WorkspaceClusterArn } }
+                - Effect: Allow
+                  Action: ecs:TagResource
+                  Resource: '*'
+                  Condition: { StringEquals: { 'ecs:CreateAction': RunTask } }
+                - Effect: Allow
+                  Action: iam:PassRole
+                  Resource: !Ref WorkspaceExecutionRoleArn
+                - Effect: Allow
+                  Action: [elasticloadbalancing:CreateTargetGroup, elasticloadbalancing:AddTags, elasticloadbalancing:RegisterTargets, elasticloadbalancing:DeleteTargetGroup, elasticloadbalancing:DescribeTargetHealth]
+                  Resource: !Sub 'arn:aws:elasticloadbalancing:${AWS::Region}:${AWS::AccountId}:targetgroup/lyr-ws-*/*'
+                - Effect: Allow
+                  Action: [elasticloadbalancing:CreateRule, elasticloadbalancing:DeleteRule, elasticloadbalancing:AddTags]
+                  Resource:
+                    - !Ref WorkspaceListenerArn
+                    - !Sub 'arn:aws:elasticloadbalancing:${AWS::Region}:${AWS::AccountId}:listener-rule/app/lyrcloud-workspaces/*'
+                    - !Sub 'arn:aws:elasticloadbalancing:${AWS::Region}:${AWS::AccountId}:targetgroup/lyr-ws-*/*'
+                - Effect: Allow
+                  Action: [s3:GetObject, s3:PutObject]
+                  Resource: !Sub 'arn:aws:s3:::${WorkspaceHomesBucket}/homes/*'
+                - Effect: Allow
+                  Action: s3:ListBucket
+                  Resource: !Sub 'arn:aws:s3:::${WorkspaceHomesBucket}'
+          - !Ref AWS::NoValue
 
   ProjectsFunction:
     Type: AWS::Lambda::Function
@@ -269,9 +341,43 @@ Resources:
           GITHUB_APP_SECRET_NAME: !Ref GithubAppSecret
           SUPER_ADMIN_EMAIL: !Ref SuperAdminEmail
           DASH_URL: https://www.lyrcloud.com/dash/
+          WS_CLUSTER_ARN: !Ref WorkspaceClusterArn
+          WS_TASK_DEFINITION: !If [HasWorkspaces, !Ref WorkspaceTaskFamily, '']
+          WS_SUBNETS: !Ref WorkspaceSubnetIds
+          WS_SECURITY_GROUP: !Ref WorkspaceSecurityGroupId
+          WS_VPC_ID: !Ref WorkspaceVpcId
+          WS_LISTENER_ARN: !Ref WorkspaceListenerArn
+          WS_BUCKET: !Ref WorkspaceHomesBucket
+          WS_DOMAIN: !Ref WorkspacesDomain
+          WS_CAPACITY_PROVIDER: !Ref WorkspaceCapacityProvider
       Code:
         S3Bucket: !Ref ArtifactsBucketName
         S3Key: !Ref LambdaCodeS3Key
+
+  # Workspace tasks starting and stopping: attach and detach their load balancer route, count the hours.
+  WorkspaceEventsRule:
+    Type: AWS::Events::Rule
+    Condition: HasWorkspaces
+    Properties:
+      Description: Lyrcloud workspace task state changes, for the projects API.
+      EventPattern:
+        source: [aws.ecs]
+        detail-type: [ECS Task State Change]
+        detail:
+          clusterArn: [!Ref WorkspaceClusterArn]
+          lastStatus: [RUNNING, STOPPED]
+      Targets:
+        - Id: projects
+          Arn: !GetAtt ProjectsFunction.Arn
+
+  WorkspaceEventsPermission:
+    Type: AWS::Lambda::Permission
+    Condition: HasWorkspaces
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref ProjectsFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt WorkspaceEventsRule.Arn
 
   BuildEventsRule:
     Type: AWS::Events::Rule
@@ -364,6 +470,10 @@ Resources:
   BitbucketWebhookRoute:
     Type: AWS::ApiGatewayV2::Route
     Properties: { ApiId: !Ref HttpApi, RouteKey: 'POST /public/bitbucket/webhook', Target: !Sub 'integrations/${Integration}', AuthorizationType: NONE }
+  # A workspace's gate asking where to save its files (checked by the gate's per-session secret).
+  WorkspaceSaveRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref HttpApi, RouteKey: 'POST /public/workspace/save', Target: !Sub 'integrations/${Integration}', AuthorizationType: NONE }
 
   Stage:
     Type: AWS::ApiGatewayV2::Stage

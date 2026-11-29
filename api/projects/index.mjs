@@ -21,6 +21,7 @@
 //   POST   /public/github/webhook                      push events → redeploy
 //   POST   /public/bitbucket/webhook?p={id}            Bitbucket push events → redeploy (atlassian.mjs)
 //   GET|PUT|DELETE /projects/jira                      { site, email, token } comment on Jira issues when deploys go live
+//   /projects/workspace…, /admin/workspaces…, POST /public/workspace/save   browser workspaces (workspaces.mjs)
 // A Bitbucket repository with source.token (an access token) is cloned privately and redeploys on push.
 //
 // The same function receives CodeBuild state changes from EventBridge and publishes finished builds.
@@ -35,6 +36,7 @@ import { GetSecretValueCommand, PutSecretValueCommand, SecretsManagerClient } fr
 import { DeleteCommand, DynamoDBDocumentClient, GetCommand, PutCommand, QueryCommand, ScanCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { isStaff, planFor, roleFor } from '../account/roles.mjs';
 import { buildspec } from './buildspec.mjs';
+import { createWorkspaces } from './workspaces.mjs';
 import { AtlassianError, bitbucketCloneUrl, bitbucketPushes, cleanJiraSite, connectBitbucket, notifyJira, validBitbucketSignature, verifyJira } from './atlassian.mjs';
 import {
   appManifest,
@@ -197,6 +199,12 @@ async function caller(event) {
   const profile = (await ddb.send(new GetCommand({ TableName: USERS_TABLE, Key: { userId } }))).Item || { userId };
   return { userId, profile, role: roleFor(profile, SUPER_ADMIN_EMAIL), plan: planFor(profile), email: profile.email || null };
 }
+
+// Browser workspaces (VS Code and a terminal), sharing this function's helpers and GitHub connection.
+const workspaces = createWorkspaces({
+  ddb, TABLE, getItem, update, json, error, parseJson, isStaff, seal, unseal, apiBase,
+  getProjectsSecret, github, userAccess: (userId) => userAccess(userId), includeInInstallation: (access, repoId) => includeInInstallation(access, repoId),
+});
 
 // Counts a build against the owner's daily limit; returns false when the day's builds are used up.
 async function allowBuild(ownerId, plan) {
@@ -866,6 +874,7 @@ async function webhook(event) {
 
 export const handler = async (event) => {
   if (event.source === 'aws.codebuild') return onBuildEvent(event);
+  if (event.source === 'aws.ecs') return workspaces.onTaskEvent(event);
 
   const method = event.requestContext?.http?.method;
   const path = event.requestContext?.http?.path || '';
@@ -874,10 +883,16 @@ export const handler = async (event) => {
     if (path === '/public/bitbucket/webhook' && method === 'POST') return await bitbucketWebhook(event);
     if (path === '/public/github/callback' && method === 'GET') return await connectGithub(event);
     if (path === '/public/github-app/created' && method === 'GET') return await appCreated(event);
+    if (path === '/public/workspace/save' && method === 'POST') return await workspaces.publicSave(event);
 
     const who = await caller(event);
     if (!who) return error(401, 'unauthorized');
     if (who.profile.disabled === true && who.role !== 'superadmin') return error(403, 'This account has been disabled.');
+    if (path === '/projects/workspace' || path.startsWith('/projects/workspace/')) return await workspaces.routes(event, method, path, who);
+    if (path.startsWith('/admin/workspaces')) {
+      if (!isStaff(who.role)) return error(403, 'Admins only.');
+      return await workspaces.adminRoutes(event, method, path, who);
+    }
     if (path.startsWith('/admin/')) return await adminRoutes(event, method, path, who);
     if (path === '/projects' || path.startsWith('/projects/')) return await projectRoutes(event, method, path, who);
     return error(404, 'not_found');

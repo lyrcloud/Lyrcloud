@@ -94,6 +94,15 @@ lyrpay.com/#admin > Lyr apps (`{"secret_key": "lpk_lyrcloud_...", "webhook_secre
 same fulfilment as a Stripe payment; the 15-minute run picks up a missed callback and frees names whose Lyrpay
 payment expired. Refunds go back to the Lyrpay balance. Auto-renew needs a saved card, so those renew from the dashboard.
 
+## Workspaces (built, off until deployed)
+
+Dashboard → **Workspace**: VS Code (code-server) and a terminal (ttyd) in a browser tab, one Fargate task per person, at `<id>.ws.<domain>`. People clone any https git repository into it (their connected GitHub without a password; other hosts with a token) and push folders out to a new GitHub repository or any git URL. Projects have an **Open in workspace** button.
+
+- Scale: 1 vCPU / 4 GB, 60 h a month. Enterprise and staff: 2 vCPU / 8 GB, 300 h. Launch (free): none.
+- A workspace stops after 30 minutes without an open tab, or at the session limit. The home folder is saved to S3 (`homes/<userId>.tar.zst`, versioned for 7 days) through presigned URLs, so containers hold no AWS credentials and never share a disk.
+- Code: `infra/workspace/` (image, gate), `api/projects/workspaces.mjs` (API, in the projects Lambda), `infra/aws/workspaces.yml`.
+- Deploy: `WORKSPACES_ZONE=<route53 zone> scripts/deploy-workspaces.sh` (stack + image, built on CodeBuild), then `scripts/deploy-projects.sh`, which switches it on. Fixed cost: the load balancer, about $18 a month.
+
 ## Theme
 
 Light by default; dark when the visitor’s OS prefers dark. Colors are tokens on `:root` in `src/styles.css`.

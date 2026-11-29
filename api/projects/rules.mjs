@@ -24,7 +24,7 @@ const RESERVED = new Set([
   'help', 'support', 'blog', 'news', 'cdn', 'static', 'assets', 'media', 'img', 'images', 'files', 'download', 'downloads',
   'lyrcloud', 'lyrshop', 'lyrsoft', 'lyrtrip', 'lyrbot', 'official', 'security', 'secure', 'verify', 'verification', 'root',
   'system', 'internal', 'test', 'staging', 'preview', 'dev', 'ns1', 'ns2', 'mx', 'ftp', 'git', 'github', 'gitlab', 'bitbucket',
-  'google', 'apple', 'microsoft', 'amazon', 'aws', 'paypal', 'stripe', 'bank', 'wallet',
+  'google', 'apple', 'microsoft', 'amazon', 'aws', 'paypal', 'stripe', 'bank', 'wallet', 'ws', 'workspace', 'workspaces', 'code', 'ide', 'terminal',
 ]);
 
 // "My Cool Site!" → "my-cool-site". Subdomain labels: a-z, 0-9 and inner hyphens, 3 to 40 long.
