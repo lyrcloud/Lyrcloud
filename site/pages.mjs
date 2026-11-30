@@ -839,6 +839,67 @@ ${ctaBand()}
     </main>`,
 };
 
+
+const partnersPage = {
+  route: '/partners/',
+  title: 'Affiliates & partners',
+  description: 'Earn 20% from every customer you bring to Lyrcloud and Lyrsoft. Join the Lyr affiliate and partner program for free.',
+  scripts: ['/src/partners.js'],
+  body: `
+    <main>
+${pageHero({
+  eyebrow: 'Lyr affiliate & partner program',
+  title: 'Bring customers. Earn every month.',
+  lede: 'One program for Lyrcloud (domains, DNS, CDN, cloud) and Lyrsoft (software and SaaS plans). Share your link and earn <b data-aff="plan">20%</b> of what the people you refer pay, for <b data-aff="months">12</b> months.',
+  ctas: '<a class="button primary large" href="/dash/#/affiliate">Get your link</a><a class="button secondary large" href="/dash/#/affiliate">Apply as a partner</a>',
+})}
+      <section class="section">
+        <div class="section-heading compact"><h2>How it works</h2></div>
+        <div class="card-grid three">
+          <article class="feature-card compact"><h3>1. Get your link</h3><p>Sign in with your Lyr account and open <b>Affiliates &amp; partners</b>. Your code works on lyrcloud.com and lyrsoft.com: add <code>?ref=YOURCODE</code> to any page.</p></article>
+          <article class="feature-card compact"><h3>2. Share it</h3><p>Anyone who makes a new Lyr account within <b data-aff="days">30</b> days of clicking is yours, whichever site they sign up on.</p></article>
+          <article class="feature-card compact"><h3>3. Get paid</h3><p>Commissions are held <b data-aff="hold">30</b> days for refunds, then paid to your Lyrpay balance, PayPal or bank from <b data-aff="min">$50</b>.</p></article>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="section-heading compact"><h2>What you earn</h2></div>
+        <div class="table-wrap">
+          <table class="data-table compare">
+            <thead><tr><th>Your customer pays for</th><th>You earn</th></tr></thead>
+            <tbody>
+              <tr><td>Lyrsoft plans (Starter, Business)</td><td><b data-aff-rate="lyrsoft-plan">20%</b> of each payment</td></tr>
+              <tr><td>Lyrcloud plans (Scale)</td><td><b data-aff-rate="lyrcloud-plan">20%</b> of each payment</td></tr>
+              <tr><td>Domains: registrations, transfers and renewals</td><td><b data-aff-rate="lyrcloud-domain">20%</b> of Lyrcloud’s margin on the order</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="muted">Domains are sold close to the registry’s price, so domain commission is a share of Lyrcloud’s margin rather than the full price.</p>
+      </section>
+
+      <section class="section">
+        <div class="section-heading compact"><h2>Partner tiers</h2><p>For agencies, freelancers, resellers and technology partners who bring steady business.</p></div>
+        <div class="card-grid three">
+          <article class="feature-card compact"><h3>Registered partner</h3><p><b data-aff-tier="registered">+0%</b> on every commission, a partner badge and a direct line to the Lyr team.</p></article>
+          <article class="feature-card compact"><h3>Silver partner</h3><p><b data-aff-tier="silver">+5%</b> on every commission, for partners with regular referrals.</p></article>
+          <article class="feature-card compact"><h3>Gold partner</h3><p><b data-aff-tier="gold">+10%</b> on every commission, for our biggest partners and resellers.</p></article>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="section-heading compact"><h2>Frequently asked questions</h2></div>
+        <div class="faq">
+          <details><summary>Who can join?</summary><p>Anyone with a Lyr account. Affiliates are on automatically; partners apply in the dashboard and the Lyr team reviews each application.</p></details>
+          <details><summary>Does it cost anything?</summary><p>No. The program is free, and your referrals pay the normal price.</p></details>
+          <details><summary>Can I refer myself or my existing accounts?</summary><p>No. Referrals count only for new accounts that aren’t yours, made within the referral window.</p></details>
+          <details><summary>What happens on a refund?</summary><p>The commission is taken back. If it was already paid out, it comes off your next payout.</p></details>
+          <details><summary>Where do I see my earnings?</summary><p>In your dashboard under <a class="text-link" href="/dash/#/affiliate">Affiliates &amp; partners</a>: links, referrals, every commission and your payouts.</p></details>
+        </div>
+      </section>
+${ctaBand('Start earning with Lyr.', 'Sign in, copy your link and share it. It takes a minute.')}
+    </main>`,
+};
+
 // ---------------------------------------------------------------- Company
 
 const aboutPage = {
@@ -1132,6 +1193,7 @@ export const pages = [
   lyrPage,
   pricingPage,
   aboutPage,
+  partnersPage,
   contactPage,
   loginPage,
   signUpPage,

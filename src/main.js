@@ -2,6 +2,7 @@ import { isLoggedIn, logout } from './auth.js';
 import { avatarHtml, cachedProfile } from './avatar.js';
 import { getSession } from './session.js';
 import './lyrbot.js';
+import './referral.js';
 import { wireNewsletter } from './lyr-forms.js';
 
 wireNewsletter();

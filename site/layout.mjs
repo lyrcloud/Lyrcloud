@@ -107,6 +107,7 @@ function footer() {
           ['/about/', 'About'],
           ['/network/', 'Network'],
           ['/pricing/', 'Pricing'],
+          ['/partners/', 'Affiliates & partners'],
           ['/contact/', 'Contact sales'],
         ])}
       </div>

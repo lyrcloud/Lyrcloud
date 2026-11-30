@@ -13,7 +13,7 @@ Parameters:
     Type: String
   AllowedOrigins:
     Type: CommaDelimitedList
-    Default: 'https://www.lyrcloud.com,http://localhost:5173'
+    Default: 'https://www.lyrcloud.com,https://lyrcloud.com,https://lyrsoft.com,https://www.lyrsoft.com,http://localhost:5173,http://localhost:5174'
   SuperAdminEmail:
     Type: String
     Default: lyrclouds@gmail.com
@@ -84,6 +84,28 @@ Resources:
         - AttributeName: period
           KeyType: RANGE
 
+  # The Lyr affiliate and partner program, shared by Lyrcloud and Lyrsoft (api/account/affiliate-ledger.mjs
+  # describes the rows). The domains API and Lyrsoft's work API write commissions here too.
+  AffiliatesTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: lyr-affiliates
+      BillingMode: PAY_PER_REQUEST
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: sk
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+        - AttributeName: sk
+          KeyType: RANGE
+
   AccountApiFunctionRole:
     Type: AWS::IAM::Role
     Properties:
@@ -112,6 +134,15 @@ Resources:
               - Effect: Allow
                 Action: dynamodb:UpdateItem
                 Resource: !GetAtt RateLimitTable.Arn
+              - Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:Query
+                  - dynamodb:Scan
+                  - dynamodb:ConditionCheckItem
+                Resource: !GetAtt AffiliatesTable.Arn
         - PolicyName: UserPoolAdmin
           PolicyDocument:
             Version: '2012-10-17'
@@ -173,6 +204,7 @@ Resources:
         Variables:
           TABLE_NAME: !Ref UsersTable
           RATE_TABLE_NAME: !Ref RateLimitTable
+          AFFILIATES_TABLE_NAME: !Ref AffiliatesTable
           SUPER_ADMIN_EMAIL: !Ref SuperAdminEmail
           USER_POOL_ID: !Ref UserPoolId
           ANTHROPIC_SECRET: !Ref AnthropicSecretName
@@ -365,9 +397,108 @@ Resources:
       Target: !Sub 'integrations/${LambdaIntegration}'
       AuthorizationType: NONE
 
+  # The Lyr affiliate and partner program (api/account/affiliates.mjs).
+  GetAffiliateRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: 'GET /affiliate'
+      Target: !Sub 'integrations/${LambdaIntegration}'
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizer
+
+  ClaimReferralRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: 'POST /affiliate/claim'
+      Target: !Sub 'integrations/${LambdaIntegration}'
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizer
+
+  SetAffiliateCodeRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: 'PUT /affiliate/code'
+      Target: !Sub 'integrations/${LambdaIntegration}'
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizer
+
+  SetPayoutMethodRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: 'PUT /affiliate/payout-method'
+      Target: !Sub 'integrations/${LambdaIntegration}'
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizer
+
+  RequestPayoutRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: 'POST /affiliate/payouts'
+      Target: !Sub 'integrations/${LambdaIntegration}'
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizer
+
+  PartnerApplyRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: 'POST /affiliate/partner'
+      Target: !Sub 'integrations/${LambdaIntegration}'
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizer
+
+  AdminAffiliatesRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: 'GET /admin/affiliates'
+      Target: !Sub 'integrations/${LambdaIntegration}'
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizer
+
+  AdminAffiliateSettingsRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: 'PUT /admin/affiliates/settings'
+      Target: !Sub 'integrations/${LambdaIntegration}'
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizer
+
+  AdminAffiliateRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: 'PUT /admin/affiliates/{userId}'
+      Target: !Sub 'integrations/${LambdaIntegration}'
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizer
+
+  AdminAffiliatePayoutRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: 'PUT /admin/affiliates/{userId}/payouts/{payoutId}'
+      Target: !Sub 'integrations/${LambdaIntegration}'
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizer
+
+  PublicAffiliateRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: 'GET /public/affiliate'
+      Target: !Sub 'integrations/${LambdaIntegration}'
+      AuthorizationType: NONE
+
   Stage:
     Type: AWS::ApiGatewayV2::Stage
-    DependsOn: [LyrbotRoute, SendPhoneCodeRoute, UnsubscribePageRoute, UnsubscribeRoute]
+    DependsOn: [LyrbotRoute, SendPhoneCodeRoute, UnsubscribePageRoute, UnsubscribeRoute, PublicAffiliateRoute, ClaimReferralRoute]
     Properties:
       ApiId: !Ref HttpApi
       StageName: '$default'
@@ -382,6 +513,9 @@ Resources:
         'POST /me/phone':
           ThrottlingBurstLimit: 5
           ThrottlingRateLimit: 1
+        'POST /affiliate/claim':
+          ThrottlingBurstLimit: 10
+          ThrottlingRateLimit: 2
         'GET /public/unsubscribe':
           ThrottlingBurstLimit: 20
           ThrottlingRateLimit: 5
@@ -402,4 +536,6 @@ Outputs:
     Value: !Sub 'https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com'
   UsersTableName:
     Value: !Ref UsersTable
+  AffiliatesTableName:
+    Value: !Ref AffiliatesTable
 

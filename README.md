@@ -94,6 +94,17 @@ lyrpay.com/#admin > Lyr apps (`{"secret_key": "lpk_lyrcloud_...", "webhook_secre
 same fulfilment as a Stripe payment; the 15-minute run picks up a missed callback and frees names whose Lyrpay
 payment expired. Refunds go back to the Lyrpay balance. Auto-renew needs a saved card, so those renew from the dashboard.
 
+## Affiliates & partners (Lyrcloud + Lyrsoft)
+
+One program for both sites, in the account API (`api/account/affiliates.mjs`, rules in `affiliate-rules.mjs`, ledger in `affiliate-ledger.mjs`, table `lyr-affiliates`).
+
+- **Affiliates:** every Lyr account has a code (dashboard → Affiliates & partners, `/dash/#/affiliate`). `?ref=CODE` on any lyrcloud.com or lyrsoft.com page is kept for 30 days (`src/referral.js`) and claimed after sign-in; only accounts made within the referral window count, never your own.
+- **Commissions:** 20% of Lyrcloud and Lyrsoft plan payments, and 20% of Lyrcloud's margin (price − registrar cost) on domain orders, for 12 months after the referral. The domains API and Lyrsoft's work API record them when an order is paid and reverse them on refund. They're held 30 days, then can be paid out from $50.
+- **Partners:** apply in the dashboard; staff approve them with a tier (Registered +0%, Silver +5%, Gold +10%) in Admin console → Affiliates.
+- **Payouts:** affiliates choose Lyrpay, PayPal or bank and ask to be paid; the super admin sends the money by hand and marks the payout paid or rejected (the affiliate is emailed either way).
+- The super admin sets rates, tier bonuses, windows, hold days and the minimum payout in Admin console → Affiliates. The public page is `/partners/`.
+- **Deploy order:** `scripts/deploy-account-api.sh` (creates the table, routes and lyrsoft.com CORS), then `scripts/deploy-domains.sh`, then Lyrsoft's `scripts/deploy-lyrsoft.sh`, then the site.
+
 ## Workspaces (built, off until deployed)
 
 Dashboard → **Workspace**: VS Code (code-server) and a terminal (ttyd) in a browser tab, one Fargate task per person, at `<id>.ws.<domain>`. People clone any https git repository into it (their connected GitHub without a password; other hosts with a token) and push folders out to a new GitHub repository or any git URL. Projects have an **Open in workspace** button.

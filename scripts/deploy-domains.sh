@@ -81,7 +81,7 @@ for name in names:  # and fail here, not in production, if an import points at a
 with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
     for name in names:
         z.write(f'api/domains/{name}.mjs', f'domains/{name}.mjs')
-    for name in ['roles', 'phone']:
+    for name in ['roles', 'phone', 'affiliate-rules', 'affiliate-ledger']:
         z.write(f'api/account/{name}.mjs', f'account/{name}.mjs')
     for dep in sorted(needed):
         for root, _, files in os.walk(os.path.join('node_modules', dep)):

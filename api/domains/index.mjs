@@ -95,6 +95,7 @@ import {
   profileCredentials,
 } from './opensrs.mjs';
 import { isStaff, planFor, roleFor } from '../account/roles.mjs';
+import { recordSale, reverseSale } from '../account/affiliate-ledger.mjs';
 import { createSites, SiteError } from './sites.mjs';
 import { createDnssec, DnssecError } from './dnssec.mjs';
 import { createMail } from './mail.mjs';
@@ -146,6 +147,10 @@ import {
 const env = process.env;
 const TABLE = env.TABLE_NAME;
 const USERS_TABLE = env.USERS_TABLE_NAME;
+// Lyr affiliate commissions (account API's lyr-affiliates table); unset turns them off.
+const AFFILIATES_TABLE = env.AFFILIATES_TABLE_NAME;
+const AFFILIATE_LABELS = { register: 'Domain registration', transfer: 'Domain transfer', renew: 'Domain renewal', subdomain: 'Subdomain', 'subdomain-renew': 'Subdomain renewal' };
+const affiliateSale = (order) => ({ source: 'lyrcloud-domain', orderId: order.orderId, customerId: order.ownerId });
 const STRIPE_SECRET_NAME = env.STRIPE_SECRET_NAME;
 // DNA credentials: { apiKey, resellerId, testApiKey }, written by deploy-domains.sh.
 const DNA_SECRET_NAME = env.DNA_SECRET_NAME;
@@ -1601,6 +1606,7 @@ async function refund(order, reason) {
     await stripe('POST', '/refunds', { payment_intent: order.paymentIntentId, metadata: { orderId: order.orderId } }, { idempotencyKey: `refund-${order.orderId}` });
   }
   await update(orderKey(order.orderId), { status: 'refunded', failureReason: reason, refundedAt: now() }, ['authCode']);
+  await reverseSale(ddb, AFFILIATES_TABLE, { ...affiliateSale(order), reason });
   if (order.action === 'subdomain' || order.action === 'subdomain-renew') {
     const item = await getItem(subKey(order.domain));
     if (item?.ownerId !== order.ownerId) return;
@@ -1623,6 +1629,11 @@ export const TEST_MODE_REASON = 'Stripe is in test mode, so no real domain was b
 // Subdomain test orders are refunded unless ALLOW_TEST_REGISTRATIONS is set, as the tests do.
 async function fulfil(order) {
   const testMode = stripeMode((await getStripe()).secretKey) === 'test';
+  // A referred customer's order earns their affiliate a share of the margin; a refund below takes it back.
+  await recordSale(ddb, AFFILIATES_TABLE, {
+    ...affiliateSale(order), saleCents: order.amountCents, costCents: order.costCents || 0, paidAt: order.paidAt,
+    description: `${AFFILIATE_LABELS[order.action] || 'Domain order'}: ${order.domain}`,
+  });
   if (order.action === 'subdomain' || order.action === 'subdomain-renew') {
     if (testMode && env.ALLOW_TEST_REGISTRATIONS !== '1') await refund(order, TEST_MODE_REASON);
     else await activateSubdomain(order);
@@ -1824,6 +1835,10 @@ async function onPlanPaid(payment) {
     ExpressionAttributeNames: { '#p': 'plan' },
     ExpressionAttributeValues: { ':p': order.plan, ':t': extendPlan(profile, order.plan, order.period), ':s': 'lyrpay', ':now': now() },
   }));
+  await recordSale(ddb, AFFILIATES_TABLE, {
+    source: 'lyrcloud-plan', orderId: order.orderId, customerId: order.userId, saleCents: order.amountCents, paidAt: now(),
+    description: `Lyrcloud ${PAID_PLANS[order.plan]?.name || order.plan} plan, ${order.period === 'year' ? '1 year' : '1 month'}`,
+  });
 }
 
 async function planRoutes(event, method, path, who) {

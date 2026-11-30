@@ -2121,3 +2121,40 @@ a.stat:hover {
     flex: 1 1 auto;
   }
 }
+
+/* Affiliates & partners */
+.stat small {
+  display: block;
+  margin-top: 4px;
+  font-size: 0.8rem;
+}
+
+.affiliate-links li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+}
+
+.affiliate-links code {
+  flex: 1;
+  min-width: 0;
+}
+
+.affiliate-app {
+  padding: 14px 0;
+  border-top: 1px solid var(--line);
+}
+
+.affiliate-app:first-of-type {
+  border-top: 0;
+}
+
+.affiliate-app h3 {
+  margin: 0 0 4px;
+}
+
+.affiliate-grid {
+  margin-bottom: 20px;
+}

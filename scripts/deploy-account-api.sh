@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Packages api/account/ and updates the live lyrcloud-account-api stack (infra/aws/account-api.yml).
-# Existing parameters (user pool, client, origins) are kept; only the code and template change.
+# Existing parameters (user pool, client) are kept; the allowed origins include lyrsoft.com, which calls the
+# affiliate routes. The stack also owns lyr-affiliates, the affiliate table the domains and Lyrsoft APIs write to.
 # Lyrbot reads its Anthropic API key from the AnthropicSecretName secret (default lyrshop/anthropic).
 set -euo pipefail
 
@@ -24,6 +25,7 @@ aws cloudformation deploy \
   --stack-name "$STACK" \
   --template-file infra/aws/account-api.yml \
   --capabilities CAPABILITY_IAM \
-  --parameter-overrides "LambdaCodeS3Key=$key"
+  --parameter-overrides "LambdaCodeS3Key=$key" \
+    "AllowedOrigins=${ALLOWED_ORIGINS:-https://www.lyrcloud.com,https://lyrcloud.com,https://lyrsoft.com,https://www.lyrsoft.com,http://localhost:5173,http://localhost:5174}"
 
 echo "Deployed $STACK with $key"

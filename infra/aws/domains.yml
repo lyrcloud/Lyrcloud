@@ -25,6 +25,10 @@ Parameters:
   UsersTableName:
     Type: String
     Default: lyrcloud-users
+  AffiliatesTableName:
+    Type: String
+    Default: lyr-affiliates
+    Description: The Lyr affiliate table (account API stack); paid orders by referred customers earn commissions there. Blank turns that off.
   SuperAdminEmail:
     Type: String
     Default: lyrclouds@gmail.com
@@ -202,6 +206,10 @@ Resources:
               - Effect: Allow
                 Action: [dynamodb:GetItem, dynamodb:UpdateItem, dynamodb:Scan]
                 Resource: !Sub 'arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${UsersTableName}'
+              # Affiliate commissions on referred customers' orders (api/account/affiliate-ledger.mjs).
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem]
+                Resource: !Sub 'arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${AffiliatesTableName}'
               - Effect: Allow
                 Action: [secretsmanager:GetSecretValue, secretsmanager:PutSecretValue]
                 Resource: !Ref StripeSecret
@@ -305,6 +313,7 @@ Resources:
         Variables:
           TABLE_NAME: !Ref DomainsTable
           USERS_TABLE_NAME: !Ref UsersTableName
+          AFFILIATES_TABLE_NAME: !Ref AffiliatesTableName
           STRIPE_SECRET_NAME: !Ref StripeSecret
           DNA_SECRET_NAME: !Ref DnaSecret
           OPENSRS_SECRET_NAME: !Ref OpenSrsSecret

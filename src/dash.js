@@ -9,6 +9,7 @@ import { CATALOG_DATE, CONTINENT_NAMES, continentOf, findRegion, PROVIDERS, REGI
 import { avatarHtml, cacheProfile, imageFileToAvatar } from './avatar.js';
 import { logo } from './logo.js';
 import { endSession, getSession } from './session.js';
+import { claimReferral } from './referral.js';
 
 const STORE_KEY = 'lyrcloud.dash.v1';
 const app = document.getElementById('app');
@@ -215,7 +216,7 @@ function bindCharts() {
 
 const icons = {
   home: '⌂', sites: '◎', workers: '{}', projects: '⇪', workspace: '⌨', settings: '⚙', overview: '▤', analytics: '📈',
-  dns: '☍', ssl: '🔒', security: '🛡', caching: '⚡', add: '+', users: '👥', plans: '★', domains: '🌐', cloud: '☁',
+  dns: '☍', ssl: '🔒', security: '🛡', caching: '⚡', add: '+', users: '👥', plans: '★', domains: '🌐', cloud: '☁', partners: '🤝',
 };
 
 const ROLE_LABELS = { superadmin: 'Super admin', admin: 'Admin', user: 'User' };
@@ -245,7 +246,7 @@ function sidebar(route) {
     ['#/workers', 'Edge Functions', icons.workers, route.view.startsWith('worker')],
     ['#/settings', 'Account settings', icons.settings, route.view === 'settings'],
   ];
-  accountLinks.splice(3, 0, ['#/plans', 'Plans', icons.plans, route.view === 'plans']);
+  accountLinks.splice(3, 0, ['#/plans', 'Plans', icons.plans, route.view === 'plans'], ['#/affiliate', 'Affiliates & partners', icons.partners, route.view === 'affiliate']);
   if (isStaff(profile?.role)) accountLinks.push(['#/admin', 'Admin console', icons.users, route.view === 'admin' || route.view === 'users']);
   const zone = route.view === 'zone' && route.zone ? { name: route.zone } : null;
   const zoneLinks = zone
@@ -656,13 +657,13 @@ const views = {
     if (!profile) return '<section class="panel"><p class="muted">Loading…</p></section>';
     if (!isStaff(profile.role)) return views.missing();
     const isSuper = profile.role === 'superadmin';
-    const tab = ['overview', 'users', ...(PROJECTS_ENABLED ? ['projects'] : []), ...(DOMAINS_ENABLED ? ['domains'] : []), ...(CLOUD_ENABLED ? ['cloud'] : []), 'settings'].includes(route.params.get('tab')) ? route.params.get('tab') : 'overview';
-    const tabs = [['overview', 'Overview'], ['users', `Users${adminUsers.list ? ` (${adminUsers.list.length})` : ''}`], ...(PROJECTS_ENABLED ? [['projects', 'Projects']] : []), ...(DOMAINS_ENABLED ? [['domains', 'Domains']] : []), ...(CLOUD_ENABLED ? [['cloud', 'Cloud']] : []), ['settings', 'Site settings']]
+    const tab = ['overview', 'users', ...(PROJECTS_ENABLED ? ['projects'] : []), ...(DOMAINS_ENABLED ? ['domains'] : []), ...(CLOUD_ENABLED ? ['cloud'] : []), 'affiliates', 'settings'].includes(route.params.get('tab')) ? route.params.get('tab') : 'overview';
+    const tabs = [['overview', 'Overview'], ['users', `Users${adminUsers.list ? ` (${adminUsers.list.length})` : ''}`], ...(PROJECTS_ENABLED ? [['projects', 'Projects']] : []), ...(DOMAINS_ENABLED ? [['domains', 'Domains']] : []), ...(CLOUD_ENABLED ? [['cloud', 'Cloud']] : []), ['affiliates', 'Affiliates'], ['settings', 'Site settings']]
       .map(([id, label]) => `<a class="admin-tab" href="#/admin?tab=${id}"${id === tab ? ' aria-current="page"' : ''}>${label}</a>`)
       .join('');
     const body = adminUsers.error
       ? `<section class="panel"><p class="form-error">${esc(adminUsers.error)}</p><button class="btn" data-action="admin-refresh">Try again</button></section>`
-      : !adminUsers.list && tab !== 'settings' && tab !== 'projects' && tab !== 'domains' && tab !== 'cloud'
+      : !adminUsers.list && tab !== 'settings' && tab !== 'projects' && tab !== 'domains' && tab !== 'cloud' && tab !== 'affiliates'
         ? '<section class="panel"><p class="muted">Loading accounts…</p></section>'
         : adminTabs[tab](isSuper);
     return `
@@ -3808,6 +3809,282 @@ const cloudFormActions = {
   },
 };
 
+// ---- affiliates and partners (account API, api/account/affiliates.mjs)
+
+const affiliate = { data: null, error: '', loading: false, editing: null };
+const adminAffiliates = { data: null, error: '', loading: false, filter: 'all' };
+const cents = (n) => `${n < 0 ? '−' : ''}$${(Math.abs(n || 0) / 100).toFixed(2)}`;
+const pct = (n) => `${Number(n || 0).toLocaleString(undefined, { maximumFractionDigits: 1 })}%`;
+const COMMISSION_STATUS = { pending: '<span class="status pending">◌ Held</span>', paid: '<span class="status ok">● Paid</span>', reversed: '<span class="status error">✕ Reversed</span>' };
+const PARTNER_STATUS = { pending: '<span class="status pending">◌ In review</span>', approved: '<span class="status ok">● Approved</span>', rejected: '<span class="status error">✕ Not approved</span>', suspended: '<span class="status error">✕ Suspended</span>' };
+
+async function loadAffiliate() {
+  affiliate.loading = true;
+  try {
+    affiliate.data = await api('/affiliate');
+    affiliate.error = '';
+  } catch (error) {
+    affiliate.error = error.message;
+  }
+  affiliate.loading = false;
+  if (currentRoute?.view === 'affiliate') render();
+}
+
+async function loadAdminAffiliates() {
+  adminAffiliates.loading = true;
+  try {
+    adminAffiliates.data = await api('/admin/affiliates');
+    adminAffiliates.error = '';
+  } catch (error) {
+    adminAffiliates.error = error.message;
+  }
+  adminAffiliates.loading = false;
+  if (isAdminView()) render();
+}
+
+function commissionStatus(c) {
+  if (c.status === 'pending' && c.payoutId) return '<span class="status pending">◌ In payout</span>';
+  if (c.status === 'pending' && c.commissionCents > 0 && Date.parse(c.availableAt) > Date.now()) return `<span class="status pending">◌ Held to ${esc(new Date(c.availableAt).toLocaleDateString())}</span>`;
+  if (c.status === 'pending') return '<span class="status ok">● Available</span>';
+  return COMMISSION_STATUS[c.status] || esc(c.status);
+}
+
+function affiliateView() {
+  if (!affiliate.data && !affiliate.loading && !affiliate.error) loadAffiliate();
+  const head = pageHead('Affiliates & partners', 'Earn from every customer you bring to Lyrcloud and Lyrsoft. One program, one link, one Lyr account.');
+  if (affiliate.error) return `${head}<section class="panel"><p class="form-error">${esc(affiliate.error)}</p><button class="btn" data-action="affiliate-retry">Try again</button></section>`;
+  const d = affiliate.data;
+  if (!d) return `${head}<section class="panel"><p class="muted">Loading…</p></section>`;
+  const b = d.balances;
+  const stat = (label, value, note = '') => `<div class="stat"><span>${label}</span><strong>${value}</strong>${note ? `<small class="muted">${note}</small>` : ''}</div>`;
+  const linkRow = (label, url) => `<li><span class="muted">${label}</span> <code class="wrap">${esc(url)}</code> <button class="btn small" data-action="copy" data-value="${esc(url)}">Copy</button></li>`;
+  const rates = Object.entries(d.sources).map(([id, label]) => `<li><b>${pct(d.myRates[id])}</b> of ${id === 'lyrcloud-domain' ? `Lyrcloud’s margin on each <b>domain</b> order` : `every <b>${esc(label)}</b> payment`}</li>`).join('');
+  const ready = Math.max(0, b.availableCents);
+  const canPay = d.payoutMethod && ready >= d.minPayoutCents && !d.payouts.some((p) => p.status === 'requested') && d.status !== 'suspended';
+  const pm = d.payoutMethod;
+  const partner = d.partner;
+  const editingApp = affiliate.editing === 'partner' || !partner;
+  const appForm = `
+    <form class="stack" data-form="affiliate-partner">
+      <div class="field-grid">
+        <label class="field">Company or your name<input name="company" required maxlength="100" value="${esc(partner?.company || '')}" /></label>
+        <label class="field">Website or profile<input name="website" required maxlength="200" placeholder="https://" value="${esc(partner?.website || '')}" /></label>
+        <label class="field">Country<select name="country" required><option value="">Choose…</option>${countryOptions(partner?.country || '')}</select></label>
+        <label class="field">Kind of partner<select name="type" required>${Object.entries(d.partnerTypes).map(([id, label]) => `<option value="${id}"${partner?.type === id ? ' selected' : ''}>${esc(label)}</option>`).join('')}</select></label>
+      </div>
+      <label class="field">Who are your customers or audience?<input name="audience" maxlength="200" placeholder="e.g. 2,000 newsletter readers, 40 agency clients a year" value="${esc(partner?.audience || '')}" /></label>
+      <label class="field">How will you work with Lyr?<textarea name="about" rows="4" required minlength="20" maxlength="800">${esc(partner?.about || '')}</textarea></label>
+      <div class="row">${partner ? '<button class="btn" type="button" data-action="affiliate-edit" data-value="">Cancel</button>' : ''}<button class="btn primary">${partner ? 'Save' : 'Apply to be a partner'}</button></div>
+    </form>`;
+  return `
+    ${head}
+    ${d.enabled ? '' : '<p class="form-error">The program is paused: new referrals and commissions aren’t counted for now.</p>'}
+    ${d.status === 'suspended' ? '<p class="form-error">Your affiliate account is on hold. Contact support@lyrcloud.com.</p>' : ''}
+    <div class="stat-grid">
+      ${stat('Available', cents(ready), ready >= d.minPayoutCents ? 'Ready to pay out' : `Payouts from ${cents(d.minPayoutCents)}`)}
+      ${stat('Held', cents(b.pendingCents), `${d.holdDays}-day refund window`)}
+      ${stat('Paid to you', cents(b.paidCents), b.requestedCents ? `${cents(b.requestedCents)} on its way` : '')}
+      ${stat('Referred accounts', d.referrals.count, `${d.referrals.customers} paying`)}
+    </div>
+    <div class="grid-2 affiliate-grid">
+      <section class="panel">
+        <div class="panel-head"><h2>Your links</h2></div>
+        <ul class="plain-list affiliate-links">
+          ${linkRow('Lyrcloud', d.links.lyrcloud)}
+          ${linkRow('Lyrsoft', d.links.lyrsoft)}
+        </ul>
+        <p class="muted small">Add <code>?ref=${esc(d.code)}</code> to any lyrcloud.com or lyrsoft.com page. New Lyr accounts made within ${d.attributionDays} days of the click are yours, and you earn on what they pay for ${d.recurringMonths} months.</p>
+        <form class="row" data-form="affiliate-code">
+          <label class="field" style="flex:1">Your code<input name="code" class="mono" value="${esc(d.code)}" minlength="4" maxlength="20" pattern="[A-Za-z0-9-]{4,20}" /></label>
+          <button class="btn">Change</button>
+        </form>
+      </section>
+      <section class="panel">
+        <div class="panel-head"><h2>What you earn</h2>${partner?.status === 'approved' ? `<span class="status ok">● ${esc(d.tiers[partner.tier] || 'Partner')}</span>` : ''}</div>
+        <ul class="plan-features">${rates}</ul>
+        <p class="muted small">Commissions are held ${d.holdDays} days in case of a refund. A refund takes the commission back; if it was paid already, it comes off your next payout.</p>
+      </section>
+    </div>
+    <section class="panel">
+      <div class="panel-head"><h2>Payouts</h2>${canPay ? `<button class="btn primary" data-action="affiliate-payout">Pay me ${cents(ready)}</button>` : ''}</div>
+      ${pm && affiliate.editing !== 'payout'
+        ? `<p>Paid by <b>${esc(d.payoutMethods[pm.method])}</b>${pm.details ? ` · <span class="mono">${esc(pm.details.length > 60 ? `${pm.details.slice(0, 60)}…` : pm.details)}</span>` : ''} <button class="btn small" data-action="affiliate-edit" data-value="payout">Change</button></p>`
+        : `<form class="stack" data-form="affiliate-payout-method">
+            <div class="field-grid">
+              <label class="field">Pay me by<select name="method">${Object.entries(d.payoutMethods).map(([id, label]) => `<option value="${id}"${pm?.method === id ? ' selected' : ''}>${esc(label)}</option>`).join('')}</select></label>
+              <label class="field">Details<input name="details" maxlength="500" value="${esc(pm?.details || '')}" placeholder="Lyrpay or PayPal email; for a bank: holder, bank, account, SWIFT" /></label>
+            </div>
+            <div class="row">${pm ? '<button class="btn" type="button" data-action="affiliate-edit" data-value="">Cancel</button>' : ''}<button class="btn primary">Save</button></div>
+          </form>`}
+      ${d.payouts.length ? `<div class="table-scroll"><table class="table"><thead><tr><th>Asked</th><th>Amount</th><th>Method</th><th>Status</th></tr></thead><tbody>
+        ${d.payouts.map((p) => `<tr><td>${esc(new Date(p.requestedAt).toLocaleDateString())}</td><td>${cents(p.amountCents)}</td><td>${esc(d.payoutMethods[p.method?.method] || '—')}</td><td>${p.status === 'paid' ? `<span class="status ok">● Paid${p.decidedAt ? ` ${esc(new Date(p.decidedAt).toLocaleDateString())}` : ''}</span>${p.reference ? ` <span class="muted mono">${esc(p.reference)}</span>` : ''}` : p.status === 'requested' ? '<span class="status pending">◌ Requested</span>' : `<span class="status error">✕ Not sent</span>${p.reference ? ` <span class="muted">${esc(p.reference)}</span>` : ''}`}</td></tr>`).join('')}
+      </tbody></table></div>` : '<p class="muted">No payouts yet.</p>'}
+    </section>
+    <section class="panel">
+      <div class="panel-head"><h2>Commissions</h2></div>
+      ${d.commissions.length ? `<div class="table-scroll"><table class="table"><thead><tr><th>Date</th><th>Order</th><th>Sale</th><th>Rate</th><th>Commission</th><th>Status</th></tr></thead><tbody>
+        ${d.commissions.map((c) => `<tr><td>${esc(new Date(c.createdAt).toLocaleDateString())}</td><td>${esc(c.description || d.sources[c.source] || c.source)}</td><td>${c.saleCents ? cents(c.saleCents) : '—'}</td><td>${pct(c.rate)}</td><td>${cents(c.commissionCents)}</td><td>${commissionStatus(c)}</td></tr>`).join('')}
+      </tbody></table></div>` : `<p class="muted">Nothing yet. Share your link: when someone you referred pays for a plan or a domain, it shows here.</p>`}
+      ${d.referrals.recent.length ? `<h3>Recent sign-ups</h3><ul class="recent-list">${d.referrals.recent.map((r) => `<li><b>${esc(r.who)}</b> <span class="muted">${esc(new Date(r.at).toLocaleDateString())}${r.site ? ` · from ${r.site === 'lyrsoft' ? 'Lyrsoft' : 'Lyrcloud'}` : ''}</span></li>`).join('')}</ul>` : ''}
+    </section>
+    <section class="panel">
+      <div class="panel-head"><h2>Partner program</h2>${partner ? PARTNER_STATUS[partner.status] || '' : ''}</div>
+      <p class="muted">Agencies, resellers and technology partners who bring steady business get a partner tier: ${Object.entries(d.tiers).map(([id, name]) => `${esc(name)} +${pct(d.tierBonus[id])}`).join(' · ')} on every commission, a partner badge, and a direct line to the Lyr team.</p>
+      ${partner && !editingApp
+        ? `<dl class="facts"><dt>Company</dt><dd>${esc(partner.company)}</dd><dt>Website</dt><dd><a class="link" href="${esc(partner.website)}" target="_blank" rel="noopener">${esc(partner.website)}</a></dd><dt>Kind</dt><dd>${esc(d.partnerTypes[partner.type] || partner.type)}</dd>${partner.status === 'approved' ? `<dt>Tier</dt><dd>${esc(d.tiers[partner.tier])}</dd>` : ''}<dt>Applied</dt><dd>${esc(new Date(partner.appliedAt).toLocaleDateString())}</dd></dl>
+           ${partner.status === 'pending' ? '<p class="muted">Thanks for applying. The Lyr team reviews applications within a few business days and emails you.</p>' : ''}
+           <button class="btn" data-action="affiliate-edit" data-value="partner">${partner.status === 'rejected' ? 'Apply again' : 'Edit details'}</button>`
+        : appForm}
+    </section>
+    <p class="muted small">See the full terms on <a class="link" href="/partners/">lyrcloud.com/partners</a>.</p>`;
+}
+
+function adminAffiliatesTab() {
+  if (adminAffiliates.error) return `<section class="panel"><p class="form-error">${esc(adminAffiliates.error)}</p></section>`;
+  if (!adminAffiliates.data) return '<section class="panel"><p class="muted">Loading…</p></section>';
+  const { settings, terms, affiliates, payouts, recent } = adminAffiliates.data;
+  const isSuper = profile?.role === 'superadmin';
+  const lock = isSuper ? '' : ' disabled';
+  const stat = (label, value) => `<div class="stat"><span>${label}</span><strong>${value}</strong></div>`;
+  const sum = (key) => affiliates.reduce((t, a) => t + (a.balances[key] || 0), 0);
+  const applications = affiliates.filter((a) => a.partner?.status === 'pending');
+  const waiting = payouts.filter((p) => p.status === 'requested');
+  const filter = adminAffiliates.filter;
+  const shown = affiliates
+    .filter((a) => filter === 'all' ? a.referrals || a.partner || a.sales : filter === 'partners' ? a.partner?.status === 'approved' : filter === 'everyone' ? true : a.status === 'suspended')
+    .sort((a, b) => b.balances.lifetimeCents - a.balances.lifetimeCents || b.referrals - a.referrals);
+  const partnerControls = (a) => `
+    <select data-action="affiliate-admin" data-user="${esc(a.userId)}" data-field="tier" aria-label="Tier">${Object.entries(terms.tiers).map(([id, name]) => `<option value="${id}"${a.partner?.tier === id ? ' selected' : ''}>${esc(name)}</option>`).join('')}</select>`;
+  return `
+    <div class="stat-grid">
+      ${stat('Affiliates with referrals', affiliates.filter((a) => a.referrals).length)}
+      ${stat('Approved partners', affiliates.filter((a) => a.partner?.status === 'approved').length)}
+      ${stat('Owed (held + available)', cents(sum('pendingCents') + Math.max(0, sum('availableCents')) + sum('requestedCents')))}
+      ${stat('Paid out', cents(sum('paidCents')))}
+    </div>
+    ${waiting.length ? `<section class="panel">
+      <div class="panel-head"><h2>Payouts to send (${waiting.length})</h2></div>
+      <p class="muted small">Send the money yourself (Lyrpay, PayPal or bank), then mark it paid with the reference. “Reject” puts the amount back in their balance and emails them.</p>
+      <div class="table-scroll"><table class="table"><thead><tr><th>Affiliate</th><th>Amount</th><th>Pay to</th><th>Asked</th><th></th></tr></thead><tbody>
+      ${waiting.map((p) => `<tr><td>${esc(p.affiliateEmail || p.affiliateId)}</td><td><b>${cents(p.amountCents)}</b></td><td>${esc(terms.payoutMethods[p.method?.method] || '—')}<br><span class="mono small">${esc(p.method?.details || p.email || '')}</span></td><td>${esc(new Date(p.requestedAt).toLocaleDateString())}</td>
+        <td>${isSuper ? `<form class="row" data-form="affiliate-payout-decide" data-user="${esc(p.affiliateId)}" data-id="${esc(p.payoutId)}"><input name="reference" placeholder="Reference or reason" maxlength="200" /><button class="btn primary small" name="status" value="paid">Mark paid</button><button class="btn small" name="status" value="rejected">Reject</button></form>` : '<span class="muted">Super admin pays</span>'}</td></tr>`).join('')}
+      </tbody></table></div>
+    </section>` : ''}
+    ${applications.length ? `<section class="panel">
+      <div class="panel-head"><h2>Partner applications (${applications.length})</h2></div>
+      ${applications.map((a) => `
+        <article class="affiliate-app">
+          <h3>${esc(a.partner.company)} <span class="muted small">${esc(a.email || '')}</span></h3>
+          <p><a class="link" href="${esc(a.partner.website)}" target="_blank" rel="noopener">${esc(a.partner.website)}</a> · ${esc(a.partner.country)} · ${esc(terms.partnerTypes[a.partner.type] || a.partner.type)}${a.partner.audience ? ` · ${esc(a.partner.audience)}` : ''}</p>
+          <p>${esc(a.partner.about)}</p>
+          <p class="muted small">Applied ${esc(new Date(a.partner.appliedAt).toLocaleDateString())} · ${a.referrals} referred · ${cents(a.balances.lifetimeCents)} earned so far</p>
+          <div class="row">${partnerControls(a)}<button class="btn primary" data-action="affiliate-decide" data-user="${esc(a.userId)}" data-value="approved">Approve</button><button class="btn" data-action="affiliate-decide" data-user="${esc(a.userId)}" data-value="rejected">Decline</button></div>
+        </article>`).join('')}
+    </section>` : ''}
+    <section class="panel">
+      <div class="panel-head"><h2>Affiliates</h2>
+        <select data-action="affiliate-filter" aria-label="Show">${[['all', 'With referrals or partners'], ['partners', 'Approved partners'], ['suspended', 'Suspended'], ['everyone', 'Everyone with a code']].map(([id, label]) => `<option value="${id}"${filter === id ? ' selected' : ''}>${label}</option>`).join('')}</select></div>
+      ${shown.length ? `<div class="table-scroll"><table class="table"><thead><tr><th>Affiliate</th><th>Code</th><th>Referred</th><th>Sales</th><th>Earned</th><th>Available</th><th>Partner</th><th></th></tr></thead><tbody>
+      ${shown.map((a) => `<tr>
+        <td>${esc(a.name || a.email || a.userId)}${a.name && a.email ? `<br><span class="muted small">${esc(a.email)}</span>` : ''}</td>
+        <td class="mono">${esc(a.code)}</td><td>${a.referrals}</td><td>${a.sales} · ${cents(a.salesCents)}</td><td>${cents(a.balances.lifetimeCents)}</td><td>${cents(a.balances.availableCents)}</td>
+        <td>${a.partner ? `${PARTNER_STATUS[a.partner.status] || ''}${a.partner.status === 'approved' ? `<br>${partnerControls(a)}` : ''}` : '<span class="muted">—</span>'}</td>
+        <td>${a.partner?.status === 'approved' ? `<button class="btn small" data-action="affiliate-decide" data-user="${esc(a.userId)}" data-value="suspended">Remove partner</button> ` : a.partner?.status === 'suspended' || a.partner?.status === 'rejected' ? `<button class="btn small" data-action="affiliate-decide" data-user="${esc(a.userId)}" data-value="approved">Approve</button> ` : ''}
+          ${a.status === 'suspended' ? `<button class="btn small" data-action="affiliate-status" data-user="${esc(a.userId)}" data-value="active">Reinstate</button>` : `<button class="btn small danger" data-action="affiliate-status" data-user="${esc(a.userId)}" data-value="suspended">Suspend</button>`}</td>
+      </tr>`).join('')}
+      </tbody></table></div>` : '<p class="muted">No affiliates here yet. Share lyrcloud.com/partners to get people started.</p>'}
+    </section>
+    ${recent.length ? `<section class="panel"><div class="panel-head"><h2>Latest commissions</h2></div><div class="table-scroll"><table class="table"><thead><tr><th>Date</th><th>Affiliate</th><th>Order</th><th>Sale</th><th>Commission</th><th>Status</th></tr></thead><tbody>
+      ${recent.map((c) => `<tr><td>${esc(new Date(c.createdAt).toLocaleDateString())}</td><td>${esc(c.affiliateEmail || '—')}</td><td>${esc(c.description || c.source)}</td><td>${c.saleCents ? cents(c.saleCents) : '—'}</td><td>${cents(c.commissionCents)}</td><td>${commissionStatus(c)}</td></tr>`).join('')}
+    </tbody></table></div></section>` : ''}
+    <section class="panel">
+      <div class="panel-head"><h2>Program settings</h2>${isSuper ? '' : '<span class="muted small">Only the super admin can change these</span>'}</div>
+      <form class="stack" data-form="affiliate-settings">
+        <label class="inline-check"><input type="checkbox" name="enabled"${settings.enabled ? ' checked' : ''}${lock} /> Program on (new referrals and commissions count)</label>
+        <div class="field-grid">
+          ${Object.entries(terms.sources).map(([id, label]) => `<label class="field">${esc(label)} commission (%${id === 'lyrcloud-domain' ? ' of margin' : ''})<input name="rate:${id}" type="number" min="0" max="90" step="0.5" value="${settings.rates[id]}"${lock} /></label>`).join('')}
+          ${Object.entries(terms.tiers).map(([id, name]) => `<label class="field">${esc(name)} bonus (+%)<input name="tier:${id}" type="number" min="0" max="50" step="0.5" value="${settings.tierBonus[id]}"${lock} /></label>`).join('')}
+          <label class="field">Referral window for new accounts (days)<input name="attributionDays" type="number" min="1" max="365" value="${settings.attributionDays}"${lock} /></label>
+          <label class="field">Earn on payments for (months)<input name="recurringMonths" type="number" min="0" max="120" value="${settings.recurringMonths}"${lock} /></label>
+          <label class="field">Hold before payout (days)<input name="holdDays" type="number" min="0" max="180" value="${settings.holdDays}"${lock} /></label>
+          <label class="field">Minimum payout ($)<input name="minPayout" type="number" min="1" max="10000" step="1" value="${settings.minPayoutCents / 100}"${lock} /></label>
+        </div>
+        ${isSuper ? '<div class="row"><button class="btn primary">Save program settings</button></div>' : ''}
+      </form>
+    </section>`;
+}
+adminTabs.affiliates = adminAffiliatesTab;
+views.affiliate = () => affiliateView();
+
+async function affiliateSave(button, path, options, message, after = loadAffiliate) {
+  if (button) button.disabled = true;
+  try {
+    const data = await api(path, { ...options, ...(options.body ? { body: JSON.stringify(options.body) } : {}) });
+    if (after === loadAffiliate && data?.code) {
+      affiliate.data = data;
+      affiliate.editing = null;
+      render();
+    } else await after();
+    if (message) toast(message);
+  } catch (error) {
+    toast(error.message);
+  }
+  if (button?.isConnected) button.disabled = false;
+}
+
+const affiliateClickActions = {
+  'affiliate-retry': () => {
+    affiliate.error = '';
+    loadAffiliate();
+  },
+  'affiliate-edit': (target) => {
+    affiliate.editing = target.dataset.value || null;
+    render();
+  },
+  'affiliate-payout': (target) => affiliateSave(target, '/affiliate/payouts', { method: 'POST' }, 'Payout requested. We’ll email you when it’s sent.'),
+  'affiliate-decide': (target) => {
+    const tier = target.closest('.row, tr')?.querySelector('[data-field="tier"]')?.value;
+    affiliateSave(target, `/admin/affiliates/${encodeURIComponent(target.dataset.user)}`, { method: 'PUT', body: { partnerStatus: target.dataset.value, ...(tier ? { tier } : {}) } },
+      { approved: 'Partner approved and emailed', rejected: 'Application declined', suspended: 'Partner tier removed' }[target.dataset.value], loadAdminAffiliates);
+  },
+  'affiliate-status': (target) => {
+    if (target.dataset.value === 'suspended' && !confirm('Suspend this affiliate? New referrals and commissions stop and they can’t ask for payouts.')) return;
+    affiliateSave(target, `/admin/affiliates/${encodeURIComponent(target.dataset.user)}`, { method: 'PUT', body: { status: target.dataset.value } },
+      target.dataset.value === 'suspended' ? 'Affiliate suspended' : 'Affiliate reinstated', loadAdminAffiliates);
+  },
+};
+
+const affiliateChangeActions = {
+  'affiliate-filter': (target) => {
+    adminAffiliates.filter = target.value;
+    render();
+  },
+  'affiliate-admin': (target) => {
+    // A tier change on an approved partner saves straight away; on an application it's used by Approve.
+    const row = adminAffiliates.data?.affiliates.find((a) => a.userId === target.dataset.user);
+    if (row?.partner?.status !== 'approved') return;
+    affiliateSave(target, `/admin/affiliates/${encodeURIComponent(target.dataset.user)}`, { method: 'PUT', body: { tier: target.value } }, 'Tier changed', loadAdminAffiliates);
+  },
+};
+
+const affiliateFormActions = {
+  'affiliate-code': (form, data) => affiliateSave(form.querySelector('button'), '/affiliate/code', { method: 'PUT', body: { code: data.get('code') } }, 'Code changed. Your old links still work.'),
+  'affiliate-payout-method': (form, data) => affiliateSave(form.querySelector('.primary'), '/affiliate/payout-method', { method: 'PUT', body: { method: data.get('method'), details: data.get('details') } }, 'Payout details saved'),
+  'affiliate-partner': (form, data) => affiliateSave(form.querySelector('.primary'), '/affiliate/partner', { method: 'POST', body: Object.fromEntries(data) }, 'Application saved'),
+  'affiliate-payout-decide': (form, data) => affiliateSave(form.querySelector('button'), `/admin/affiliates/${encodeURIComponent(form.dataset.user)}/payouts/${form.dataset.id}`,
+    { method: 'PUT', body: { status: data.get('status'), reference: data.get('reference') } }, data.get('status') === 'paid' ? 'Marked paid and emailed' : 'Payout rejected and emailed', loadAdminAffiliates),
+  'affiliate-settings': (form, data) => {
+    const body = { enabled: data.get('enabled') === 'on', rates: {}, tierBonus: {} };
+    for (const [key, value] of data) {
+      if (key.startsWith('rate:')) body.rates[key.slice(5)] = Number(value);
+      if (key.startsWith('tier:')) body.tierBonus[key.slice(5)] = Number(value);
+    }
+    for (const key of ['attributionDays', 'recurringMonths', 'holdDays']) body[key] = Number(data.get(key));
+    body.minPayoutCents = Math.round(Number(data.get('minPayout')) * 100);
+    affiliateSave(form.querySelector('.primary'), '/admin/affiliates/settings', { method: 'PUT', body }, 'Program settings saved', loadAdminAffiliates);
+  },
+};
+
 // ------------------------------------------------------------------ routing
 
 function parseRoute() {
@@ -3853,6 +4130,7 @@ function render() {
     if (PROJECTS_ENABLED && currentRoute.params.get('tab') === 'projects' && !adminProjects.list && !adminProjects.loading) loadAdminProjects();
     if (DOMAINS_ENABLED && currentRoute.params.get('tab') === 'domains' && !adminDomains.data && !adminDomains.loading && !adminDomains.error) loadAdminDomains();
     if (CLOUD_ENABLED && currentRoute.params.get('tab') === 'cloud' && !adminCloud.data && !adminCloud.loading && !adminCloud.error) loadAdminCloud();
+    if (currentRoute.params.get('tab') === 'affiliates' && !adminAffiliates.data && !adminAffiliates.loading && !adminAffiliates.error) loadAdminAffiliates();
     applyAdminSearch();
   }
   document.title = `${document.querySelector('.page-head h1')?.textContent || 'Dashboard'} | Lyrcloud`;
@@ -3881,6 +4159,8 @@ async function loadProfile() {
     profileFailed = true;
   }
   render();
+  // Signed up from someone's ?ref= link: count it for them (once; src/referral.js).
+  if (profile) claimReferral(authFetch).then((done) => done?.referred && toast(`Welcome! You joined through ${done.by}’s link.`));
 }
 
 function showProfile() {
@@ -4627,6 +4907,9 @@ Object.assign(formActions, domainFormActions);
 Object.assign(clickActions, cloudClickActions);
 Object.assign(changeActions, cloudChangeActions);
 Object.assign(formActions, cloudFormActions);
+Object.assign(clickActions, affiliateClickActions);
+Object.assign(changeActions, affiliateChangeActions);
+Object.assign(formActions, affiliateFormActions);
 
 app.addEventListener('click', (event) => {
   // Any click outside the account menu closes it.

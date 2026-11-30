@@ -1,6 +1,7 @@
 // /login/ and /sign-up/: Google and GitHub go through the Cognito Hosted UI; email-and-password runs
 // here, step by step (sign up → email code → mobile number → mobile code, or log in / reset password).
 import { authFetch, CLIENT_ID, isLoggedIn, passwordSignIn, redirectToLogin } from './auth.js';
+import './referral.js';
 import { confirmForgotPassword, confirmSignUp, forgotPassword, normalizeEmail, resendCode, signUp } from './cognito.js';
 
 const next = new URLSearchParams(location.search).get('next');

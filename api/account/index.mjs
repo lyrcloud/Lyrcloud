@@ -15,6 +15,7 @@
 //                                         admin); { updateId } carries on with one that ran out of time
 //   POST /public/lyrbot                   the site's help assistant (lyrbot.mjs)
 //   GET|POST /public/unsubscribe?u=&t=    stop product update emails from a signed email link
+//   /affiliate…, /admin/affiliates…, GET /public/affiliate   the Lyr affiliate and partner program (affiliates.mjs)
 //
 // The /public/ routes need no sign-in. The other routes are protected by an API Gateway HTTP API JWT authorizer validating the Cognito
 // *access token*. Access tokens only carry `sub`/`username`, not profile
@@ -46,6 +47,7 @@ import {
   LYRBOT_HOURLY_MESSAGE,
   lyrbotReply,
 } from './lyrbot.mjs';
+import { affiliateRoutes } from './affiliates.mjs';
 import { unsubscribePage, unsubscribeToken, updateEmail, updateEmailError, validUnsubscribeToken, welcomeEmail } from './mail.mjs';
 import { checkCode, CODE_TTL_MS, hashCode, newCode, normalizePhone, SMS_PER_USER_PER_DAY, SMS_SITE_PER_DAY, smsMessage } from './phone.mjs';
 import {
@@ -78,6 +80,8 @@ const SUPER_ADMIN_EMAIL = process.env.SUPER_ADMIN_EMAIL || 'lyrclouds@gmail.com'
 const COGNITO_DOMAIN = process.env.COGNITO_DOMAIN || 'lyrcloud-auth.auth.us-east-1.amazoncognito.com';
 // Lyrbot use counters, keyed { key: "lyrbot#<ip>" | "lyrbot#all", period: <hour> | <day> }, expire via TTL.
 const RATE_TABLE_NAME = process.env.RATE_TABLE_NAME;
+// The Lyr affiliate and partner program (lyr-affiliates); without it those routes answer 503.
+const AFFILIATES_TABLE_NAME = process.env.AFFILIATES_TABLE_NAME;
 // Secrets Manager secret holding the Anthropic API key for Lyrbot; ANTHROPIC_API_KEY wins (local dev).
 const ANTHROPIC_SECRET = process.env.ANTHROPIC_SECRET;
 // Gemini key shared by the Lyr sites (lyrsoft/gemini); GEMINI_API_KEY wins (local dev).
@@ -557,9 +561,50 @@ async function lyrbotChat(event) {
   return jsonResponse(status, reply);
 }
 
+// ------------------------------------------------------------------ affiliates
+
+const escapeHtml = (text) => String(text).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+
+// When the account was made in Cognito (a profile row can be newer: Lyrsoft users first seen here).
+async function accountCreatedAt(caller) {
+  if (USER_POOL_ID && caller.username) {
+    try {
+      const user = await cognito.send(new AdminGetUserCommand({ UserPoolId: USER_POOL_ID, Username: caller.username }));
+      if (user.UserCreateDate) return new Date(user.UserCreateDate).toISOString();
+    } catch (err) {
+      console.error('AdminGetUser for referral failed', err.name);
+    }
+  }
+  return caller.createdAt;
+}
+
+const affiliates = affiliateRoutes({
+  ddb,
+  table: AFFILIATES_TABLE_NAME,
+  json: jsonResponse,
+  error: errorResponse,
+  parseBody,
+  isStaff,
+  accountCreatedAt,
+  superAdminEmail: SUPER_ADMIN_EMAIL,
+  notify: async (to, subject, text) => {
+    if (!MAIL_FROM || !to) return;
+    try {
+      await sendEmail(to, { subject, text, html: `<p>${escapeHtml(text).replace(/\n/g, '<br>')}</p>` });
+    } catch (err) {
+      console.error('Affiliate email failed', err.name);
+    }
+  },
+});
+
 export const handler = async (event) => {
   const method = event.requestContext?.http?.method;
   const path = event.requestContext?.http?.path || '';
+
+  if (path === '/public/affiliate') {
+    if (!AFFILIATES_TABLE_NAME) return errorResponse(503, 'The affiliate program isn’t set up yet.');
+    return (await affiliates.publicRoute(method, path)) || errorResponse(404, 'not_found');
+  }
 
   if (method === 'POST' && path === '/public/lyrbot') {
     try {
@@ -626,6 +671,10 @@ export const handler = async (event) => {
   }
 
   if (path.startsWith('/me/phone')) return phoneRoutes(event, method, path, caller);
+
+  if (path === '/affiliate' || path.startsWith('/affiliate/') || path.startsWith('/admin/affiliates')) {
+    return (await affiliates.route(event, method, path, caller, callerRole)) || errorResponse(404, 'not_found');
+  }
 
   if (path.startsWith('/admin/')) return adminRoutes(event, method, path, caller, callerRole);
 
