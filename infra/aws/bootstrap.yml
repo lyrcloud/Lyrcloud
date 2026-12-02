@@ -1,8 +1,8 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Description: >-
   Lyrcloud bootstrap: the S3 bucket every deploy script uploads Lambda code to. Deploy it first in a new
-  account (scripts/deploy-bootstrap.sh). The original account's bucket, lyrcloud-deploy-artifacts, was made
-  by hand; bucket names are global, so a new account gets its own name.
+  account (scripts/deploy-bootstrap.sh). The original account's bucket, lyrcloud-deploy-artifacts, comes from a
+  stack of that name whose template isn't in this repo; bucket names are global, so a new account gets its own name.
 
 Parameters:
   ArtifactsBucketName:

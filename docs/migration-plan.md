@@ -1,0 +1,140 @@
+# Moving everything to a new AWS account: data and cut-over plan
+
+Taken from the live account (479664683751) on 2026-12-02. Re-check the counts before the move.
+[new-account.md](new-account.md) covers building the empty infrastructure. This plan covers what the code
+can't bring: the data, the users, DNS and the switch.
+
+## What's in the old account
+
+All five products and mrshihab.com run in one account, all in `us-east-1`. No other region has anything.
+
+| Kind | What's there | Size |
+| --- | --- | --- |
+| DynamoDB | 18 tables. Most rows: Products (9,542), lyrsoft-work (7,393). Lyrcloud tables hold under 50 rows together. | ~21 MB |
+| S3 | 23 buckets. Real data is in lyrshop `uploads/` (in the 7.7 GB frontend bucket), lyrsoft-mail, lyrtrip-job-profiles, lyrpay-sitebucket. The rest is build output, which redeploys from git. | ~11 GB, ~8 GB of it worth copying |
+| Cognito | `lyrcloud-users`: 245 accounts, of which **233 are unconfirmed** sign-ups from Nov–Dec and 12 are real (11 Google, 1 GitHub). `lyrtrip-users` (the shared Lyr pool): 17 accounts, of which 13 are Google and 4 use a password. | 29 real users |
+| Secrets Manager | 30 secrets (lyrcloud, lyrpay, lyrshop, lyrsoft) | — |
+| Route 53 | 7 zones: lyrshop.com (live, serving), lyrtrip.com, lyrpay.com, mrshihab.com, and **three** lyrcloud.com zones (lyrcloud.com is served by Cloudflare). DNSSEC is off on all of them. One reusable delegation set. | — |
+| CloudFront | 12 distributions. 8 carry domains: lyrcloud ×2, lyrshop, lyrtrip ×2, lyrsoft, lyrpay, mrshihab. | — |
+| Lambda | 31 functions. Only one customer function: your own `lyrfn-hello-edge`. | — |
+| API Gateway domains | `api.lyrshop.com`, `hello-edge.dev.lyr` | — |
+| SES | 6 domains verified, production access (50,000 a day). The inbound rule set `lyrsoft-inbound` holds the mail forwarding rules. | — |
+| Lyrcloud Cloud | 2 users have connected cloud accounts (AWS, Azure, GCP, Alibaba). Their AWS access roles trust **the old account ID**. | — |
+
+## Approach
+
+**Freeze, copy, switch, in one planned window.** The data is small enough to copy in minutes, so there's
+no need to sync it live. Do all products in the **same window**, because they call each other inside the
+account:
+
+- The Lyrcloud sign-in bridge reads the Lyr pool and calls Lyrshop's function.
+- The domains API and Lyrsoft both write to `lyr-affiliates`.
+- Lyrpay sends callbacks to the domains API.
+- The website forms post to Lyrsoft's work API.
+
+Moving products one at a time would mean building temporary links between the two accounts, only to remove
+them later.
+
+**Leave the old account untouched for 30 days.** It's the rollback: switching DNS back restores
+everything. Don't delete anything in it until then.
+
+## Phase 0: before the window (no downtime, 1–2 weeks ahead)
+
+1. **Approvals the new account must request itself.** Start these first, because AWS takes days:
+   - SES production access, for all 6 domains
+   - Bedrock model access, including the Anthropic use-case form
+   - Quota increases for Route 53 zones per delegation set and API Gateway custom domains
+   - Re-registration as an AWS Marketplace seller. The old account's seller profile and any listings can't
+     move.
+2. **Clean up first.** Delete the 233 unconfirmed sign-ups. They look like bot sign-ups, and you don't
+   want them moved. Delete the two spare lyrcloud.com zones once you've confirmed nothing points at them.
+   Also look into how the bots get in: this is happening right now, not only during a migration.
+3. **Build the empty infrastructure** with [new-account.md](new-account.md), and do the same for the Lyrsoft,
+   Lyrshop, Lyrpay and Lyrtrip repos. Each repo needs the same treatment as this one: hard-coded IDs
+   replaced with config, and anything made by hand turned into a template. Their Lambdas that aren't in
+   any stack (`lyrtrip`, `lyr-auth`, `lyrtrip-*`) need templates first.
+4. **Copy all 30 secrets.** Use a script so the values never appear on screen. Values the stacks generate
+   (`lyrcloud/functions-platform`, `lyrcloud-account-api/app-secret`, `lyrcloud/projects`) must be
+   overwritten with the old ones.
+5. **Issue certificates** in the new account for every domain. lyrcloud.com is validated in Cloudflare; the
+   others in Route 53 once their zones are copied (Phase 2).
+6. **Lower DNS TTLs** to 60 seconds on every record you'll change, at least 24 hours before the window.
+7. **Rehearse.** Run the whole Phase 2 copy into the new account and test every product through
+   `/etc/hosts` entries or temporary subdomains. Then empty the tables again.
+
+## Phase 1: users (Cognito)
+
+Passwords can't be exported. Here that barely matters:
+
+- **Google and GitHub users (24 of 29).** For each one, create the user in the new pool and link their
+  existing Google or GitHub identity to it (`AdminCreateUser` + `AdminLinkProviderForUser`). They sign in
+  exactly as before and notice nothing.
+- **The 4 Lyr password users.** Create them the same way and have them reset their password: the sign-in
+  page already offers "Forgot password". The other option is a migration trigger that checks passwords
+  against the old pool across accounts, which isn't worth building for 4 people.
+- **Every user gets a new ID (`sub`).** All the APIs store data under that ID: the users table, domains,
+  functions, cloud connections, affiliates, and the Lyr products' tables. The copy script keeps a map from
+  old ID to new ID and rewrites every occurrence while copying (step 3 below).
+
+## Phase 2: the window (plan 2–3 hours; expect ~15 minutes of real downtime)
+
+1. **Freeze writes.** Put each product into maintenance mode, or simply stop the scheduled jobs and take
+   the old APIs' write routes offline. Lyrpay first: its ledger must not change during the copy. Also
+   stop the domains 15-minute job and the Lyrshop sweeps and imports.
+2. **Create the users** (Phase 1) and save the old-ID-to-new-ID map.
+3. **Copy DynamoDB**: scan each old table and batch-write into the new table of the same name, rewriting
+   user IDs from the map. Update anything that names the account: the delegation set entry
+   (`system/delegation-set`), account IDs, bucket names, ARNs. Afterwards, compare row counts table by
+   table.
+4. **Copy S3**: `aws s3 sync` from each old bucket to the new one, using a role that can read the old account
+   and write the new one. Only buckets with real data: lyrshop `uploads/` (~8 GB, the slow part, so sync
+   it in advance and only the changes during the window), lyrsoft-mail, lyrtrip-job-profiles,
+   lyrpay-sitebucket and lyrcloud-public. Redeploy the websites from git instead of copying them.
+5. **Copy the Route 53 zones**: export the records (everything except NS and SOA) and import them into
+   new zones. Records that point at CloudFront or API Gateway must point at the new distributions and
+   domains.
+6. **Move the domains to the new distributions.** CloudFront can move a domain from a distribution in one
+   account to a distribution in another (`associate-alias`) once a TXT record proves you own it. That
+   gives no downtime, instead of removing and re-adding. Do this for all 8 distributions that carry
+   domains. API Gateway domains (`api.lyrshop.com`, `hello-edge.dev.lyr`) have to be deleted in the old
+   account and created in the new one.
+7. **Switch name servers** at the registrar for every domain whose DNS is in Route 53 (lyrshop.com, plus any
+   others whose zones are live). The new delegation set has different name servers. lyrcloud.com stays
+   on Cloudflare: only its records change.
+8. **Redeploy your function**: `lyrcloud deploy` for `hello-edge`.
+9. **Turn writes back on** in the new account and test each product's main flows: sign-in, a domain
+   search, a function request, a Lyrshop checkout, a small Lyrpay test payment.
+
+## Outside services to repoint (in the window)
+
+| Service | Change |
+| --- | --- |
+| Google OAuth client(s) | Add the new Cognito `/oauth2/idpresponse` URLs (both pools) |
+| GitHub OAuth app | New bridge callback URL |
+| Stripe (Lyrcloud, Lyrshop, Lyrpay, Stripe Issuing) | New webhook URLs. Signing secrets change, so update the copied secrets too. |
+| PayPal, Plaid, Wise, dLocal (Lyrpay) | Webhook and redirect URLs; IP allow-lists if they use them |
+| Twilio, FCM, CJ, Alibaba | Callback URLs, if any |
+| DNA / OpenSRS | Nothing for DNA (it uses an API key). OpenSRS needs the new fixed outbound IP added to its allow-list. |
+| Cloud customers (2 users) | Each AWS access role trusts the old account ID. They have to update the role from the new template (`lyrcloud-cloud` publishes it). |
+| Lyrpay Android app | Check its built-in API URLs. If it has any, a new release must go out **before** the window. |
+| `lyr.mobileconfig` installed on devices | It points at the old DNS resolver URL. Users have to reinstall it, or the old resolver can keep forwarding for the 30 days. |
+| `lyrcloud` CLI on npm | Publish the new version (new-account.md, step 7) |
+
+## After
+
+- **Day 1–7:** keep watching errors in the new account and keep the old one as it is.
+- **Day 30:** if nothing came up, empty the old account. Delete its Cognito pool domains so the
+  `lyrcloud-auth` and `lyrtrip-auth` prefixes are freed, then its buckets (the names become free for the
+  new account). Then close it.
+- **Bills:** the old account bills until it's closed; Savings Plans and Reserved Instances don't move.
+
+## Tooling still to write
+
+The copy steps above become scripts in `scripts/migrate/`:
+
+- **Users:** create users and link their identities, and write the old-ID-to-new-ID map.
+- **Tables:** copy every table with the ID rewrite, and compare counts afterwards.
+- **Secrets:** copy all secrets.
+- **DNS:** export and import the zones, and repoint alias targets.
+
+Each runs as a dry run by default. They need credentials for both accounts.
