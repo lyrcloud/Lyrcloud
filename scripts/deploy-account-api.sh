@@ -14,7 +14,7 @@ npm test
 # Bundled with its dependencies (the Anthropic SDK for Lyrbot isn't in the Lambda runtime).
 build="$(mktemp -d)"
 trap 'rm -rf "$build"' EXIT
-npx esbuild index=api/account/index.mjs --bundle --platform=node --target=node22 \
+npx esbuild index=api/account/index.mjs --bundle --platform=node --target=node24 \
   --format=esm --minify-syntax --outdir="$build" --out-extension:.js=.mjs --log-level=warning \
   --banner:js="import{createRequire as __cr}from'node:module';const require=__cr(import.meta.url);"
 (cd "$build" && zip -q -X code.zip index.mjs)

@@ -1495,7 +1495,7 @@ const WORKSPACE_HEAD = () => pageHead('Workspace', 'VS Code and a terminal in yo
 function workspaceOffView() {
   const features = [
     ['⌨', 'VS Code in a tab', 'The full editor with extensions, search, git and debugging. Nothing to install.'],
-    ['>_', 'Terminal in a tab', 'A Linux shell with Node 22, Python 3, git and sudo, in its own browser tab.'],
+    ['>_', 'Terminal in a tab', 'A Linux shell with Node 24, Python 3, git and sudo, in its own browser tab.'],
     ['⇣', 'Clone from anywhere', 'GitHub, GitLab, Bitbucket, Codeberg or any https git URL, private ones too.'],
     ['⇡', 'Push anywhere', 'Send a folder to a new GitHub repository or to any git host with a token.'],
   ];
