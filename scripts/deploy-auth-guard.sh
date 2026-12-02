@@ -12,7 +12,8 @@ pool="${USER_POOL_ID:-$(aws cloudformation describe-stacks --stack-name lyrcloud
   --query "Stacks[0].Parameters[?ParameterKey=='UserPoolId'].ParameterValue | [0]" --output text)}"
 [[ "$pool" == us-* || "$pool" == eu-* || "$pool" == ap-* ]] || { echo "No user pool found (set USER_POOL_ID)." >&2; exit 1; }
 
-node --test api/auth-guard/index.test.mjs >/dev/null
+# The tests cover log-only mode, so they run without this script's ENFORCE setting.
+test_log="$(env -u ENFORCE node --test api/auth-guard/index.test.mjs 2>&1)" || { echo "$test_log" >&2; echo "Tests failed; nothing deployed." >&2; exit 1; }
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
