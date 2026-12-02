@@ -7,7 +7,7 @@
 set -euo pipefail
 
 STACK="${STACK:-lyrcloud-functions}"
-ARTIFACTS_BUCKET="${ARTIFACTS_BUCKET:-lyrcloud-deploy-artifacts}"
+ARTIFACTS_BUCKET="${ARTIFACTS_BUCKET:-$(scripts/lib/artifacts-bucket.sh)}"
 FUNCTIONS_DOMAIN="${FUNCTIONS_DOMAIN:-dev.lyr}"
 
 for f in zip runtime; do cmp -s "api/functions/$f.mjs" "cli/lib/$f.mjs" || { echo "cli/lib/$f.mjs differs from api/functions/$f.mjs" >&2; exit 1; }; done

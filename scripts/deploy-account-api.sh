@@ -6,7 +6,7 @@
 set -euo pipefail
 
 STACK="${STACK:-lyrcloud-account-api}"
-ARTIFACTS_BUCKET="${ARTIFACTS_BUCKET:-lyrcloud-deploy-artifacts}"
+ARTIFACTS_BUCKET="${ARTIFACTS_BUCKET:-$(scripts/lib/artifacts-bucket.sh)}"
 
 [[ -d node_modules/@anthropic-ai/sdk ]] || npm ci
 npm test
@@ -21,11 +21,20 @@ npx esbuild index=api/account/index.mjs --bundle --platform=node --target=node24
 key="account-api/$(sha256sum "$build/code.zip" | cut -d' ' -f1).zip"
 aws s3 cp "$build/code.zip" "s3://$ARTIFACTS_BUCKET/$key" >/dev/null
 
+# A new account has no stack yet: take the pool and app client from lyrcloud-cognito (scripts/deploy-cognito.sh).
+create_params=()
+if ! aws cloudformation describe-stacks --stack-name "$STACK" >/dev/null 2>&1; then
+  cognito() { aws cloudformation describe-stacks --stack-name lyrcloud-cognito --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue | [0]" --output text; }
+  create_params=("ArtifactsBucketName=$ARTIFACTS_BUCKET" "UserPoolId=$(cognito UserPoolId)" "UserPoolClientId=$(cognito UserPoolClientId)"
+    "CognitoDomain=$(cognito HostedUiDomain)")
+fi
+
 aws cloudformation deploy \
   --stack-name "$STACK" \
   --template-file infra/aws/account-api.yml \
   --capabilities CAPABILITY_IAM \
   --parameter-overrides "LambdaCodeS3Key=$key" \
-    "AllowedOrigins=${ALLOWED_ORIGINS:-https://www.lyrcloud.com,https://lyrcloud.com,https://lyrsoft.com,https://www.lyrsoft.com,http://localhost:5173,http://localhost:5174}"
+    "AllowedOrigins=${ALLOWED_ORIGINS:-https://www.lyrcloud.com,https://lyrcloud.com,https://lyrsoft.com,https://www.lyrsoft.com,http://localhost:5173,http://localhost:5174}" \
+    ${create_params[@]+"${create_params[@]}"}
 
 echo "Deployed $STACK with $key"

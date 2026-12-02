@@ -1,0 +1,40 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  Lyrcloud bootstrap: the S3 bucket every deploy script uploads Lambda code to. Deploy it first in a new
+  account (scripts/deploy-bootstrap.sh). The original account's bucket, lyrcloud-deploy-artifacts, was made
+  by hand; bucket names are global, so a new account gets its own name.
+
+Parameters:
+  ArtifactsBucketName:
+    Type: String
+    Default: ''
+    Description: Leave empty for lyrcloud-deploy-artifacts-<account id>.
+
+Conditions:
+  DefaultName: !Equals [!Ref ArtifactsBucketName, '']
+
+Resources:
+  ArtifactsBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    Properties:
+      BucketName: !If [DefaultName, !Sub 'lyrcloud-deploy-artifacts-${AWS::AccountId}', !Ref ArtifactsBucketName]
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+      OwnershipControls:
+        Rules: [{ ObjectOwnership: BucketOwnerEnforced }]
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-old-code
+            Status: Enabled
+            ExpirationInDays: 365
+
+Outputs:
+  ArtifactsBucketName:
+    Value: !Ref ArtifactsBucket

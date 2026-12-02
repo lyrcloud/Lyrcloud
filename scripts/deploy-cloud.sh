@@ -2,11 +2,11 @@
 # Deploys Lyrcloud Cloud (infra/aws/cloud.yml): the cloud API (api/cloud/) and the public access-role
 # template customers install in their own AWS account. Reuses the account API's Cognito user pool.
 # Works without esbuild or zip (Python packs the code; the Lambda uses the runtime's AWS SDK).
-# After the first deploy, set CLOUD_API_BASE in src/auth.js to the printed API URL.
+# After the first deploy, run node scripts/configure-account.mjs --write.
 set -euo pipefail
 
 STACK="${STACK:-lyrcloud-cloud}"
-ARTIFACTS_BUCKET="${ARTIFACTS_BUCKET:-lyrcloud-deploy-artifacts}"
+ARTIFACTS_BUCKET="${ARTIFACTS_BUCKET:-$(scripts/lib/artifacts-bucket.sh)}"
 
 node --test api/cloud/rules.test.mjs api/cloud/handler.test.mjs
 

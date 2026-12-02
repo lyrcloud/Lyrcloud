@@ -11,18 +11,12 @@
 
 import { refresh, revoke, signIn } from './cognito.js';
 
-export const COGNITO_DOMAIN = 'lyrcloud-auth.auth.us-east-1.amazoncognito.com';
-export const CLIENT_ID = '5h78n6dkjbhq92423lscfllj6t';
-export const ACCOUNT_API_BASE = 'https://wcqz7ix4t7.execute-api.us-east-1.amazonaws.com';
-// Lyrcloud Projects (import, build and host git repositories); the lyrcloud-projects stack's API.
-export const PROJECTS_API_BASE = 'https://projects-api.invalid';
-export const SITES_DOMAIN = 'lyrcloud.app';
-// Edge Functions API (stack lyrcloud-functions): Lyrcloud Access grants for <name>.dev.lyr.
-export const FUNCTIONS_API_BASE = 'https://0mxmbgsbqd.execute-api.us-east-1.amazonaws.com';
-// Lyrcloud Domains (search, register, transfer and renew domains); the lyrcloud-domains stack's API.
-export const DOMAINS_API_BASE = 'https://uqp5mc2gq0.execute-api.us-east-1.amazonaws.com';
-// Lyrcloud Cloud (clusters in customers' own AWS accounts); the lyrcloud-cloud stack's API.
-export const CLOUD_API_BASE = 'https://8n5sq2324l.execute-api.us-east-1.amazonaws.com';
+// Account-specific values (Cognito, API URLs) live in src/config.js; re-exported here for existing imports.
+export {
+  ACCOUNT_API_BASE, CLIENT_ID, CLOUD_API_BASE, COGNITO_DOMAIN, DOMAINS_API_BASE, FUNCTIONS_API_BASE, PROJECTS_API_BASE,
+  SITES_DOMAIN,
+} from './config.js';
+import { ACCOUNT_API_BASE, CLIENT_ID, COGNITO_DOMAIN } from './config.js';
 
 const REDIRECT_URI = `${location.origin}/callback.html`;
 const LOGOUT_URI = `${location.origin}/index.html`;

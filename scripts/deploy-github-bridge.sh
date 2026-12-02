@@ -5,10 +5,14 @@
 set -euo pipefail
 
 STACK="${STACK:-lyrcloud-github-bridge}"
-ARTIFACTS_BUCKET="${ARTIFACTS_BUCKET:-lyrcloud-deploy-artifacts}"
+ARTIFACTS_BUCKET="${ARTIFACTS_BUCKET:-$(scripts/lib/artifacts-bucket.sh)}"
 
 node --test api/github-bridge/index.test.mjs
 
+# Cognito's IdP response URL on this account's Hosted UI domain (lyrcloud-cognito stack).
+cognito_domain="$(aws cloudformation describe-stacks --stack-name lyrcloud-cognito \
+  --query "Stacks[0].Outputs[?OutputKey=='HostedUiDomain'].OutputValue | [0]" --output text 2>/dev/null || true)"
+[[ -n "$cognito_domain" && "$cognito_domain" != None ]] || cognito_domain=lyrcloud-auth.auth.us-east-1.amazoncognito.com
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
@@ -30,6 +34,6 @@ aws cloudformation deploy \
   --capabilities CAPABILITY_IAM \
   --no-fail-on-empty-changeset \
   --parameter-overrides "LambdaCodeS3Key=$key" "ArtifactsBucketName=$ARTIFACTS_BUCKET" \
-    "AllowedRedirectUri=https://lyrcloud-auth.auth.us-east-1.amazoncognito.com/oauth2/idpresponse"
+    "AllowedRedirectUri=https://$cognito_domain/oauth2/idpresponse"
 
 aws cloudformation describe-stacks --stack-name "$STACK" --query 'Stacks[0].Outputs' --output table

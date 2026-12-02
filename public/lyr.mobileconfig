@@ -2,7 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- Lyrcloud DNS for iPhone, iPad and Mac: switches the device to Lyrcloud's DNS-over-HTTPS resolver so
      .lyr names (a Lyrcloud preview, not an ICANN extension) resolve. Other names go to a public resolver.
-     The ServerURL must match DOMAINS_API_BASE in src/auth.js + /dns-query. -->
+     The build (scripts/build.mjs) fills in ServerURL from LYR_RESOLVER in src/config.js. -->
 <plist version="1.0">
 <dict>
   <key>PayloadContent</key>
@@ -13,7 +13,7 @@
         <key>DNSProtocol</key>
         <string>HTTPS</string>
         <key>ServerURL</key>
-        <string>https://uqp5mc2gq0.execute-api.us-east-1.amazonaws.com/dns-query</string>
+        <string>__LYR_RESOLVER__</string>
       </dict>
       <key>PayloadDisplayName</key>
       <string>Lyrcloud DNS</string>
