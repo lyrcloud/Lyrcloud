@@ -11,7 +11,7 @@ lyrcloud dev       # http://localhost:8787
 lyrcloud deploy    # https://hello-edge.dev.lyr
 ```
 
-Requires Node.js 20 or newer. No dependencies.
+Requires Node.js 22 or newer. No dependencies.
 
 ## Your function
 
