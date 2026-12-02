@@ -40,7 +40,13 @@ Parameters:
     Default: lyrshop-EcommerceApiFunction-3yN1zrPN4F5t
     Description: Lyrshop's API function; the trigger invokes it directly to check a Lyrshop account. Empty turns that off.
 
+  PreSignUpFunctionArn:
+    Type: String
+    Default: ''
+    Description: The lyrcloud-auth-guard stack's pre sign-up trigger (scripts/deploy-cognito.sh fills it in).
+
 Conditions:
+  HasPreSignUp: !Not [!Equals [!Ref PreSignUpFunctionArn, '']]
   HasLyrBridge: !Not [!Equals [!Ref LyrUserPoolId, '']]
   HasGoogle: !Not [!Equals [!Ref GoogleClientId, '']]
   HasGitHubBridge: !Not [!Equals [!Ref GitHubBridgeBaseUrl, '']]
@@ -187,10 +193,9 @@ Resources:
     Type: AWS::Cognito::UserPool
     Properties:
       UserPoolName: !Ref UserPoolName
-      LambdaConfig: !If
-        - HasLyrBridge
-        - UserMigration: !GetAtt LyrBridgeFunction.Arn
-        - !Ref 'AWS::NoValue'
+      LambdaConfig:
+        UserMigration: !If [HasLyrBridge, !GetAtt LyrBridgeFunction.Arn, !Ref 'AWS::NoValue']
+        PreSignUp: !If [HasPreSignUp, !Ref PreSignUpFunctionArn, !Ref 'AWS::NoValue']
       UsernameAttributes:
         - email
       AutoVerifiedAttributes:

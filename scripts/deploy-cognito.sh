@@ -32,6 +32,10 @@ add LyrUserPoolId "${LYR_USER_POOL_ID:-}"
 add LyrBridgeClientId "${LYR_BRIDGE_CLIENT_ID:-}"
 add LyrshopFunctionName "${LYRSHOP_FUNCTION_NAME:-}"
 add CallbackUrls "${CALLBACK_URLS:-}"
+# Keep the pre sign-up trigger (scripts/deploy-auth-guard.sh attaches it) when this stack updates the pool.
+guard_fn="$(aws cloudformation describe-stacks --stack-name lyrcloud-auth-guard \
+  --query "Stacks[0].Outputs[?OutputKey=='PreSignUpFunctionArn'].OutputValue | [0]" --output text 2>/dev/null || true)"
+[[ "$guard_fn" == arn:* ]] && add PreSignUpFunctionArn "$guard_fn"
 add LogoutUrls "${LOGOUT_URLS:-}"
 
 aws cloudformation deploy --stack-name "$STACK" --template-file infra/aws/cognito.yml \
