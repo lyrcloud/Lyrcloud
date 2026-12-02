@@ -128,13 +128,23 @@ Passwords can't be exported. Here that barely matters:
   new account). Then close it.
 - **Bills:** the old account bills until it's closed; Savings Plans and Reserved Instances don't move.
 
-## Tooling still to write
+## Scripts
 
-The copy steps above become scripts in `scripts/migrate/`:
+In `scripts/migrate/`. Each one reads the old account and writes the new one, given as AWS profiles:
+`--from <old> --to <new>`. **Nothing changes without `--write`.** A dry run with both profiles set to the
+same account is allowed, as a preview.
 
-- **Users:** create users and link their identities, and write the old-ID-to-new-ID map.
-- **Tables:** copy every table with the ID rewrite, and compare counts afterwards.
-- **Secrets:** copy all secrets.
-- **DNS:** export and import the zones, and repoint alias targets.
+| Step | Script | Notes |
+| --- | --- | --- |
+| Phase 0.4 | `node scripts/migrate/secrets.mjs` | Never prints values. Overwrites the values the stacks generated with the old ones. |
+| Phase 1 / window 2 | `node scripts/migrate/users.mjs` | Creates users, links Google and GitHub, copies groups. Leaves unconfirmed sign-ups behind. Writes `migrate-out/user-map.json`, which is git-ignored because it holds user IDs. |
+| Window 3 | `node scripts/migrate/tables.mjs`, then `--verify` | Swaps user IDs using the map. Lists items that mention the old account ID instead of guessing. Skips the account-specific cache rows. |
+| Window 4 | `scripts/migrate/s3.sh old=new ...` | Copies through a local folder. Run it days ahead, then again in the window. |
+| Phase 0 / window 5 | `node scripts/migrate/dns.mjs` | Copies zones and prints the new name servers. `--targets` repoints aliases to the new distributions. |
 
-Each runs as a dry run by default. They need credentials for both accounts.
+Previewed against the live account on 2026-12-02:
+- **users:** 11 Lyrcloud people (12 sign-ins) and 16 Lyr people (17 accounts).
+- **tables:** every table found. A test map swapped user IDs in the users, domains, functions, cloud,
+  affiliates and Lyrsoft work tables.
+- **secrets:** all 30 found.
+- **DNS:** 4 zones ready. lyrcloud.com needs a zone ID chosen, because 3 zones have that name.

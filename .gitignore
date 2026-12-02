@@ -4,3 +4,4 @@ dist/
 .aws-cli/
 .local/
 node_modules/
+migrate-out/
