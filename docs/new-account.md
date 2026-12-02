@@ -4,7 +4,7 @@ Everything below runs from a clean clone of this repo, with the AWS CLI signed i
 `us-east-1` (`aws sts get-caller-identity` shows the new account ID) and Node.js 24.
 
 This covers the infrastructure and code. Moving the **data** (DynamoDB tables, S3 objects, Cognito users,
-customers' functions and Route 53 zones) and the cut-over (DNS, name servers, approvals) is a separate plan.
+customers' functions and Route 53 zones) and the cut-over (DNS, name servers, approvals) is in [migration-plan.md](migration-plan.md).
 
 Lyrsoft, Lyrtrip, Lyrshop and Lyrpay live in their own repos and need the same treatment. Lyrcloud uses
 two things from them: the Lyr user pool (for one Lyr login) and Lyrsoft's work API (for the website forms).
