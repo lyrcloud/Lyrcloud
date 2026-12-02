@@ -156,7 +156,7 @@ Resources:
     Type: AWS::Lambda::Function
     Properties:
       FunctionName: lyrcloud-functions-platform
-      Runtime: nodejs22.x
+      Runtime: nodejs24.x
       Architectures: [arm64]
       Handler: functions/platform.handler
       Role: !GetAtt PlatformRole.Arn
@@ -285,7 +285,7 @@ Resources:
     Type: AWS::Lambda::Function
     Properties:
       FunctionName: lyrcloud-functions
-      Runtime: nodejs22.x
+      Runtime: nodejs24.x
       Handler: functions/index.handler
       Role: !GetAtt ApiRole.Arn
       MemorySize: 512
@@ -451,7 +451,7 @@ Resources:
     Type: AWS::Lambda::Function
     Properties:
       FunctionName: lyrcloud-functions-router
-      Runtime: nodejs22.x
+      Runtime: nodejs24.x
       Architectures: [arm64]
       Handler: functions/router.handler
       Role: !GetAtt RouterRole.Arn

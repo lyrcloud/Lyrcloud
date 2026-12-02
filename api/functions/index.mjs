@@ -94,6 +94,7 @@ const LYR_CA_SECRET_NAME = env.LYR_CA_SECRET_NAME;
 const SUPER_ADMIN_EMAIL = env.SUPER_ADMIN_EMAIL || 'lyrclouds@gmail.com';
 const FUNCTION_MEMORY = Number(env.FUNCTION_MEMORY_MB || 256);
 const FUNCTION_TIMEOUT = Number(env.FUNCTION_TIMEOUT_SECONDS || 25); // under API Gateway's 30 s, room for AI calls
+const FUNCTION_RUNTIME = 'nodejs24.x'; // existing functions move onto it at their next deploy
 
 export const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}), { marshallOptions: { removeUndefinedValues: true } });
 export const lambda = new LambdaClient({});
@@ -287,7 +288,7 @@ async function putLambda(name, zip, main, vars, bindings, ownerId, assets = null
     // A brand-new IAM role can take a few seconds before Lambda may use it: retried by patiently().
     await patiently(() => lambda.send(new CreateFunctionCommand({
       FunctionName,
-      Runtime: 'nodejs22.x',
+      Runtime: FUNCTION_RUNTIME,
       Architectures: ['arm64'],
       Handler: RUNTIME_HANDLER,
       Role: EXEC_ROLE_ARN,
@@ -300,7 +301,7 @@ async function putLambda(name, zip, main, vars, bindings, ownerId, assets = null
     return waitUntilReady(FunctionName);
   }
   await waitUntilReady(FunctionName);
-  await patiently(() => lambda.send(new UpdateFunctionConfigurationCommand({ FunctionName, Environment, MemorySize: FUNCTION_MEMORY, Timeout: FUNCTION_TIMEOUT, Handler: RUNTIME_HANDLER })));
+  await patiently(() => lambda.send(new UpdateFunctionConfigurationCommand({ FunctionName, Runtime: FUNCTION_RUNTIME, Environment, MemorySize: FUNCTION_MEMORY, Timeout: FUNCTION_TIMEOUT, Handler: RUNTIME_HANDLER })));
   await waitUntilReady(FunctionName);
   await patiently(() => lambda.send(new UpdateFunctionCodeCommand({ FunctionName, ZipFile: zip })));
   return waitUntilReady(FunctionName);

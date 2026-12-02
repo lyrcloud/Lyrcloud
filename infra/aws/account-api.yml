@@ -195,7 +195,7 @@ Resources:
     Type: AWS::Lambda::Function
     Properties:
       FunctionName: !Sub '${AWS::StackName}-me'
-      Runtime: nodejs22.x
+      Runtime: nodejs24.x
       Handler: index.handler
       Role: !GetAtt AccountApiFunctionRole.Arn
       MemorySize: 512

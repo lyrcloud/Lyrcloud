@@ -78,7 +78,7 @@ Resources:
     Condition: HasLyrBridge
     Properties:
       FunctionName: lyrcloud-lyr-account-bridge
-      Runtime: nodejs20.x
+      Runtime: nodejs24.x
       Handler: index.handler
       Timeout: 8
       Role: !GetAtt LyrBridgeRole.Arn

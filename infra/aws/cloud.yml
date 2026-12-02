@@ -116,7 +116,7 @@ Resources:
     Type: AWS::Lambda::Function
     Properties:
       FunctionName: lyrcloud-cloud
-      Runtime: nodejs22.x
+      Runtime: nodejs24.x
       Handler: api/cloud/index.handler
       Role: !GetAtt FunctionRole.Arn
       MemorySize: 512
