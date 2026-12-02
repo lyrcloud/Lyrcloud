@@ -1,16 +1,31 @@
 #!/usr/bin/env bash
-# Deploys dist/ to the live lyrcloud.com setup: the hand-made CloudFront distributions in
-# front of the `lyrcloud.com` S3 bucket (DNS on Cloudflare). This is NOT the CloudFormation
-# setup in infra/aws/ — do not run deploy-aws.sh against production.
+# Deploys dist/ to the live lyrcloud.com setup (DNS on Cloudflare). Two setups:
+# - An account with the lyrcloud-live-site stack (scripts/deploy-live-site.sh, any new account): uploads to its
+#   bucket and invalidates its distribution. The stack owns the CloudFront function and error pages.
+# - The original account: the hand-made CloudFront distributions in front of the `lyrcloud.com` S3 bucket.
+#   This script publishes the CloudFront function and patches the distributions itself.
+# Do not run deploy-aws.sh against production.
 set -euo pipefail
 
-BUCKET="${BUCKET:-lyrcloud.com}"
-DISTRIBUTIONS="${DISTRIBUTIONS:-E1SVV9NS4W24SZ E2LNC26IKJXUOS}" # www, apex
+LIVE_SITE_STACK="${LIVE_SITE_STACK:-lyrcloud-live-site}"
+live_site() { aws cloudformation describe-stacks --stack-name "$LIVE_SITE_STACK" --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue | [0]" --output text 2>/dev/null || true; }
+STACK_BUCKET="$(live_site SiteBucketName)"
+if [[ -n "$STACK_BUCKET" && "$STACK_BUCKET" != None ]]; then
+  MANAGED=1
+  BUCKET="${BUCKET:-$STACK_BUCKET}"
+  DISTRIBUTIONS="${DISTRIBUTIONS:-$(live_site DistributionId)}"
+else
+  MANAGED=0
+  BUCKET="${BUCKET:-lyrcloud.com}"
+  DISTRIBUTIONS="${DISTRIBUTIONS:-E1SVV9NS4W24SZ E2LNC26IKJXUOS}" # www, apex
+fi
 FUNCTION_NAME="${FUNCTION_NAME:-lyrcloud-url-rewrite}"
 
 npm run check
 
 # 1. Publish the viewer-request function (apex -> www redirect, clean URLs) from infra/cloudfront/.
+#    (With the live-site stack, scripts/deploy-live-site.sh does this.)
+if [[ "$MANAGED" == 0 ]]; then
 FUNCTION_CODE="infra/cloudfront/url-rewrite.js"
 STAGE_ETAG="$(aws cloudfront describe-function --name "$FUNCTION_NAME" --stage DEVELOPMENT --query ETag --output text)"
 STAGE_ETAG="$(aws cloudfront update-function --name "$FUNCTION_NAME" --if-match "$STAGE_ETAG" \
@@ -19,6 +34,7 @@ STAGE_ETAG="$(aws cloudfront update-function --name "$FUNCTION_NAME" --if-match 
 aws cloudfront publish-function --name "$FUNCTION_NAME" --if-match "$STAGE_ETAG" >/dev/null
 echo "Published $FUNCTION_NAME"
 FUNCTION_ARN="$(aws cloudfront describe-function --name "$FUNCTION_NAME" --stage LIVE --query FunctionSummary.FunctionMetadata.FunctionARN --output text)"
+fi
 
 # 2. Upload the site. Assets live under content-hashed /assets/<hash>/ paths, so they can be cached
 #    forever; HTML always revalidates. No --delete: the bucket is versioned, and stray files are harmless.
@@ -40,6 +56,11 @@ fi
 
 # 3. Attach the function and 404 page to each distribution, then invalidate.
 for id in $DISTRIBUTIONS; do
+  if [[ "$MANAGED" == 1 ]]; then
+    aws cloudfront create-invalidation --distribution-id "$id" --paths "/*" >/dev/null
+    echo "Invalidated $id"
+    continue
+  fi
   config="$(mktemp)"
   etag="$(aws cloudfront get-distribution-config --id "$id" --query ETag --output text)"
   aws cloudfront get-distribution-config --id "$id" --query DistributionConfig --output json |

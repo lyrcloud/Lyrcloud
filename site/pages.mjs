@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { worldMapSvg } from '../src/cloud-map.js';
 import { CATALOG_DATE, CONTINENT_NAMES, continentOf, PROVIDERS, REGIONS } from '../src/clouds.js';
+import { LYR_RESOLVER } from '../src/config.js';
 import { logo } from '../src/logo.js';
 import { escape } from './layout.mjs';
 import { productHref, products } from './products.mjs';
@@ -706,8 +707,6 @@ ${ctaBand('Already have a domain?', 'Put it on Lyrcloud for a global CDN, free T
     </main>`,
 };
 
-// Must match DOMAINS_API_BASE in src/auth.js (and public/lyr.mobileconfig).
-const LYR_RESOLVER = 'https://uqp5mc2gq0.execute-api.us-east-1.amazonaws.com/dns-query';
 
 const lyrSetup = [
   ['Chrome, Edge or Brave (computer or Android)', `Open <b>Settings → Privacy and security → Security → Use secure DNS</b>, choose <b>Custom</b> (on Android: <b>Choose another provider → Custom</b>) and paste the address above.`],

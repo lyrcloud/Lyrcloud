@@ -18,6 +18,7 @@ What it does:
 UpdateUserPool and UpdateUserPoolClient reset every setting they aren't given, so this copies the
 current settings and changes only the fields above. Credentials come from the usual AWS_* variables.
 """
+import re
 import argparse
 import json
 import sys
@@ -29,7 +30,8 @@ except ImportError:  # the AWS CLI v1 on the phone vendors botocore
 
 REGION = 'us-east-1'
 ACCOUNT_API_STACK = 'lyrcloud-account-api'
-CLIENT_ID = '5h78n6dkjbhq92423lscfllj6t'
+# The website's app client, from src/config.js (scripts/configure-account.mjs keeps it current).
+CLIENT_ID = re.search(r"export const CLIENT_ID = '([^']+)'", open('src/config.js').read()).group(1)
 DOMAIN = 'lyrcloud.com'
 COGNITO_FROM = 'Lyrcloud <no-reply@lyrcloud.com>'
 GITHUB_PROVIDER = 'GitHubBridge'
@@ -225,7 +227,7 @@ def find_user_pool():
     stack = client('cloudformation').describe_stacks(StackName=ACCOUNT_API_STACK)['Stacks'][0]
     params = {p['ParameterKey']: p['ParameterValue'] for p in stack['Parameters']}
     if params.get('UserPoolClientId') != CLIENT_ID:
-        sys.exit(f'{ACCOUNT_API_STACK} uses app client {params.get("UserPoolClientId")}, not {CLIENT_ID} from src/auth.js. Stopping.')
+        sys.exit(f'{ACCOUNT_API_STACK} uses app client {params.get("UserPoolClientId")}, not {CLIENT_ID} from src/config.js. Stopping.')
     return params['UserPoolId']
 
 

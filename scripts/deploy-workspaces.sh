@@ -7,7 +7,7 @@
 set -euo pipefail
 
 STACK="${STACK:-lyrcloud-workspaces}"
-ARTIFACTS_BUCKET="${ARTIFACTS_BUCKET:-lyrcloud-deploy-artifacts}"
+ARTIFACTS_BUCKET="${ARTIFACTS_BUCKET:-$(scripts/lib/artifacts-bucket.sh)}"
 SITES_DOMAIN="${SITES_DOMAIN:-lyrcloud.app}"
 # The Route 53 zone the workspace names go in, and the names themselves (<id>.<WORKSPACES_DOMAIN>).
 # Best on a domain of its own, apart from www.lyrcloud.com, because people run their own web pages there.

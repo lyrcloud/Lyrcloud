@@ -5,7 +5,7 @@
 set -euo pipefail
 
 STACK="${STACK:-lyrcloud-projects}"
-ARTIFACTS_BUCKET="${ARTIFACTS_BUCKET:-lyrcloud-deploy-artifacts}"
+ARTIFACTS_BUCKET="${ARTIFACTS_BUCKET:-$(scripts/lib/artifacts-bucket.sh)}"
 SITES_DOMAIN="${SITES_DOMAIN:-lyrcloud.app}"
 
 node --test api/projects/rules.test.mjs api/projects/handler.test.mjs api/projects/workspaces.test.mjs

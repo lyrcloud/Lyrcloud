@@ -2,7 +2,7 @@
 # Deploys Lyrcloud Domains (infra/aws/domains.yml): the domains API and its 15-minute scheduled run
 # (api/domains/). Reuses the account API's Cognito user pool. name.$SUBDOMAIN_ZONE subdomains switch on by
 # themselves once that domain has a Route 53 hosted zone (registering it creates one); redeploy then. Works without esbuild or zip (Python packs
-# the code). After the first deploy, set DOMAINS_API_BASE in src/auth.js to the printed API URL and
+# the code). After the first deploy, run node scripts/configure-account.mjs --write and
 # connect Stripe from the admin console (Admin console -> Domains).
 #
 # Domains are bought from DNA (Domain Name API). Set DNA_API_KEY, DNA_RESELLER_ID and DNA_TEST_API_KEY (from
@@ -12,7 +12,7 @@ set -euo pipefail
 
 STACK="${STACK:-lyrcloud-domains}"
 SUBDOMAIN_ZONE="${SUBDOMAIN_ZONE:-lyr.cloud}"
-ARTIFACTS_BUCKET="${ARTIFACTS_BUCKET:-lyrcloud-deploy-artifacts}"
+ARTIFACTS_BUCKET="${ARTIFACTS_BUCKET:-$(scripts/lib/artifacts-bucket.sh)}"
 
 node --test api/domains/rules.test.mjs api/domains/lyrdns.test.mjs api/domains/lyrca.test.mjs api/domains/handler.test.mjs api/domains/opensrs.test.mjs api/domains/features.test.mjs api/domains/sites.test.mjs
 

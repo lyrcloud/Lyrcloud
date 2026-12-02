@@ -9,6 +9,10 @@ Parameters:
     Type: String
   UserPoolId:
     Type: String
+  CognitoDomain:
+    Type: String
+    Default: lyrcloud-auth.auth.us-east-1.amazoncognito.com
+    Description: The pool's Hosted UI domain (lyrcloud-cognito stack output HostedUiDomain).
   UserPoolClientId:
     Type: String
   AllowedOrigins:
@@ -207,6 +211,7 @@ Resources:
           AFFILIATES_TABLE_NAME: !Ref AffiliatesTable
           SUPER_ADMIN_EMAIL: !Ref SuperAdminEmail
           USER_POOL_ID: !Ref UserPoolId
+          COGNITO_DOMAIN: !Ref CognitoDomain
           ANTHROPIC_SECRET: !Ref AnthropicSecretName
           GEMINI_SECRET: !Ref GeminiSecretName
           APP_SECRET_NAME: !Ref AppSecret

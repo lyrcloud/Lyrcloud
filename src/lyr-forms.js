@@ -1,7 +1,8 @@
 // Lyrcloud's website forms go to Lyrsoft Marketing forms in the Lyrcloud workspace
 // (lyrsoft.com/app/#/w/rTdTaUcI9YJo/marketing/forms) through the Lyrsoft work API's public endpoint,
 // which allows www.lyrcloud.com in CORS (infra/aws/lyrsoft-work-api.yml in the Lyrsoft repo).
-const LYRSOFT_API = 'https://zub5am2gj4.execute-api.us-east-1.amazonaws.com';
+import { LYRSOFT_API } from './config.js';
+
 const WORKSPACE = 'rTdTaUcI9YJo';
 export const LYR_FORMS = { contact: '-o20Q5BTrbRb', newsletter: 'JNdD19c0n-bV' };
 

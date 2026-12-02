@@ -3,6 +3,7 @@ import { cp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { renderPage } from '../site/layout.mjs';
 import { pages } from '../site/pages.mjs';
+import { LYR_RESOLVER } from '../src/config.js';
 
 // Routes ending in "/" become <route>/index.html so CloudFront and the dev server serve clean URLs.
 export const outputPath = (route) => join('dist', route.endsWith('/') ? `${route}index.html` : route);
@@ -29,6 +30,9 @@ await mkdir('dist', { recursive: true });
 await cp('src', join('dist', assetBase), { recursive: true });
 // public/ holds root-level files (favicons, logo, manifest) that need stable URLs.
 await cp('public', 'dist', { recursive: true });
+// The iOS/macOS DNS profile points at this account's resolver.
+const profile = join('dist', 'lyr.mobileconfig');
+await writeFile(profile, (await readFile(profile, 'utf8')).replace('__LYR_RESOLVER__', LYR_RESOLVER));
 
 for (const page of pages) {
   const file = outputPath(page.route);

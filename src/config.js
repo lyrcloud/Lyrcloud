@@ -1,0 +1,21 @@
+// Everything the website needs to know about the AWS account it runs on, in one place.
+// scripts/configure-account.mjs rewrites this file from the stack outputs of whichever account
+// your AWS credentials point at: run it after deploying the stacks to a new account
+// (see docs/new-account.md). Keep it free of browser globals: site/ imports it at build time too.
+
+export const AWS_REGION = 'us-east-1';
+// Cognito (stack lyrcloud-cognito): the Hosted UI domain and the website's app client.
+export const COGNITO_DOMAIN = 'lyrcloud-auth.auth.us-east-1.amazoncognito.com';
+export const CLIENT_ID = '5h78n6dkjbhq92423lscfllj6t';
+// Stack APIs.
+export const ACCOUNT_API_BASE = 'https://wcqz7ix4t7.execute-api.us-east-1.amazonaws.com'; // lyrcloud-account-api
+export const PROJECTS_API_BASE = 'https://projects-api.invalid'; // lyrcloud-projects (not deployed yet)
+export const FUNCTIONS_API_BASE = 'https://0mxmbgsbqd.execute-api.us-east-1.amazonaws.com'; // lyrcloud-functions
+export const DOMAINS_API_BASE = 'https://uqp5mc2gq0.execute-api.us-east-1.amazonaws.com'; // lyrcloud-domains
+export const CLOUD_API_BASE = 'https://8n5sq2324l.execute-api.us-east-1.amazonaws.com'; // lyrcloud-cloud
+// Lyrsoft's work API (Lyrsoft repo, infra/aws/lyrsoft-work-api.yml): the website's contact and newsletter forms.
+export const LYRSOFT_API = 'https://zub5am2gj4.execute-api.us-east-1.amazonaws.com';
+
+export const SITES_DOMAIN = 'lyrcloud.app';
+// Lyrcloud's DNS-over-HTTPS resolver for .lyr names (also written into dist/lyr.mobileconfig at build).
+export const LYR_RESOLVER = `${DOMAINS_API_BASE}/dns-query`;
