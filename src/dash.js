@@ -239,6 +239,7 @@ function sidebar(route) {
   const accountLinks = [
     ['#/', 'Account home', icons.home, route.view === 'home'],
     ['#/add-site', 'Add a site', icons.add, route.view === 'add-site'],
+    ...(DOMAINS_ENABLED ? [['#/shield', 'Lyr Shield', icons.security, route.view === 'shield']] : []),
     ...(DOMAINS_ENABLED ? [['#/domains', 'Domains', icons.domains, isDomainView(route.view)]] : []),
     ...(CLOUD_ENABLED ? [['#/cloud', 'Cloud', icons.cloud, isCloudView(route.view)]] : []),
     ...(PROJECTS_ENABLED ? [['#/projects', 'Projects', icons.projects, route.view.startsWith('project')]] : []),
@@ -452,6 +453,26 @@ async function saveProfile(changes, message) {
 // ------------------------------------------------------------------ views
 
 const views = {
+  shield() {
+    const head = pageHead('Lyr Shield', 'Our edge firewall: turn it on for any site on the Lyrcloud CDN');
+    const about = `<section class="panel"><p>Lyr Shield runs at every CloudFront edge location, before a request reaches your server. It blocks SQL injection, cross-site scripting, path traversal, Log4Shell, probes for secret files (<code>.env</code>, <code>.git</code>, <code>wp-config.php</code>), attack scanners, and networks on the Spamhaus DROP list (updated every 6 hours). Blocked visitors get a 403. More rules for each site (bots, IP and country lists, redirects) are under the site's <b>Security &amp; rules</b>.</p></section>`;
+    if (sites.error) return `${head}<section class="panel"><p class="form-error">${esc(sites.error)}</p><button class="btn" data-action="sites-retry">Try again</button></section>`;
+    if (!sites.list) return `${head}<section class="panel"><p class="muted">Loading your sites…</p></section>`;
+    if (!sites.list.length) return `${head}${about}<section class="panel empty"><h2>No sites yet</h2><p>Add a site and turn on the CDN, then switch Shield on here.</p><a class="btn primary" href="#/add-site">Add a site</a></section>`;
+    const on = sites.list.filter((site) => site.protect?.firewall === 'on').length;
+    const rows = sites.list.map((site) => {
+      const ready = site.features?.firewall && site.features?.edge !== false;
+      const live = site.cdn?.status === 'live';
+      const note = !site.cdn ? 'Not on the Lyrcloud CDN: turn the CDN on for Shield to protect it' : !live ? `CDN ${esc(site.cdn.status || 'setting up')}: Shield starts once it is live` : !ready ? 'Shield is being switched on for this site' : site.protect?.firewall === 'on' ? 'Protected' : 'Not protected';
+      return `
+        <div class="zone-row">
+          <span class="zone-favicon" aria-hidden="true">${esc(site.domain[0].toUpperCase())}</span>
+          <span class="zone-name"><b><a class="link" href="#/zones/${encodeURIComponent(site.domain)}/security">${esc(site.domain)}</a></b><small>${note}</small></span>
+          ${ready ? `<span data-domain="${esc(site.domain)}">${toggle('shield-toggle', site.protect?.firewall === 'on', `Lyr Shield for ${esc(site.domain)}`)}</span>` : '<span class="muted">—</span>'}
+        </div>`;
+    }).join('');
+    return `${head}${about}<section class="panel"><div class="panel-head"><h2>Sites</h2><span class="muted">${on} of ${sites.list.length} protected</span></div><div class="zone-list">${rows}</div></section>`;
+  },
   home() {
     const list = sites.list || [];
     return `
@@ -4636,6 +4657,23 @@ const clickActions = {
 };
 
 const changeActions = {
+  'shield-toggle': async (target) => {
+    const domain = target.closest('[data-domain]')?.dataset.domain;
+    if (!domain) return;
+    const firewall = target.checked ? 'on' : 'off';
+    target.disabled = true;
+    try {
+      const { site } = await domainsApi(`/domains/sites/${encodeURIComponent(domain)}/protect`, { method: 'PUT', body: JSON.stringify({ firewall }) });
+      sites.list = sites.list.map((item) => (item.domain === domain ? { ...item, ...site } : item));
+      if (sites.detail?.domain === domain) sites.detail = { ...sites.detail, ...site };
+      toast(`Lyr Shield ${firewall === 'on' ? 'on' : 'off'} for ${domain}. It reaches every edge location within a minute.`);
+      render();
+    } catch (error) {
+      target.checked = !target.checked;
+      target.disabled = false;
+      toast(error.message);
+    }
+  },
   'import-kind': (target) => {
     const form = target.closest('form');
     form.dataset.kind = target.value;
