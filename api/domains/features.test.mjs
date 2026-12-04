@@ -4,16 +4,17 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { cleanProtect, DEFAULT_PROTECT, edgeEntry, redirectEntry, tenantCustomizations } from './edge.mjs';
+import { buildEdge } from '../../scripts/lib/build-edge.mjs';
 import { createDnssec, parseDs } from './dnssec.mjs';
 import { cleanRoutes, forwardable } from './mail.mjs';
 import { statsQueries, summarize } from './stats.mjs';
 import { currentRecords, importChange, resolver } from './sites.mjs';
 
 // The CloudFront Function, run as CloudFront would: `cf.kvs().get` answers from `store` or throws.
+// The function as deployed: Lyr Shield put in by scripts/lib/build-edge.mjs.
 function edgeFunction(file, store, router = false) {
-  const source = readFileSync(new URL(`../../infra/cloudfront/${file}`, import.meta.url), 'utf8')
-    .replace(/^import cf from 'cloudfront';$/m, '')
-    .replace('__ROUTER__', String(router));
+  const source = buildEdge(`infra/cloudfront/${file}`, file === 'site-edge.js' ? { router } : {})
+    .replace(/^import cf from 'cloudfront';$/m, '');
   const cf = { kvs: () => ({ get: async (key) => { if (!(key in store)) throw new Error('KeyNotFound'); return store[key]; } }) };
   return new Function('cf', `${source}\nreturn handler;`)(cf);
 }
@@ -38,12 +39,37 @@ test('security settings are validated and fit CloudFront’s 1 KB values', () =>
   assert.throws(() => cleanProtect({ ips: { block: many } }, 'example.com'), /too long/);
 
   assert.equal(edgeEntry(DEFAULT_PROTECT, 'example.com'), null, 'nothing to do at the edge');
-  assert.deepEqual(JSON.parse(edgeEntry(ok, 'example.com')), { d: 'example.com', ib: ['198.51.100.0/24', '2001:db8::/32'], b: 1, h: 1, c: 'www', r: 1 });
+  assert.deepEqual(JSON.parse(edgeEntry(ok, 'example.com')), { d: 'example.com', ib: ['198.51.100.0/24', '2001:db8::/32'], b: 1, f: 1, h: 1, c: 'www', r: 1 });
   assert.deepEqual(JSON.parse(redirectEntry(ok))[1], ['/blog/*', 'https://blog.example.com/*', 302, 1]);
   assert.deepEqual(tenantCustomizations(ok, 'arn:cert', 'arn:waf'), {
     Certificate: { Arn: 'arn:cert' }, WebAcl: { Action: 'override', Arn: 'arn:waf' }, GeoRestrictions: { RestrictionType: 'blacklist', Locations: ['CN', 'RU'] },
   });
   assert.deepEqual(tenantCustomizations(DEFAULT_PROTECT, 'arn:cert', 'arn:waf'), { Certificate: { Arn: 'arn:cert' } });
+});
+
+test('Lyr Shield runs for sites that switch the firewall on, and on lyrcloud.com', async () => {
+  const on = edgeEntry(cleanProtect({ firewall: 'on' }, 'shop.example'), 'shop.example');
+  const off = edgeEntry(cleanProtect({ bots: 'block' }, 'quiet.example'), 'quiet.example');
+  const store = { 'shop.example': on, 'quiet.example': off, 's#192.0': '*' };
+  const handler = edgeFunction('site-edge.js', store);
+  const attack = { qs: { q: { value: "1' UNION SELECT password FROM users--" } } };
+  const blocked = await handler(request('shop.example', '/search', attack));
+  assert.equal(blocked.statusCode, 403);
+  assert.match(blocked.body.data, /sql injection/);
+  assert.equal((await handler(request('shop.example', '/', { ip: '192.0.2.10' }))).statusCode, 403, 'listed IP');
+  assert.equal((await handler(request('shop.example', '/search', { qs: { q: { value: 'rock and roll' } } }))).uri, '/search');
+  assert.equal((await handler(request('quiet.example', '/search', attack))).uri, '/search', 'firewall off: no Shield');
+  assert.equal((await handler(request('other.example', '/.env'))).uri, '/.env', 'a host without rules passes straight through');
+
+  const site = edgeFunction('url-rewrite.js', store);
+  assert.equal((await site(request('www.lyrcloud.com', '/.env'))).statusCode, 403);
+  assert.equal((await site(request('www.lyrcloud.com', '/', { ip: '192.0.2.10' }))).statusCode, 403);
+  assert.equal((await site(request('www.lyrcloud.com', '/pricing'))).uri, '/pricing/index.html');
+  const apex = await site(request('lyrcloud.com', '/x', { qs: { a: { value: '1' } } }));
+  assert.deepEqual([apex.statusCode, apex.headers.location.value], [301, 'https://www.lyrcloud.com/x?a=1']);
+  const noStore = new Function('cf', `${buildEdge('infra/cloudfront/url-rewrite.js').replace(/^import cf from 'cloudfront';$/m, '')}\nreturn handler;`)({ kvs: () => { throw new Error('no store'); } });
+  assert.equal((await noStore(request('www.lyrcloud.com', '/.git/config'))).statusCode, 403, 'signatures work without a store');
+  assert.equal((await noStore(request('www.lyrcloud.com', '/docs/'))).uri, '/docs/index.html');
 });
 
 test('the edge function blocks, redirects and passes through by the site’s rules', async () => {

@@ -31,12 +31,13 @@ print(json.dumps([
 PY
 
 # The CloudFront Functions' code lives in infra/cloudfront/; put it into the template where it's referenced.
+# site-edge.js gets Lyr Shield (infra/cloudfront/shield.js) put in by scripts/lib/build-edge.mjs.
 python3 - "$work/sites.yml" <<'PY'
-import sys
-edge = open('infra/cloudfront/site-edge.js').read()
+import subprocess, sys
+build = lambda router: subprocess.check_output(['node', 'scripts/lib/build-edge.mjs', 'infra/cloudfront/site-edge.js', '--router', router], text=True)
 code = {
-    '{{SITE_EDGE_ROUTER}}': edge.replace('__ROUTER__', 'true'),
-    '{{SITE_EDGE}}': edge.replace('__ROUTER__', 'false'),
+    '{{SITE_EDGE_ROUTER}}': build('true'),
+    '{{SITE_EDGE}}': build('false'),
     '{{SITE_HEADERS}}': open('infra/cloudfront/site-headers.js').read(),
 }
 for name, text in code.items():

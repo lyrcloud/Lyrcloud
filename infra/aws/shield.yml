@@ -1,0 +1,87 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  Lyr Shield's bad-IP lists (stack lyrcloud-shield): a function that fetches public feeds every 6 hours and writes
+  them into the Lyrcloud CDN's KeyValueStore, where the edge functions read them (infra/cloudfront/shield.js).
+  It replaced the AWS WAF web ACLs. Deploy with scripts/deploy-shield.sh after scripts/deploy-sites.sh.
+
+Parameters:
+  EdgeStoreArn:
+    Type: String
+    Description: The lyrcloud-sites stack's EdgeStoreArn output.
+  ArtifactsBucketName:
+    Type: String
+  LambdaCodeS3Key:
+    Type: String
+  Feeds:
+    Type: String
+    Default: drop
+    AllowedPattern: '^(drop|tor)(,(drop|tor))*$'
+    Description: drop = Spamhaus DROP (like AWS's IP reputation list); add tor to block every Tor exit relay too.
+
+Resources:
+  FeedRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: shield-store
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - cloudfront-keyvaluestore:DescribeKeyValueStore
+                  - cloudfront-keyvaluestore:ListKeys
+                  - cloudfront-keyvaluestore:UpdateKeys
+                Resource: !Ref EdgeStoreArn
+
+  FeedFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: lyrcloud-shield-feeds
+      Runtime: nodejs24.x
+      Handler: shield/feeds.handler
+      Role: !GetAtt FeedRole.Arn
+      MemorySize: 256
+      Timeout: 300
+      Code:
+        S3Bucket: !Ref ArtifactsBucketName
+        S3Key: !Ref LambdaCodeS3Key
+      Environment:
+        Variables:
+          KVS_ARN: !Ref EdgeStoreArn
+          FEEDS: !Ref Feeds
+
+  FeedLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/lyrcloud-shield-feeds
+      RetentionInDays: 30
+
+  FeedSchedule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: lyrcloud-shield-feeds
+      ScheduleExpression: rate(6 hours)
+      Targets:
+        - Id: feeds
+          Arn: !GetAtt FeedFunction.Arn
+
+  FeedSchedulePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref FeedFunction
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt FeedSchedule.Arn
+
+Outputs:
+  FeedFunctionName:
+    Value: !Ref FeedFunction

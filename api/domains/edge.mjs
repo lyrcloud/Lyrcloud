@@ -1,13 +1,14 @@
 // Security and redirect rules for a site on the Lyrcloud CDN, the way Cloudflare offers them per zone:
-//   firewall   AWS WAF managed rules (SQL injection, XSS, Log4Shell, bad IPs) and a per-visitor rate limit,
-//              from one shared web ACL that the site's CloudFront tenant switches on (infra/aws/sites.yml);
+//   firewall   Lyr Shield at the edge (infra/cloudfront/shield.js): SQL injection, XSS, path traversal,
+//              Log4Shell, sensitive-file probes, scanners, and bad IPs from public feeds (api/shield/feeds.mjs).
+//              If the optional AWS WAF web ACL exists (FIREWALL=on in deploy-sites.sh), the tenant uses it too;
 //   countries  block or allow listed countries (the tenant's geo restriction);
 //   ips        block addresses, or allow only some (CIDR, IPv4 and IPv6);
 //   bots       refuse automation tools (curl, scripts, headless browsers);
 //   headers    HSTS, nosniff, frame and referrer policies;
 //   canonical  one host: send www to the apex or the apex to www;
 //   redirects  path redirects, exact or with a trailing * that keeps the rest of the path.
-// ips, bots, headers, canonical and redirects run in CloudFront Functions (infra/cloudfront/site-edge.js and
+// firewall, ips, bots, headers, canonical and redirects run in CloudFront Functions (infra/cloudfront/site-edge.js and
 // site-headers.js) that read the rules from a KeyValueStore keyed by host name, written here.
 import { DeleteKeyCommand, DescribeKeyValueStoreCommand, GetKeyCommand, PutKeyCommand } from '@aws-sdk/client-cloudfront-keyvaluestore';
 
@@ -97,6 +98,7 @@ export function edgeEntry(protect, domain, ignoreEmpty = false) {
   if (protect.ips.allow.length) entry.ia = protect.ips.allow;
   if (protect.ips.block.length) entry.ib = protect.ips.block;
   if (protect.bots === 'block') entry.b = 1;
+  if (protect.firewall === 'on') entry.f = 1;
   if (protect.headers) entry.h = 1;
   if (protect.canonical !== 'off') entry.c = protect.canonical;
   if (protect.redirects.length) entry.r = 1;

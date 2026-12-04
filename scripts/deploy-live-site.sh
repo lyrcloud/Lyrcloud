@@ -35,9 +35,30 @@ if [[ "$status" != ISSUED ]]; then
   exit 1
 fi
 
-params=("DomainName=$DOMAIN" "CertificateArn=$cert" "UrlRewriteCode=$(cat infra/cloudfront/url-rewrite.js)")
+# The function's code (with Lyr Shield) is too big for a parameter, so it goes into a copy of the template.
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+node scripts/lib/build-edge.mjs infra/cloudfront/url-rewrite.js >"$work/url-rewrite.js"
+python3 - "$work/url-rewrite.js" "$work/live-site.yml" <<'PY'
+import sys
+code = open(sys.argv[1]).read()
+out = []
+for line in open('infra/aws/live-site.yml').read().splitlines():
+    if line.strip() == '{{URL_REWRITE}}':
+        indent = line[: len(line) - len(line.lstrip())]
+        out.extend(indent + l if l else '' for l in code.splitlines())
+    else:
+        out.append(line)
+open(sys.argv[2], 'w').write('\n'.join(out) + '\n')
+PY
+# Lyr Shield's bad-IP lists, when the CDN stack exists
+edge_store="$(aws cloudformation describe-stacks --stack-name lyrcloud-sites \
+  --query "Stacks[0].Outputs[?OutputKey=='EdgeStoreArn'].OutputValue | [0]" --output text 2>/dev/null || true)"
+
+params=("DomainName=$DOMAIN" "CertificateArn=$cert")
+[[ "$edge_store" == arn:* ]] && params+=("EdgeStoreArn=$edge_store")
 [[ -n "${SITE_BUCKET:-}" ]] && params+=("SiteBucketName=$SITE_BUCKET")
-aws cloudformation deploy --stack-name "$STACK" --template-file infra/aws/live-site.yml \
+aws cloudformation deploy --stack-name "$STACK" --template-file "$work/live-site.yml" \
   --no-fail-on-empty-changeset --parameter-overrides "${params[@]}"
 aws cloudformation describe-stacks --stack-name "$STACK" --query 'Stacks[0].Outputs' --output table
 echo "Next: scripts/deploy-live.sh, then point $DOMAIN and www.$DOMAIN at the distribution in Cloudflare."
