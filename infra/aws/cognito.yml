@@ -44,12 +44,24 @@ Parameters:
     Type: String
     Default: ''
     Description: The lyrcloud-auth-guard stack's pre sign-up trigger (scripts/deploy-cognito.sh fills it in).
+  CreatePartnerClients:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: >-
+      true only in a new account: the lyrtrip-web, lyrshop-web and lyrpay-web clients. In the old account
+      they were made by hand, so turning this on there would create second copies.
+  LyrpaySiteUrl:
+    Type: String
+    Default: https://lyrpay.com
+    Description: Lyrpay's site, for its Hosted UI callback and logout URLs.
 
 Conditions:
   HasPreSignUp: !Not [!Equals [!Ref PreSignUpFunctionArn, '']]
   HasLyrBridge: !Not [!Equals [!Ref LyrUserPoolId, '']]
   HasGoogle: !Not [!Equals [!Ref GoogleClientId, '']]
   HasGitHubBridge: !Not [!Equals [!Ref GitHubBridgeBaseUrl, '']]
+  PartnerClients: !Equals [!Ref CreatePartnerClients, 'true']
 
 Resources:
   # One login for the Lyr apps: someone signing in here with a Lyr account's email and password (or resetting its
@@ -271,9 +283,6 @@ Resources:
 
   UserPoolClient:
     Type: AWS::Cognito::UserPoolClient
-    DependsOn:
-      - GoogleIdentityProvider
-      - GitHubBridgeIdentityProvider
     Properties:
       ClientName: lyrcloud-web
       UserPoolId: !Ref UserPool
@@ -288,13 +297,64 @@ Resources:
       CallbackURLs: !Ref CallbackUrls
       LogoutURLs: !Ref LogoutUrls
       SupportedIdentityProviders:
-        - !If [HasGoogle, GoogleOIDC, !Ref 'AWS::NoValue']
-        - !If [HasGitHubBridge, GitHubBridge, !Ref 'AWS::NoValue']
+        # !Ref gives the provider's name and waits for it; a DependsOn would fail when a provider is off
+        - !If [HasGoogle, !Ref GoogleIdentityProvider, !Ref 'AWS::NoValue']
+        - !If [HasGitHubBridge, !Ref GitHubBridgeIdentityProvider, !Ref 'AWS::NoValue']
       # Email and password (src/cognito.js) sign in through this client too; without it Cognito refuses them
       ExplicitAuthFlows:
         - ALLOW_REFRESH_TOKEN_AUTH
         - ALLOW_USER_PASSWORD_AUTH
       PreventUserExistenceErrors: ENABLED
+
+  # The Lyr products sign in to this pool with a password from their own pages (no Hosted UI),
+  # except Lyrpay, which also offers Google through the Hosted UI.
+  LyrtripClient:
+    Type: AWS::Cognito::UserPoolClient
+    Condition: PartnerClients
+    Properties:
+      ClientName: lyrtrip-web
+      UserPoolId: !Ref UserPool
+      GenerateSecret: false
+      ExplicitAuthFlows: [ALLOW_USER_PASSWORD_AUTH, ALLOW_REFRESH_TOKEN_AUTH]
+      ReadAttributes: [email, email_verified, name, phone_number, phone_number_verified]
+      RefreshTokenValidity: 30
+      PreventUserExistenceErrors: ENABLED
+      EnableTokenRevocation: true
+
+  LyrshopClient:
+    Type: AWS::Cognito::UserPoolClient
+    Condition: PartnerClients
+    Properties:
+      ClientName: lyrshop-web
+      UserPoolId: !Ref UserPool
+      GenerateSecret: false
+      ExplicitAuthFlows: [ALLOW_USER_PASSWORD_AUTH, ALLOW_REFRESH_TOKEN_AUTH]
+      ReadAttributes: [email, email_verified, name]
+      RefreshTokenValidity: 30
+      PreventUserExistenceErrors: ENABLED
+      EnableTokenRevocation: true
+
+  LyrpayClient:
+    Type: AWS::Cognito::UserPoolClient
+    Condition: PartnerClients
+    Properties:
+      ClientName: lyrpay-web
+      UserPoolId: !Ref UserPool
+      GenerateSecret: false
+      ExplicitAuthFlows: [ALLOW_USER_PASSWORD_AUTH, ALLOW_REFRESH_TOKEN_AUTH]
+      ReadAttributes: [email, email_verified, name, phone_number, phone_number_verified]
+      AllowedOAuthFlows: [code]
+      AllowedOAuthFlowsUserPoolClient: true
+      AllowedOAuthScopes: [email, openid, profile]
+      CallbackURLs: ['http://localhost:5173/auth/callback', !Sub '${LyrpaySiteUrl}/auth/callback']
+      LogoutURLs: [!Sub '${LyrpaySiteUrl}/']
+      SupportedIdentityProviders:
+        - COGNITO
+        # !Ref (the provider's name) also makes this client wait for the provider
+        - !If [HasGoogle, !Ref GoogleIdentityProvider, !Ref 'AWS::NoValue']
+      RefreshTokenValidity: 30
+      PreventUserExistenceErrors: ENABLED
+      EnableTokenRevocation: true
 
 Outputs:
   UserPoolId:
@@ -308,4 +368,12 @@ Outputs:
   GoogleRedirectUri:
     Description: Register this exact URI as the Google OAuth Client's authorized redirect URI.
     Value: !Sub 'https://${HostedUiDomainPrefix}.auth.${AWS::Region}.amazoncognito.com/oauth2/idpresponse'
-
+  LyrtripClientId:
+    Condition: PartnerClients
+    Value: !Ref LyrtripClient
+  LyrshopClientId:
+    Condition: PartnerClients
+    Value: !Ref LyrshopClient
+  LyrpayClientId:
+    Condition: PartnerClients
+    Value: !Ref LyrpayClient
