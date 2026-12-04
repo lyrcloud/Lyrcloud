@@ -49,13 +49,34 @@ everything. Don't delete anything in it until then.
 2. **Clean up first.** Delete the 233 unconfirmed sign-ups. They look like bot sign-ups, and you don't
    want them moved. Delete the two spare lyrcloud.com zones once you've confirmed nothing points at them.
    Also look into how the bots get in: this is happening right now, not only during a migration.
-3. **Build the empty infrastructure** with [new-account.md](new-account.md), and do the same for the Lyrsoft,
-   Lyrshop, Lyrpay and Lyrtrip repos. Each repo needs the same treatment as this one: hard-coded IDs
-   replaced with config, and anything made by hand turned into a template. Their Lambdas that aren't in
-   any stack (`lyrtrip`, `lyr-auth`, `lyrtrip-*`) need templates first.
+3. **Build the empty infrastructure** with [new-account.md](new-account.md), and do the same for the other
+   four repos. Each has a `new-account` branch (pushed 2026-12-04, not merged yet), with a "new AWS
+   account" section in its README. On each branch, account-specific values come from config or stack
+   outputs, and the old account's values stay as defaults, so today's deploys don't change. Merge each
+   branch before the rehearsal.
+
+   | Repo | What the branch adds | Order |
+   | --- | --- | --- |
+   | Lyrtrip | `infra/cognito.yml` (the shared Lyr pool) gets the `lyrshop-web` and `lyr-account-bridge` clients behind `CreatePartnerClients`. `infra/live.yml` (stack `lyrtrip-live`) holds everything that was made by hand: the search and checkout functions, the HTTP API, the sweep, both buckets and both distributions. `deploy-site.sh` reads them from the stack. | 1st: the Lyr pool |
+   | Lyrcloud | This repo. `cognito.yml` gets the `lyrtrip-web`, `lyrshop-web` and `lyrpay-web` clients behind `CREATE_PARTNER_CLIENTS`. | 2nd |
+   | Lyrpay | Pool and phone sign-in URL as parameters. `deploy.sh` and `connect_lyr_apps.sh` read them from the stacks. | 3rd: then rerun Lyrtrip's pool deploy with `LyrpayClientId` |
+   | Lyrshop | The two pools and clients as parameters. | 4th |
+   | Lyrsoft | The build and the work API read the pool, client, Hosted UI and account API from the Lyrcloud stacks. | 5th |
+
+   **Don't move these.** They're unused leftovers, unchanged since June or replaced:
+   - `lyrpay-backend` and the APIs `fzlyecaf81` and `tsgo4ww25a`
+   - `lyrtrip-search-staging`, the Travelport test function
+   - `lyrtrip-auth-challenge`, which no pool uses
+   - Lyrtrip's `infra/template.yml` and `infra/deploy.sh`, an old design that was never deployed
+
+   mrshihab.com's repo isn't part of this work. Its bucket and distribution need moving by hand, or from
+   its own repo.
 4. **Copy all 30 secrets.** Use a script so the values never appear on screen. Values the stacks generate
    (`lyrcloud/functions-platform`, `lyrcloud-account-api/app-secret`, `lyrcloud/projects`) must be
    overwritten with the old ones.
+   **Then copy the function settings.** Lyrtrip's search and checkout functions keep 28 settings, API keys
+   among them, on the functions themselves rather than in Secrets Manager. `function-env.mjs` copies them
+   and swaps the pool, client and account IDs.
 5. **Issue certificates** in the new account for every domain. lyrcloud.com is validated in Cloudflare; the
    others in Route 53 once their zones are copied (Phase 2).
 6. **Lower DNS TTLs** to 60 seconds on every record you'll change, at least 24 hours before the window.
@@ -81,7 +102,15 @@ Passwords can't be exported. Here that barely matters:
 1. **Freeze writes.** Put each product into maintenance mode, or simply stop the scheduled jobs and take
    the old APIs' write routes offline. Lyrpay first: its ledger must not change during the copy. Also
    stop the domains 15-minute job and the Lyrshop sweeps and imports.
-2. **Create the users** (Phase 1) and save the old-ID-to-new-ID map.
+2. **Create the users** (Phase 1) and save the old-ID-to-new-ID map. Then **move the Hosted UI prefixes**:
+   - Delete the old pools' domains (`lyrcloud-auth`, `lyrtrip-auth`).
+   - Point the new pools at those same prefixes: `HOSTED_UI_PREFIX=lyrcloud-auth` for `deploy-cognito.sh`,
+     `DomainPrefix=lyrtrip-auth` for Lyrtrip's pool.
+   - Sign-in through the Hosted UI is down for those few minutes.
+
+   The Lyrpay and Lyrtrip Android apps only allow the old Hosted UI host names (Capacitor
+   `allowNavigation`), so keeping the prefixes means no new app release. With new prefixes, both apps
+   need a release before the window.
 3. **Copy DynamoDB**: scan each old table and batch-write into the new table of the same name, rewriting
    user IDs from the map. Update anything that names the account: the delegation set entry
    (`system/delegation-set`), account IDs, bucket names, ARNs. Afterwards, compare row counts table by
@@ -116,16 +145,17 @@ Passwords can't be exported. Here that barely matters:
 | Twilio, FCM, CJ, Alibaba | Callback URLs, if any |
 | DNA / OpenSRS | Nothing for DNA (it uses an API key). OpenSRS needs the new fixed outbound IP added to its allow-list. |
 | Cloud customers (2 users) | Each AWS access role trusts the old account ID. They have to update the role from the new template (`lyrcloud-cloud` publishes it). |
-| Lyrpay Android app | Check its built-in API URLs. If it has any, a new release must go out **before** the window. |
+| Lyrpay and Lyrtrip Android apps | Check their built-in API URLs. If they have any, a new release must go out **before** the window. The Hosted UI host names stay the same (window step 2). |
 | `lyr.mobileconfig` installed on devices | It points at the old DNS resolver URL. Users have to reinstall it, or the old resolver can keep forwarding for the 30 days. |
 | `lyrcloud` CLI on npm | Publish the new version (new-account.md, step 7) |
 
 ## After
 
 - **Day 1–7:** keep watching errors in the new account and keep the old one as it is.
-- **Day 30:** if nothing came up, empty the old account. Delete its Cognito pool domains so the
-  `lyrcloud-auth` and `lyrtrip-auth` prefixes are freed, then its buckets (the names become free for the
-  new account). Then close it.
+- **Day 30:** if nothing came up, empty the old account. Its Cognito pool domains are already gone (window
+  step 2). Delete its buckets, which frees their names for the new account, then close it.
+- **Rollback:** the old pools have no Hosted UI domain after the window. To switch back, delete the new
+  pools' domains and put `lyrcloud-auth` and `lyrtrip-auth` back on the old pools.
 - **Bills:** the old account bills until it's closed; Savings Plans and Reserved Instances don't move.
 
 ## Scripts
@@ -137,6 +167,7 @@ same account is allowed, as a preview.
 | Step | Script | Notes |
 | --- | --- | --- |
 | Phase 0.4 | `node scripts/migrate/secrets.mjs` | Never prints values. Overwrites the values the stacks generated with the old ones. |
+| Phase 0.4 | `node scripts/migrate/function-env.mjs` | Lyrtrip's search and checkout settings by default (`--functions` for others). Never prints values. Swaps pool and client IDs (matched by name) and the account ID. Keeps keys the new function already has unless `--overwrite`. Lists values that still name old resources. |
 | Phase 1 / window 2 | `node scripts/migrate/users.mjs` | Creates users, links Google and GitHub, copies groups. Leaves unconfirmed sign-ups behind. Writes `migrate-out/user-map.json`, which is git-ignored because it holds user IDs. |
 | Window 3 | `node scripts/migrate/tables.mjs`, then `--verify` | Swaps user IDs using the map. Lists items that mention the old account ID instead of guessing. Skips the account-specific cache rows. |
 | Window 4 | `scripts/migrate/s3.sh old=new ...` | Copies through a local folder. Run it days ahead, then again in the window. |
@@ -147,4 +178,6 @@ Previewed against the live account on 2026-12-02:
 - **tables:** every table found. A test map swapped user IDs in the users, domains, functions, cloud,
   affiliates and Lyrsoft work tables.
 - **secrets:** all 30 found.
+- **function settings** (2026-12-04): 27 on `lyrtrip-search` and 1 on `lyrtrip-stripe-checkout`. Only
+  `JOB_PROFILE_BUCKET` names the account, and the swap gives the bucket name the `lyrtrip-live` stack creates.
 - **DNS:** 4 zones ready. lyrcloud.com needs a zone ID chosen, because 3 zones have that name.

@@ -37,11 +37,17 @@ aws secretsmanager create-secret --name lyrcloud/lyr-ca --secret-string file://l
 ## 3. Sign-in (Cognito)
 
 ```bash
-HOSTED_UI_PREFIX=lyrcloud-login GOOGLE_CLIENT_ID=... GOOGLE_CLIENT_SECRET=... bash scripts/deploy-cognito.sh
+HOSTED_UI_PREFIX=lyrcloud-login CREATE_PARTNER_CLIENTS=true \
+  GOOGLE_CLIENT_ID=... GOOGLE_CLIENT_SECRET=... bash scripts/deploy-cognito.sh
 ```
 
+- `CREATE_PARTNER_CLIENTS=true` also creates the `lyrtrip-web`, `lyrshop-web` and `lyrpay-web` clients. The
+  old account made them by hand, and the script refuses this flag there. Hand their IDs (outputs
+  `LyrtripClientId`, `LyrshopClientId`, `LyrpayClientId`) to those products' deploys.
 - The prefix `lyrcloud-auth` stays taken until the old account deletes its pool domain, so pick another one
-  now. You can move back to `lyrcloud-auth` later, or use a custom domain such as `auth.lyrcloud.com`.
+  for the rehearsal. In the cut-over window, delete the old domain and move this pool back to
+  `lyrcloud-auth` (migration-plan.md, window step 2). That keeps the sign-in URLs that apps already
+  have built in.
 - Add the `GoogleRedirectUri` output to the Google OAuth client's authorized redirect URIs.
 - One Lyr login needs the Lyr pool in this account first (Lyrtrip repo). Once it's there, rerun with
   `LYR_USER_POOL_ID`, `LYR_BRIDGE_CLIENT_ID` and `LYRSHOP_FUNCTION_NAME` set.

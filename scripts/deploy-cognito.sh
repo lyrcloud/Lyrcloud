@@ -9,6 +9,8 @@
 #                        Google OAuth client afterwards.
 #   LYR_USER_POOL_ID / LYR_BRIDGE_CLIENT_ID / LYRSHOP_FUNCTION_NAME   the Lyr pool (Lyrtrip repo) and Lyrshop's
 #                        function in this account, for one Lyr login. Left empty, that bridge is off.
+#   CREATE_PARTNER_CLIENTS=true   also creates the lyrtrip-web, lyrshop-web and lyrpay-web clients, which the old
+#                        account made by hand. New account only: in the old one it would make second copies.
 # GitHub sign-in needs the bridge first: scripts/deploy-github-bridge.sh, then rerun with GITHUB_BRIDGE_URL set.
 set -euo pipefail
 
@@ -23,6 +25,13 @@ else
   # The template's defaults point at the original account's Lyr pool and Lyrshop function: don't use them here.
   params+=("LyrUserPoolId=${LYR_USER_POOL_ID:-}" "LyrBridgeClientId=${LYR_BRIDGE_CLIENT_ID:-}" "LyrshopFunctionName=${LYRSHOP_FUNCTION_NAME:-}")
   unset LYR_USER_POOL_ID LYR_BRIDGE_CLIENT_ID LYRSHOP_FUNCTION_NAME
+fi
+if [[ "${CREATE_PARTNER_CLIENTS:-}" == true ]]; then
+  if [[ "$(aws sts get-caller-identity --query Account --output text)" == 479664683751 ]]; then
+    echo "CREATE_PARTNER_CLIENTS: the old account already has these clients (made by hand). Stopping." >&2
+    exit 1
+  fi
+  params+=("CreatePartnerClients=true")
 fi
 add HostedUiDomainPrefix "${HOSTED_UI_PREFIX:-}"
 add GoogleClientId "${GOOGLE_CLIENT_ID:-}"
