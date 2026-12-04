@@ -1,29 +1,28 @@
 // Lyrcloud Workspaces: VS Code and a terminal in the browser, one Fargate task per person, reached at
-// https://<id>.<WS_DOMAIN> through a shared load balancer. Part of the projects Lambda (index.mjs passes
-// its helpers in), because it reuses the GitHub connection and the plan checks.
+// https://<id>.<WS_DOMAIN> through a CloudFront distribution (infra/aws/workspaces.yml) whose function looks the
+// id up in a KeyValueStore and sends the request to that task's public address. No load balancer, so nothing
+// is billed while no workspace runs. Part of the projects Lambda (index.mjs passes its helpers in), because it
+// reuses the GitHub connection and the plan checks.
 //
-//   GET  /projects/workspace                 status, size, hours used this month
-//   POST /projects/workspace/start           start it (Scale and Enterprise plans, and staff)
+//   GET  /projects/workspace                 status, size, price, hours used this month, credit
+//   POST /projects/workspace/start           start it (plan hours first, then Lyrcloud credit by the minute)
 //   POST /projects/workspace/stop            save the files and stop
 //   POST /projects/workspace/open            { type: open|terminal|clone|push, ... } → a one-time launch link
 //   GET  /admin/workspaces                   every workspace (staff)
 //   POST /admin/workspaces/{userId}/stop     stop someone's workspace (staff)
 //   POST /public/workspace/save              the gate asks where to upload a snapshot (signed by the gate)
-// ECS task state changes (EventBridge) attach and detach the load balancer route.
+// ECS task state changes (EventBridge) write and remove the edge route, and bill the time when a task stops.
+//
+// The hop from CloudFront to the task is plain HTTP on port 8080. The task's security group lets in only
+// CloudFront's origin-facing addresses, and the gate refuses any request without the x-lyr-edge header,
+// a value derived from this task's gate secret that only the edge route (and the gate) knows.
 //
 // Files: the gate packs /home/coder and PUTs it to s3://WS_BUCKET/homes/<userId>.tar.zst through a presigned
 // URL from this API, so the containers themselves hold no AWS credentials and can't reach anyone else's files.
 import { randomBytes } from 'node:crypto';
 import { DescribeTasksCommand, ECSClient, RunTaskCommand, StopTaskCommand } from '@aws-sdk/client-ecs';
-import {
-  CreateRuleCommand,
-  CreateTargetGroupCommand,
-  DeleteRuleCommand,
-  DeleteTargetGroupCommand,
-  DescribeTargetHealthCommand,
-  ElasticLoadBalancingV2Client,
-  RegisterTargetsCommand,
-} from '@aws-sdk/client-elastic-load-balancing-v2';
+import { DescribeNetworkInterfacesCommand, EC2Client } from '@aws-sdk/client-ec2';
+import { CloudFrontKeyValueStoreClient, DeleteKeyCommand, DescribeKeyValueStoreCommand, PutKeyCommand } from '@aws-sdk/client-cloudfront-keyvaluestore';
 import { GetObjectCommand, HeadObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { ScanCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
@@ -36,6 +35,9 @@ import {
   MAX_SNAPSHOT_BYTES,
   monthKey,
   sealToken,
+  sessionBudget,
+  sessionCharge,
+  sign,
   stamp,
   stampValid,
   tokenUser,
@@ -48,11 +50,14 @@ const CONTAINER = 'workspace';
 export function createWorkspaces(deps) {
   const env = process.env;
   const { ddb, TABLE, getItem, update, json, error, parseJson, isStaff, seal, unseal, getProjectsSecret, userAccess, github, includeInInstallation } = deps;
-  const available = Boolean(env.WS_CLUSTER_ARN && env.WS_TASK_DEFINITION && env.WS_LISTENER_ARN);
+  // Prepaid Lyrcloud credit in cents (kept by the cloud API): { balance(userId), add(userId, cents) }.
+  const credit = deps.credit || { balance: async () => 0, add: async () => 0 };
+  const available = Boolean(env.WS_CLUSTER_ARN && env.WS_TASK_DEFINITION && env.WS_ROUTES_ARN);
   const domain = env.WS_DOMAIN || 'ws.lyrcloud.app';
   const dashUrl = env.DASH_URL || 'https://www.lyrcloud.com/dash/';
   const ecs = new ECSClient({});
-  const elb = new ElasticLoadBalancingV2Client({});
+  const ec2 = new EC2Client({});
+  const kvs = deps.kvs || new CloudFrontKeyValueStoreClient({ region: 'us-east-1' });
   const s3 = new S3Client({});
 
   const wsKey = (userId) => ({ pk: `workspace#${userId}`, sk: 'workspace' });
@@ -63,8 +68,8 @@ export function createWorkspaces(deps) {
   const now = () => new Date().toISOString();
   const limitsOf = (who) => workspaceLimitsFor(who.plan, isStaff(who.role));
 
-  async function usedMinutes(userId) {
-    return (await getItem(usageKey(userId)))?.minutes || 0;
+  async function usedMinutes(userId, month) {
+    return (await getItem(usageKey(userId, month)))?.minutes || 0;
   }
 
   // The workspace row, created (with its public id) the first time someone looks.
@@ -78,13 +83,16 @@ export function createWorkspaces(deps) {
 
   async function view(who, item) {
     const limits = limitsOf(who);
-    const access = await userAccess(who.userId).catch(() => null);
+    const [access, used, balance] = await Promise.all([userAccess(who.userId).catch(() => null), usedMinutes(who.userId), credit.balance(who.userId).catch(() => 0)]);
+    const budget = sessionBudget(limits, used, balance);
     return {
       available,
-      allowed: Boolean(limits),
+      allowed: budget.minutes >= 5,
       plan: who.plan,
-      limits: limits ? { ...limits, idleMinutes: IDLE_MINUTES } : null,
-      usedMinutes: await usedMinutes(who.userId),
+      limits: { ...limits, idleMinutes: IDLE_MINUTES },
+      usedMinutes: used,
+      credit: balance,
+      budgetMinutes: budget.minutes,
       status: item.status,
       ready: Boolean(item.ready),
       url: `https://${hostOf(item)}`,
@@ -98,60 +106,54 @@ export function createWorkspaces(deps) {
     };
   }
 
-  // ------------------------------------------------ the load balancer route
+  // ------------------------------------------------ the edge route
 
-  async function attachRoute(item, ip) {
-    const { TargetGroups } = await elb.send(new CreateTargetGroupCommand({
-      Name: `lyr-ws-${item.wsid}`,
-      Protocol: 'HTTP',
-      Port: 8080,
-      VpcId: env.WS_VPC_ID,
-      TargetType: 'ip',
-      HealthCheckPath: '/_lyr/health',
-      HealthCheckIntervalSeconds: 10,
-      HealthyThresholdCount: 2,
-      UnhealthyThresholdCount: 3,
-      Matcher: { HttpCode: '200' },
-      Tags: [{ Key: 'lyr:workspace', Value: item.wsid }],
-    }));
-    const tgArn = TargetGroups[0].TargetGroupArn;
-    await elb.send(new RegisterTargetsCommand({ TargetGroupArn: tgArn, Targets: [{ Id: ip, Port: 8080 }] }));
-    for (let attempt = 0; ; attempt += 1) {
-      const priority = 1000 + Math.floor(Math.random() * 48000);
+  // The KeyValueStore takes one change per ETag; retry when another write got in first.
+  async function setEdge(key, value) {
+    for (let attempt = 1; ; attempt += 1) {
       try {
-        const { Rules } = await elb.send(new CreateRuleCommand({
-          ListenerArn: env.WS_LISTENER_ARN,
-          Priority: priority,
-          Conditions: [{ Field: 'host-header', HostHeaderConfig: { Values: [hostOf(item)] } }],
-          Actions: [{ Type: 'forward', TargetGroupArn: tgArn }],
-        }));
-        return { tgArn, ruleArn: Rules[0].RuleArn };
+        const { ETag } = await kvs.send(new DescribeKeyValueStoreCommand({ KvsARN: env.WS_ROUTES_ARN }));
+        await kvs.send(value === null
+          ? new DeleteKeyCommand({ KvsARN: env.WS_ROUTES_ARN, Key: key, IfMatch: ETag })
+          : new PutKeyCommand({ KvsARN: env.WS_ROUTES_ARN, Key: key, Value: value, IfMatch: ETag }));
+        return;
       } catch (err) {
-        if (err.name !== 'PriorityInUseException' || attempt >= 5) throw err;
+        if (value === null && err.name === 'ResourceNotFoundException') return;
+        if (attempt >= 4 || !['ConflictException', 'ValidationException'].includes(err.name)) throw err;
+        await new Promise((resolve) => setTimeout(resolve, 300 * attempt));
       }
     }
   }
 
-  async function detachRoute(item) {
-    if (item.ruleArn) await elb.send(new DeleteRuleCommand({ RuleArn: item.ruleArn })).catch((err) => { if (err.name !== 'RuleNotFoundException') throw err; });
-    if (item.tgArn) await elb.send(new DeleteTargetGroupCommand({ TargetGroupArn: item.tgArn })).catch((err) => { if (err.name !== 'TargetGroupNotFoundException') throw err; });
+  // The header CloudFront adds and the gate checks: only this task's edge route can produce it.
+  const edgeSecret = (gateSecret) => sign(gateSecret, 'edge', 'origin');
+
+  const taskEni = (task) => task.attachments?.find((a) => a.type === 'ElasticNetworkInterface' || a.type === 'eni')
+    ?.details?.find((d) => d.name === 'networkInterfaceId')?.value;
+
+  async function attachRoute(item, task) {
+    const eni = taskEni(task);
+    if (!eni) throw new Error(`No network interface on ${task.taskArn}`);
+    const { NetworkInterfaces = [] } = await ec2.send(new DescribeNetworkInterfacesCommand({ NetworkInterfaceIds: [eni] }));
+    const origin = NetworkInterfaces[0]?.Association?.PublicDnsName;
+    if (!origin) throw new Error(`No public address on ${task.taskArn}`);
+    const secret = unseal(await getProjectsSecret(), item.gateSecret);
+    await setEdge(item.wsid, JSON.stringify({ o: origin, k: edgeSecret(secret) }));
+    return { origin };
   }
 
-  const taskIp = (task) => task.attachments?.find((a) => a.type === 'ElasticNetworkInterface' || a.type === 'eni')
-    ?.details?.find((d) => d.name === 'privateIPv4Address')?.value;
+  const detachRoute = (item) => setEdge(item.wsid, null);
 
   // ------------------------------------------------ task state
 
   async function onRunning(task) {
     const item = await getItem(wsKey(task.startedBy));
     if (!item || item.taskArn !== task.taskArn || item.status !== 'starting') return;
-    const ip = taskIp(task);
-    if (!ip) throw new Error(`No IP address on ${task.taskArn}`);
-    const route = await attachRoute(item, ip);
+    const route = await attachRoute(item, task);
     await update(wsKey(item.userId), { status: 'running', startedAt: task.startedAt ? new Date(task.startedAt).toISOString() : now(), ...route });
   }
 
-  const STOP_REASONS = { idle: 'Stopped after 30 minutes without use', limit: 'Reached the session limit', stop: 'Stopped', staff: 'Stopped by Lyrcloud' };
+  const STOP_REASONS = { idle: 'Stopped after 30 minutes without use', limit: 'Reached the session limit, or the included hours and credit ran out', stop: 'Stopped', staff: 'Stopped by Lyrcloud' };
 
   async function onStopped(task) {
     const item = await getItem(wsKey(task.startedBy));
@@ -174,15 +176,20 @@ export function createWorkspaces(deps) {
     const stopped = task.stoppedAt ? new Date(task.stoppedAt).getTime() : Date.now();
     const minutes = started ? Math.max(1, Math.ceil((stopped - started) / 60_000)) : 0;
     if (minutes) {
+      // Billed at the size and plan the session started with (kept on the row at start).
+      const limits = item.sessionLimits || workspaceLimitsFor('launch');
+      const month = monthKey(new Date(started));
+      const charge = sessionCharge(limits, minutes, await usedMinutes(item.userId, month));
       await ddb.send(new UpdateCommand({
         TableName: TABLE,
-        Key: usageKey(item.userId, monthKey(new Date(started))),
-        UpdateExpression: 'ADD minutes :m SET expiresAt = :e',
-        ExpressionAttributeValues: { ':m': minutes, ':e': Math.floor(Date.now() / 1000) + 400 * 86400 },
+        Key: usageKey(item.userId, month),
+        UpdateExpression: 'ADD minutes :m, paidMinutes :p, cents :c SET expiresAt = :e',
+        ExpressionAttributeValues: { ':m': minutes, ':p': charge.paidMinutes, ':c': charge.cents, ':e': Math.floor(Date.now() / 1000) + 400 * 86400 },
       }));
+      if (charge.cents) await credit.add(item.userId, -charge.cents);
     }
     const reason = STOP_REASONS[item.stopReason] || (item.status === 'starting' ? `Couldn’t start: ${task.stoppedReason || 'unknown reason'}` : task.stoppedReason || 'Stopped');
-    await update(wsKey(item.userId), { status: 'stopped', lastStoppedAt: now(), lastStopReason: reason }, ['gateSecret', 'ready', 'tgArn', 'ruleArn', 'stopReason', 'startedAt', 'checkedAt', 'stoppingAt']);
+    await update(wsKey(item.userId), { status: 'stopped', lastStoppedAt: now(), lastStopReason: reason }, ['gateSecret', 'ready', 'origin', 'sessionLimits', 'stopReason', 'startedAt', 'checkedAt', 'stoppingAt']);
   }
 
   async function onTaskEvent(event) {
@@ -212,9 +219,10 @@ export function createWorkspaces(deps) {
       await ecs.send(new StopTaskCommand({ cluster: env.WS_CLUSTER_ARN, task: item.taskArn, reason: 'Stop timed out' }));
     }
     const set = { checkedAt: Date.now() };
-    if (item.status === 'running' && !item.ready && item.tgArn) {
-      const { TargetHealthDescriptions = [] } = await elb.send(new DescribeTargetHealthCommand({ TargetGroupArn: item.tgArn }));
-      if (TargetHealthDescriptions.some((t) => t.TargetHealth?.State === 'healthy')) set.ready = true;
+    // Ready once the gate answers through CloudFront, which also proves the edge route is in place.
+    if (item.status === 'running' && !item.ready && item.origin) {
+      set.ready = await fetch(`https://${hostOf(item)}/_lyr/health`, { signal: AbortSignal.timeout(4000) })
+        .then(async (res) => res.status === 200 && (await res.text()) === 'ok', () => false);
     }
     return update(wsKey(item.userId), set);
   }
@@ -223,13 +231,17 @@ export function createWorkspaces(deps) {
 
   async function start(event, who) {
     const limits = limitsOf(who);
-    if (!limits) return error(403, 'Workspaces come with the Scale and Enterprise plans.');
     const item = await reconcile(await workspaceOf(who.userId));
     if (['starting', 'running'].includes(item.status)) return json(200, { workspace: await view(who, item) });
     if (item.status === 'stopping') return error(409, 'Your workspace is still saving its files. Try again in a moment.');
-    const used = await usedMinutes(who.userId);
-    const left = limits.hoursPerMonth * 60 - used;
-    if (left < 5) return error(429, `You’ve used this month’s ${limits.hoursPerMonth} workspace hours.`);
+    const budget = sessionBudget(limits, await usedMinutes(who.userId), await credit.balance(who.userId));
+    if (budget.minutes < 5) {
+      const price = `$${(limits.hourlyCents / 100).toFixed(2)} an hour`;
+      return error(402, limits.hoursPerMonth
+        ? `You’ve used this month’s ${limits.hoursPerMonth} included hours. Add Lyrcloud credit to keep going at ${price}.`
+        : `Workspaces are ${price}, paid from Lyrcloud credit. Add credit to start (at least half an hour’s worth).`);
+    }
+    const left = budget.minutes;
 
     try {
       await ddb.send(new UpdateCommand({
@@ -256,7 +268,7 @@ export function createWorkspaces(deps) {
       LYR_API: deps.apiBase(event),
       LYR_DASH_URL: dashUrl,
       LYR_IDLE_MINUTES: String(IDLE_MINUTES),
-      LYR_MAX_MINUTES: String(Math.min(limits.maxSessionHours * 60, left)),
+      LYR_MAX_MINUTES: String(left),
       LYR_MAX_SNAPSHOT_BYTES: String(MAX_SNAPSHOT_BYTES),
       LYR_RESTORE_URL: restoreUrl,
     };
@@ -277,7 +289,7 @@ export function createWorkspaces(deps) {
       }));
       const task = result.tasks?.[0];
       if (!task) throw new Error(result.failures?.[0]?.reason || 'No capacity right now');
-      const saved = await update(wsKey(who.userId), { taskArn: task.taskArn, gateSecret: seal(await getProjectsSecret(), gateSecret), startRequestedAt: now() }, ['ready', 'stopReason', 'lastSaveError']);
+      const saved = await update(wsKey(who.userId), { taskArn: task.taskArn, gateSecret: seal(await getProjectsSecret(), gateSecret), startRequestedAt: now(), sessionLimits: limits }, ['ready', 'stopReason', 'lastSaveError']);
       return json(202, { workspace: await view(who, saved) });
     } catch (err) {
       console.error('Starting a workspace failed', err);
@@ -358,10 +370,7 @@ export function createWorkspaces(deps) {
     if (path === '/projects/workspace/start' && method === 'POST') return start(event, who);
     const item = await reconcile(await workspaceOf(who.userId));
     if (path === '/projects/workspace/stop' && method === 'POST') return json(200, { workspace: await view(who, await stopWorkspace(item, 'stop')) });
-    if (path === '/projects/workspace/open' && method === 'POST') {
-      if (!limitsOf(who)) return error(403, 'Workspaces come with the Scale and Enterprise plans.');
-      return launchLink(event, who, item);
-    }
+    if (path === '/projects/workspace/open' && method === 'POST') return launchLink(event, who, item);
     return error(404, 'not_found');
   }
 

@@ -27,7 +27,7 @@ if ws_outputs="$(aws cloudformation describe-stacks --stack-name lyrcloud-worksp
   workspace_params=(
     "WorkspaceClusterArn=$(ws ClusterArn)" "WorkspaceTaskFamily=$(ws TaskDefinitionFamily)" "WorkspaceExecutionRoleArn=$(ws ExecutionRoleArn)"
     "WorkspaceSubnetIds=$(ws SubnetIds)" "WorkspaceSecurityGroupId=$(ws TaskSecurityGroupId)" "WorkspaceVpcId=$(ws VpcId)"
-    "WorkspaceListenerArn=$(ws ListenerArn)" "WorkspaceHomesBucket=$(ws HomesBucketName)" "WorkspacesDomain=$(ws WorkspacesDomain)"
+    "WorkspaceRoutesArn=$(ws RoutesArn)" "WorkspaceHomesBucket=$(ws HomesBucketName)" "WorkspacesDomain=$(ws WorkspacesDomain)"
   )
   echo "Workspaces: on ($(ws WorkspacesDomain))"
 else
@@ -62,7 +62,7 @@ def deps(name, seen):
 needed = set()
 for root in ['@aws-sdk/client-cloudfront-keyvaluestore', '@aws-sdk/signature-v4a', '@aws-sdk/client-codebuild', '@aws-sdk/client-s3',
              '@aws-sdk/client-cloudwatch-logs', '@aws-sdk/client-secrets-manager', '@aws-sdk/client-dynamodb', '@aws-sdk/lib-dynamodb',
-             '@aws-sdk/client-ecs', '@aws-sdk/client-elastic-load-balancing-v2', '@aws-sdk/s3-request-presigner']:
+             '@aws-sdk/client-ecs', '@aws-sdk/client-ec2', '@aws-sdk/s3-request-presigner']:
     deps(root, needed)
 
 with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:

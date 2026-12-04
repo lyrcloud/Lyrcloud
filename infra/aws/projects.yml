@@ -50,9 +50,10 @@ Parameters:
   WorkspaceVpcId:
     Type: String
     Default: ''
-  WorkspaceListenerArn:
+  WorkspaceRoutesArn:
     Type: String
     Default: ''
+    Description: The workspaces KeyValueStore (edge routes to running tasks).
   WorkspaceHomesBucket:
     Type: String
     Default: ''
@@ -63,6 +64,10 @@ Parameters:
     Type: String
     Default: FARGATE
     AllowedValues: [FARGATE, FARGATE_SPOT]
+  # Prepaid Lyrcloud credit (credit#<userId> rows), kept by the cloud API; workspace time past a plan's hours is taken from it.
+  CreditTableName:
+    Type: String
+    Default: lyrcloud-cloud
 
 Conditions:
   HasWorkspaces: !Not [!Equals [!Ref WorkspaceClusterArn, '']]
@@ -303,14 +308,15 @@ Resources:
                   Action: iam:PassRole
                   Resource: !Ref WorkspaceExecutionRoleArn
                 - Effect: Allow
-                  Action: [elasticloadbalancing:CreateTargetGroup, elasticloadbalancing:AddTags, elasticloadbalancing:RegisterTargets, elasticloadbalancing:DeleteTargetGroup, elasticloadbalancing:DescribeTargetHealth]
-                  Resource: !Sub 'arn:aws:elasticloadbalancing:${AWS::Region}:${AWS::AccountId}:targetgroup/lyr-ws-*/*'
+                  Action: ec2:DescribeNetworkInterfaces # a task's public DNS name, for its edge route
+                  Resource: '*'
                 - Effect: Allow
-                  Action: [elasticloadbalancing:CreateRule, elasticloadbalancing:DeleteRule, elasticloadbalancing:AddTags]
-                  Resource:
-                    - !Ref WorkspaceListenerArn
-                    - !Sub 'arn:aws:elasticloadbalancing:${AWS::Region}:${AWS::AccountId}:listener-rule/app/lyrcloud-workspaces/*'
-                    - !Sub 'arn:aws:elasticloadbalancing:${AWS::Region}:${AWS::AccountId}:targetgroup/lyr-ws-*/*'
+                  Action: [cloudfront-keyvaluestore:DescribeKeyValueStore, cloudfront-keyvaluestore:PutKey, cloudfront-keyvaluestore:DeleteKey]
+                  Resource: !Ref WorkspaceRoutesArn
+                - Effect: Allow
+                  Action: [dynamodb:GetItem, dynamodb:UpdateItem]
+                  Resource: !Sub 'arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${CreditTableName}'
+                  Condition: { 'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': ['credit#*'] } }
                 - Effect: Allow
                   Action: [s3:GetObject, s3:PutObject]
                   Resource: !Sub 'arn:aws:s3:::${WorkspaceHomesBucket}/homes/*'
@@ -346,7 +352,8 @@ Resources:
           WS_SUBNETS: !Ref WorkspaceSubnetIds
           WS_SECURITY_GROUP: !Ref WorkspaceSecurityGroupId
           WS_VPC_ID: !Ref WorkspaceVpcId
-          WS_LISTENER_ARN: !Ref WorkspaceListenerArn
+          WS_ROUTES_ARN: !Ref WorkspaceRoutesArn
+          CREDIT_TABLE_NAME: !If [HasWorkspaces, !Ref CreditTableName, '']
           WS_BUCKET: !Ref WorkspaceHomesBucket
           WS_DOMAIN: !Ref WorkspacesDomain
           WS_CAPACITY_PROVIDER: !Ref WorkspaceCapacityProvider

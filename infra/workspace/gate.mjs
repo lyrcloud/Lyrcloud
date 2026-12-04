@@ -1,4 +1,6 @@
-// The gate in front of a Lyrcloud workspace. It is the only thing the load balancer reaches:
+// The gate in front of a Lyrcloud workspace. It is the only thing CloudFront reaches (plain HTTP on :8080):
+//   - refuses any request without the x-lyr-edge header the workspace's edge route adds, so nothing but
+//     that route (not other CloudFront distributions, not the open internet) gets through,
 //   - signs the owner in from a short-lived launch token the projects API made (then a cookie),
 //   - proxies VS Code (code-server on :8081) and the terminal (ttyd on :7681, under /terminal),
 //     websockets included, and refuses requests from other origins,
@@ -85,6 +87,16 @@ export function createGate(options = {}) {
   let saving = null;
   let stopping = false;
   const usedNonces = new Map();
+  const edge = Buffer.from(sign(secret, 'edge', 'origin'));
+  const fromEdge = (req) => {
+    const got = Buffer.from(String(req.headers['x-lyr-edge'] || ''));
+    return got.length === edge.length && timingSafeEqual(got, edge);
+  };
+  // The header is for the gate only: code-server and ttyd never see it.
+  const dropEdge = (req) => {
+    delete req.headers['x-lyr-edge'];
+    for (let i = req.rawHeaders.length - 2; i >= 0; i -= 2) if (req.rawHeaders[i].toLowerCase() === 'x-lyr-edge') req.rawHeaders.splice(i, 2);
+  };
   const jobs = new Map();
 
   const touch = () => { lastActivity = Date.now(); };
@@ -295,11 +307,12 @@ poll();
   }
 
   function proxyUpgrade(req, socket, head) {
-    if (!hasSession(req) || !sameOrigin(req)) {
+    if (!fromEdge(req) || !hasSession(req) || !sameOrigin(req)) {
       socket.end('HTTP/1.1 403 Forbidden\r\n\r\n');
       return;
     }
     touch();
+    dropEdge(req);
     const target = net.connect(upstream(req.url), '127.0.0.1', () => {
       const lines = [`${req.method} ${req.url} HTTP/1.1`];
       for (let i = 0; i < req.rawHeaders.length; i += 2) lines.push(`${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}`);
@@ -317,6 +330,11 @@ poll();
 
   async function handle(req, res) {
     const url = new URL(req.url, origin);
+    if (!fromEdge(req)) {
+      res.writeHead(403, { 'content-type': 'text/plain' });
+      return res.end('Not allowed');
+    }
+    dropEdge(req);
     if (url.pathname === '/_lyr/health') {
       res.writeHead(200, { 'content-type': 'text/plain' });
       return res.end('ok');

@@ -201,7 +201,19 @@ async function caller(event) {
 }
 
 // Browser workspaces (VS Code and a terminal), sharing this function's helpers and GitHub connection.
+// Prepaid Lyrcloud credit (cents) lives in the cloud API's table (credit#<userId>), shared with managed hosting.
+const CREDIT_TABLE = env.CREDIT_TABLE_NAME;
+const workspaceCredit = {
+  balance: async (userId) => (CREDIT_TABLE ? Number((await ddb.send(new GetCommand({ TableName: CREDIT_TABLE, Key: { pk: `credit#${userId}`, sk: 'credit' } }))).Item?.cents || 0) : 0),
+  add: async (userId, cents) => {
+    if (!CREDIT_TABLE) return 0;
+    const { Attributes } = await ddb.send(new UpdateCommand({ TableName: CREDIT_TABLE, Key: { pk: `credit#${userId}`, sk: 'credit' }, UpdateExpression: 'ADD cents :c SET updatedAt = :t', ExpressionAttributeValues: { ':c': cents, ':t': new Date().toISOString() }, ReturnValues: 'ALL_NEW' }));
+    return Number(Attributes.cents);
+  },
+};
+
 const workspaces = createWorkspaces({
+  credit: workspaceCredit,
   ddb, TABLE, getItem, update, json, error, parseJson, isStaff, seal, unseal, apiBase,
   getProjectsSecret, github, userAccess: (userId) => userAccess(userId), includeInInstallation: (access, repoId) => includeInInstallation(access, repoId),
 });

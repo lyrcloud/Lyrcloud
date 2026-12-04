@@ -19,13 +19,17 @@ node --test api/projects/workspaces.test.mjs
 zone="$(aws route53 list-hosted-zones-by-name --dns-name "$WORKSPACES_ZONE" --query "HostedZones[?Name=='$WORKSPACES_ZONE.'].Id | [0]" --output text)"
 [[ "$zone" != None && -n "$zone" ]] || { echo "No Route 53 hosted zone for $WORKSPACES_ZONE (set WORKSPACES_ZONE)" >&2; exit 1; }
 zone="${zone##*/}"
+# The task security group lets in only CloudFront's origin-facing addresses.
+prefix_list="$(aws ec2 describe-managed-prefix-lists --filters Name=prefix-list-name,Values=com.amazonaws.global.cloudfront.origin-facing --query 'PrefixLists[0].PrefixListId' --output text)"
+[[ "$prefix_list" == pl-* ]] || { echo "Couldn't find CloudFront's origin-facing prefix list" >&2; exit 1; }
 
 aws cloudformation deploy \
   --stack-name "$STACK" \
   --template-file infra/aws/workspaces.yml \
   --capabilities CAPABILITY_IAM \
   --no-fail-on-empty-changeset \
-  --parameter-overrides "WorkspacesDomain=$WORKSPACES_DOMAIN" "HostedZoneId=$zone" "ArtifactsBucketName=$ARTIFACTS_BUCKET"
+  --parameter-overrides "WorkspacesDomain=$WORKSPACES_DOMAIN" "HostedZoneId=$zone" "ArtifactsBucketName=$ARTIFACTS_BUCKET" \
+    "CloudFrontPrefixListId=$prefix_list" "RouterCode=$(cat infra/cloudfront/workspace-router.js)"
 
 output() { aws cloudformation describe-stacks --stack-name "$STACK" --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue | [0]" --output text; }
 

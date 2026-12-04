@@ -4,21 +4,52 @@
 // workspaces.test.mjs checks that both copies agree.
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 
-// Fargate size, monthly hours and the longest single session per plan. Launch (free) has none:
-// workspaces run any code their owner likes, so they're for paying accounts.
-export const WORKSPACE_LIMITS = {
-  launch: null,
-  scale: { cpu: 1024, memory: 4096, hoursPerMonth: 60, maxSessionHours: 8 },
-  enterprise: { cpu: 2048, memory: 8192, hoursPerMonth: 300, maxSessionHours: 12 },
+// Fargate size, hours included each month, and the longest single session. Time past the included hours
+// (and all of it on Launch) is paid by the minute from prepaid Lyrcloud credit (bought with Lyrpay, shared
+// with managed hosting) at WORKSPACE_HOURLY_CENTS. Fargate costs Lyrcloud about $0.063 an hour at 1 vCPU and
+// 4 GB and $0.122 at 2 vCPU and 8 GB (with the public IPv4 address), so the prices keep roughly 58% each.
+export const WORKSPACE_SIZES = {
+  standard: { label: '1 vCPU · 4 GB', cpu: 1024, memory: 4096, hourlyCents: 15 },
+  large: { label: '2 vCPU · 8 GB', cpu: 2048, memory: 8192, hourlyCents: 30 },
 };
-export const STAFF_LIMITS = WORKSPACE_LIMITS.enterprise;
+export const WORKSPACE_LIMITS = {
+  launch: { size: 'standard', hoursPerMonth: 0, maxSessionHours: 8 },
+  scale: { size: 'standard', hoursPerMonth: 60, maxSessionHours: 8 },
+  enterprise: { size: 'large', hoursPerMonth: 300, maxSessionHours: 12 },
+};
+export const STAFF_LIMITS = { ...WORKSPACE_LIMITS.enterprise, staff: true };
 export const IDLE_MINUTES = 30;
+// Paid time needs at least this much credit to start, so a session isn't over before VS Code loads.
+export const MIN_PAID_MINUTES = 30;
 // A snapshot of the home folder is one S3 PUT, so it must stay under 5 GB.
 export const MAX_SNAPSHOT_BYTES = 4.5 * 1024 ** 3;
 
+// { size, label, cpu, memory, hourlyCents, hoursPerMonth, maxSessionHours, staff? }
 export function workspaceLimitsFor(plan, staff = false) {
-  if (staff) return STAFF_LIMITS;
-  return WORKSPACE_LIMITS[plan] || null;
+  const limits = staff ? STAFF_LIMITS : WORKSPACE_LIMITS[plan] || WORKSPACE_LIMITS.launch;
+  return { ...WORKSPACE_SIZES[limits.size], ...limits };
+}
+
+// Paid minutes cost hourlyCents/60 each, rounded up per session.
+export const centsFor = (minutes, hourlyCents) => Math.ceil((minutes * hourlyCents) / 60);
+
+// How long the next session may run: the included minutes left, then what the credit pays for, up to
+// the session limit. Staff run free. Returns { minutes, includedLeft, paidMinutes }.
+export function sessionBudget(limits, usedMinutes, creditCents) {
+  const max = limits.maxSessionHours * 60;
+  if (limits.staff) return { minutes: max, includedLeft: max, paidMinutes: 0 };
+  const includedLeft = Math.max(0, limits.hoursPerMonth * 60 - usedMinutes);
+  const paidMinutes = Math.max(0, Math.floor((Math.max(0, creditCents) * 60) / limits.hourlyCents));
+  const paid = paidMinutes >= MIN_PAID_MINUTES || includedLeft >= 5 ? paidMinutes : 0;
+  return { minutes: Math.min(max, includedLeft + paid), includedLeft, paidMinutes: paid };
+}
+
+// What a finished session of `minutes` costs, after the included minutes left when it ended.
+export function sessionCharge(limits, minutes, usedBefore) {
+  if (limits.staff) return { includedMinutes: minutes, paidMinutes: 0, cents: 0 };
+  const includedMinutes = Math.min(minutes, Math.max(0, limits.hoursPerMonth * 60 - usedBefore));
+  const paidMinutes = minutes - includedMinutes;
+  return { includedMinutes, paidMinutes, cents: centsFor(paidMinutes, limits.hourlyCents) };
 }
 
 export const monthKey = (date = new Date()) => date.toISOString().slice(0, 7);

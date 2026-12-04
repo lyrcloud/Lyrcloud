@@ -1484,6 +1484,11 @@ let workspaceTimer = null;
 async function loadWorkspace() {
   workspace.loading = true;
   try {
+    if (currentRoute?.params?.get('credit')) {
+      history.replaceState(null, '', '#/workspace');
+      const { credit } = await cloudApi('/cloud/credit/check', { method: 'POST' });
+      toast(`Lyrcloud credit: ${money(credit)}`);
+    }
     workspace.data = (await projectsApi('/projects/workspace')).workspace;
     workspace.error = '';
   } catch (error) {
@@ -1523,7 +1528,7 @@ function workspaceOffView() {
   return `${WORKSPACE_HEAD()}
     <section class="panel">
       <div class="panel-head"><h2>Your workspace <span class="status pending">Coming soon</span></h2></div>
-      <p class="muted">Workspaces aren’t switched on yet. They’ll come with the Scale (60 hours a month) and Enterprise (300 hours) plans.</p>
+      <p class="muted">Workspaces aren’t switched on yet. You’ll pay only while yours runs, by the minute from Lyrcloud credit: ${money(WORKSPACE_PRICE.standard)} an hour (1 vCPU, 4 GB). Scale includes ${WORKSPACE_HOURS.scale} hours a month and Enterprise ${WORKSPACE_HOURS.enterprise} (2 vCPU, 8 GB, then ${money(WORKSPACE_PRICE.large)} an hour).</p>
       <div class="row"><button class="btn primary" disabled>Start workspace</button><button class="btn" disabled>Open VS Code ↗</button><button class="btn" disabled>Open terminal ↗</button></div>
     </section>
     <div class="grid-2">${features.map(([icon, title, text]) => `<section class="panel"><h3><span aria-hidden="true">${icon}</span> ${title}</h3><p class="muted">${text}</p></section>`).join('')}</div>`;
@@ -1535,22 +1540,24 @@ function workspaceView(route) {
   if (workspace.error) return `${head}<section class="panel"><p class="form-error">${esc(workspace.error)}</p><button class="btn" data-action="workspace-refresh">Try again</button></section>`;
   const w = workspace.data;
   if (!w) return `${head}<section class="panel"><p class="muted">Loading your workspace…</p></section>`;
-  if (!w.allowed) {
+  const { limits } = w;
+  const price = `${money(limits.hourlyCents)} an hour`;
+  if (!w.allowed && w.status === 'stopped') {
     return `${head}
       <section class="panel empty">
         <span class="empty-icon" aria-hidden="true">${icons.workspace}</span>
-        <h2>Workspaces come with Scale</h2>
-        <p>A full VS Code and terminal in a browser tab: ${esc(String(WORKSPACE_HOURS.scale))} hours a month on Scale, ${esc(String(WORKSPACE_HOURS.enterprise))} on Enterprise.</p>
-        <div class="row center"><a class="btn primary" href="#/plans">See plans</a></div>
+        <h2>${limits.hoursPerMonth ? `This month’s ${limits.hoursPerMonth} included hours are used` : 'Add credit to start your workspace'}</h2>
+        <p>A full VS Code and terminal in a browser tab for ${price} (${esc(limits.label)}), paid by the minute from Lyrcloud credit, only while it runs. ${limits.hoursPerMonth ? '' : `Scale includes ${WORKSPACE_HOURS.scale} hours a month.`}</p>
+        <p class="muted">Your credit: <b>${money(w.credit)}</b></p>
+        <div class="row center">${creditButtons()}${limits.hoursPerMonth ? '' : '<a class="btn" href="#/plans">See plans</a>'}</div>
       </section>`;
   }
-  const { limits } = w;
   const running = w.status === 'running';
   const ready = running && w.ready;
   const [cls, label] = running ? (ready ? ['ok', '● Running'] : ['pending', '◌ Getting ready']) : WORKSPACE_STATUS[w.status] || ['', esc(w.status)];
   const busy = workspace.busy ? ' disabled' : '';
   const notReady = ready ? busy : ' disabled';
-  const left = Math.max(0, limits.hoursPerMonth * 60 - w.usedMinutes);
+  const left = w.budgetMinutes;
   const controls = running || w.status === 'starting'
     ? `<button class="btn primary" data-action="workspace-open" data-type="open"${notReady}>Open VS Code ↗</button>
        <button class="btn" data-action="workspace-open" data-type="terminal"${notReady}>Open terminal ↗</button>
@@ -1568,7 +1575,9 @@ function workspaceView(route) {
       ${w.lastSaveError ? `<p class="form-error">${esc(w.lastSaveError)}</p>` : ''}
       <dl class="facts">
         <dt>Size</dt><dd>${limits.cpu / 1024} vCPU · ${limits.memory / 1024} GB memory · 50 GB disk</dd>
-        <dt>This month</dt><dd>${hours(w.usedMinutes)} of ${limits.hoursPerMonth} h used</dd>
+        <dt>Price</dt><dd>${limits.staff ? 'Free for Lyrcloud staff' : `${limits.hoursPerMonth ? `${limits.hoursPerMonth} h a month included, then ` : ''}${price}, by the minute, only while it runs`}</dd>
+        <dt>This month</dt><dd>${hours(w.usedMinutes)} used${limits.hoursPerMonth ? ` of ${limits.hoursPerMonth} h included` : ''}</dd>
+        ${limits.staff ? '' : `<dt>Credit</dt><dd><b>${money(w.credit)}</b> · next session can run up to ${hours(w.budgetMinutes)} <span class="row">${creditButtons()}</span></dd>`}
         <dt>Stops</dt><dd>After ${limits.idleMinutes} minutes with no tab open, or ${limits.maxSessionHours} hours in one go</dd>
         <dt>Your files</dt><dd>${w.lastSavedAt ? `Saved ${formatDate(w.lastSavedAt)}${w.lastSaveBytes ? ` · ${bytes(w.lastSaveBytes)}` : ''}` : 'Nothing saved yet'}. Everything in your home folder is kept; programs you install with apt are not.</dd>
         ${w.lastStopReason && !running ? `<dt>Last stop</dt><dd>${esc(w.lastStopReason)}${w.lastStoppedAt ? ` · ${formatDate(w.lastStoppedAt)}` : ''}</dd>` : ''}
@@ -1615,6 +1624,10 @@ function workspaceView(route) {
 }
 
 const WORKSPACE_HOURS = { scale: 60, enterprise: 300 };
+// Same as api/projects/workspace-rules.mjs (WORKSPACE_SIZES) and the cloud API's credit packs.
+const WORKSPACE_PRICE = { standard: 15, large: 30 };
+const CREDIT_PACKS = [1000, 2500, 5000];
+const creditButtons = () => CREDIT_PACKS.map((c) => `<button class="btn small" data-action="workspace-credit" data-cents="${c}">+ ${money(c)}</button>`).join(' ');
 
 // Opens a tab straight away (so pop-up blockers allow it), then points it at the one-time launch link.
 async function openWorkspace(body, button) {
@@ -4553,6 +4566,16 @@ const clickActions = {
   },
   'github-connect': (target) => connectGithubAccount(target),
   'workspace-start': () => workspaceCommand('/projects/workspace/start', 'Starting your workspace…'),
+  'workspace-credit': async (target) => {
+    target.disabled = true;
+    try {
+      const { payUrl } = await cloudApi('/cloud/credit', { method: 'POST', body: JSON.stringify({ cents: Number(target.dataset.cents), back: 'workspace' }) });
+      location.href = payUrl;
+    } catch (error) {
+      target.disabled = false;
+      toast(error.message);
+    }
+  },
   'workspace-stop': (target) => {
     if (!confirmed(target, 'Stop your workspace? Your files are saved first.')) return;
     workspaceCommand('/projects/workspace/stop', 'Saving your files and stopping');

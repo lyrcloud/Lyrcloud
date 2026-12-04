@@ -1094,28 +1094,32 @@ async function stopApp(item, base, reason) {
   return update(appKey(item.id), { status: 'stopped', stoppedReason: reason, updatedAt: now() });
 }
 
-async function hostingRoutes(event, method, path, who) {
-  const base = await hostingBase();
-  if (!base) return error(404, 'Managed hosting isn’t available yet.');
-  const items = await itemsOf(who.userId);
-  const apps = items.filter((row) => row.row === 'app');
-  if (path === '/cloud/hosting' && method === 'GET') {
-    for (const app of apps.filter((a) => a.pendingPayment)) await settleApp(app, base).catch(() => {});
-    const fresh = (await itemsOf(who.userId)).filter((row) => row.row === 'app');
-    const refreshed = await Promise.all(fresh.map((a) => (['creating', 'updating', 'deleting'].includes(a.status) ? refresh(a, appKey(a.id)).catch(() => a) : a)));
-    return json(200, { sizes: HOSTING_SIZES, creditPacks: CREDIT_PACKS, credit: await creditOf(who.userId), plan: who.plan, apps: refreshed.filter((a) => a.status !== 'deleted').map(publicApp) });
+// Prepaid Lyrcloud credit, bought with Lyrpay and spent by pay-as-you-go hosting and by workspaces (the
+// projects API takes workspace time from the same credit#<userId> row). Works with hosting switched off.
+//   GET  /cloud/credit          { credit, creditPacks, lyrpayReady }
+//   POST /cloud/credit          { cents, back? } → { payUrl }; back 'workspace' returns to the workspace page
+//   POST /cloud/credit/check    settles paid purchases → { credit }
+// The older /cloud/hosting/credit paths answer the same.
+const CREDIT_BACK = { workspace: '#/workspace', cloud: '#/cloud' };
+async function creditRoutes(event, method, path, who) {
+  if (path === '/cloud/credit' && method === 'GET') {
+    const keys = await getLyrpay().catch(() => null);
+    return json(200, { credit: await creditOf(who.userId), creditPacks: CREDIT_PACKS, lyrpayReady: lyrpay.usable(keys) });
   }
-  if (path === '/cloud/hosting/credit' && method === 'POST') {
-    const cents = Number(parseJson(event)?.cents);
+  if (path === '/cloud/credit' && method === 'POST') {
+    const body = parseJson(event) || {};
+    const cents = Number(body.cents);
     if (!CREDIT_PACKS.includes(cents)) return error(400, `Buy credit in packs of ${CREDIT_PACKS.map((c) => `$${c / 100}`).join(', ')}.`);
     const keys = await getLyrpay();
     if (!lyrpay.usable(keys)) return error(503, 'Payments aren’t switched on yet.');
+    const back = CREDIT_BACK[body.back] || CREDIT_BACK.cloud;
     const id = shortId();
-    const payment = await lyrpay.openPayment(keys, { orderId: `hostcredit-${id}`, amountCents: cents, title: `Lyrcloud hosting credit $${cents / 100}`, returnUrl: `${SITE_URL}/dash/#/cloud?credit=1`, cancelUrl: `${SITE_URL}/dash/#/cloud`, metadata: { kind: 'hosting-credit' }, email: who.email });
+    const payment = await lyrpay.openPayment(keys, { orderId: `hostcredit-${id}`, amountCents: cents, title: `Lyrcloud credit $${cents / 100}`, returnUrl: `${SITE_URL}/dash/${back}?credit=1`, cancelUrl: `${SITE_URL}/dash/${back}`, metadata: { kind: 'lyrcloud-credit' }, email: who.email });
     await put({ pk: `creditpay#${id}`, sk: 'creditpay', row: 'creditpay', id, ownerId: who.userId, cents, paymentId: payment.id, status: 'open', createdAt: now() });
     return json(200, { payUrl: payment.url });
   }
-  if (path === '/cloud/hosting/credit/check' && method === 'POST') {
+  if (path === '/cloud/credit/check' && method === 'POST') {
+    const items = await itemsOf(who.userId);
     let credit = await creditOf(who.userId);
     for (const row of items.filter((r) => r.row === 'creditpay' && r.status === 'open')) {
       const payment = await lyrpay.getPayment(await getLyrpay(), row.paymentId).catch(() => null);
@@ -1128,12 +1132,27 @@ async function hostingRoutes(event, method, path, who) {
         }
       } else if (payment && ['expired', 'cancelled'].includes(payment.status)) await remove({ pk: row.pk, sk: row.sk });
     }
-    // Credit back: restart pay-as-you-go apps that ran out.
-    if (credit > 0) for (const app of apps.filter((a) => a.billing === 'payg' && a.status === 'stopped')) {
+    // Credit back: restart pay-as-you-go apps that ran out (when hosting is on).
+    const base = credit > 0 ? await hostingBase() : null;
+    if (base) for (const app of items.filter((a) => a.row === 'app' && a.billing === 'payg' && a.status === 'stopped')) {
       await deployApp(app, base, { running: true });
       await update(appKey(app.id), { status: 'updating', stoppedReason: null });
     }
     return json(200, { credit });
+  }
+  return error(404, 'not_found');
+}
+
+async function hostingRoutes(event, method, path, who) {
+  const base = await hostingBase();
+  if (!base) return error(404, 'Managed hosting isn’t available yet.');
+  const items = await itemsOf(who.userId);
+  const apps = items.filter((row) => row.row === 'app');
+  if (path === '/cloud/hosting' && method === 'GET') {
+    for (const app of apps.filter((a) => a.pendingPayment)) await settleApp(app, base).catch(() => {});
+    const fresh = (await itemsOf(who.userId)).filter((row) => row.row === 'app');
+    const refreshed = await Promise.all(fresh.map((a) => (['creating', 'updating', 'deleting'].includes(a.status) ? refresh(a, appKey(a.id)).catch(() => a) : a)));
+    return json(200, { sizes: HOSTING_SIZES, creditPacks: CREDIT_PACKS, credit: await creditOf(who.userId), plan: who.plan, apps: refreshed.filter((a) => a.status !== 'deleted').map(publicApp) });
   }
   if (path === '/cloud/hosting/apps' && method === 'POST') {
     const body = parseJson(event) || {};
@@ -1313,6 +1332,8 @@ export const handler = async (event) => {
     if (path === '/cloud/clusters' || path.startsWith('/cloud/clusters/')) return await clusterRoutes(event, method, path, who);
     if (path.startsWith('/cloud/services/')) return await serviceRoutes(event, method, path, who);
     if (path === '/cloud/servers' || path.startsWith('/cloud/servers/')) return await serverRoutes(event, method, path, who);
+    if (path === '/cloud/credit' || path === '/cloud/credit/check') return await creditRoutes(event, method, path, who);
+    if (path === '/cloud/hosting/credit' || path === '/cloud/hosting/credit/check') return await creditRoutes(event, method, path.replace('/hosting', ''), who);
     if (path === '/cloud/hosting' || path.startsWith('/cloud/hosting/')) return await hostingRoutes(event, method, path, who);
     if (path === '/cloud/marketplace' || path.startsWith('/cloud/marketplace/')) return await marketplaceRoutes(event, method, path, who);
     return error(404, 'not_found');

@@ -1,16 +1,16 @@
-// Workspaces: the API (with ECS, the load balancer, S3 and DynamoDB faked) and the gate that runs in
+// Workspaces: the API (with ECS, EC2, the edge route store, S3 and DynamoDB faked) and the gate that runs in
 // each workspace (infra/workspace/gate.mjs), including that both sides read each other's tokens.
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { beforeEach, test } from 'node:test';
 import { ECSClient } from '@aws-sdk/client-ecs';
-import { ElasticLoadBalancingV2Client } from '@aws-sdk/client-elastic-load-balancing-v2';
+import { EC2Client } from '@aws-sdk/client-ec2';
 import { S3Client } from '@aws-sdk/client-s3';
 
 Object.assign(process.env, {
   AWS_REGION: 'us-east-1', AWS_ACCESS_KEY_ID: 'AKIATEST', AWS_SECRET_ACCESS_KEY: 'secret',
   WS_CLUSTER_ARN: 'arn:aws:ecs:us-east-1:1:cluster/lyrcloud-workspaces', WS_TASK_DEFINITION: 'lyrcloud-workspace',
-  WS_LISTENER_ARN: 'arn:listener', WS_SUBNETS: 'subnet-a,subnet-b', WS_SECURITY_GROUP: 'sg-1', WS_VPC_ID: 'vpc-1',
+  WS_ROUTES_ARN: 'arn:kvs/routes', WS_SUBNETS: 'subnet-a,subnet-b', WS_SECURITY_GROUP: 'sg-1', WS_VPC_ID: 'vpc-1',
   WS_BUCKET: 'homes', WS_DOMAIN: 'ws.lyrcloud.app',
 });
 const rules = await import('./workspace-rules.mjs');
@@ -24,6 +24,8 @@ let items;
 let calls;
 let homeExists;
 let fetchCalls;
+let routes;
+let credits;
 const PROJECTS_SECRET = 'projects-secret';
 
 const ddb = {
@@ -71,13 +73,18 @@ ECSClient.prototype.send = async function send(command) {
   if (command.constructor.name === 'DescribeTasksCommand') return { tasks: [{ taskArn: command.input.tasks[0], lastStatus: 'PROVISIONING' }] };
   return {};
 };
-ElasticLoadBalancingV2Client.prototype.send = async function send(command) {
-  calls.push(['elb', command.constructor.name, command.input]);
-  const name = command.constructor.name;
-  if (name === 'CreateTargetGroupCommand') return { TargetGroups: [{ TargetGroupArn: `arn:tg/${command.input.Name}` }] };
-  if (name === 'CreateRuleCommand') return { Rules: [{ RuleArn: 'arn:rule/1' }] };
-  if (name === 'DescribeTargetHealthCommand') return { TargetHealthDescriptions: [{ TargetHealth: { State: 'healthy' } }] };
-  return {};
+EC2Client.prototype.send = async function send(command) {
+  calls.push(['ec2', command.constructor.name, command.input]);
+  return { NetworkInterfaces: [{ NetworkInterfaceId: command.input.NetworkInterfaceIds[0], Association: { PublicDnsName: 'ec2-3-80-1-2.compute-1.amazonaws.com' } }] };
+};
+const kvs = {
+  async send(command) {
+    const name = command.constructor.name;
+    calls.push(['kvs', name, command.input]);
+    if (name === 'PutKeyCommand') routes.set(command.input.Key, command.input.Value);
+    if (name === 'DeleteKeyCommand') routes.delete(command.input.Key);
+    return { ETag: 'e1' };
+  },
 };
 S3Client.prototype.send = async function send(command) {
   if (command.constructor.name === 'HeadObjectCommand') {
@@ -86,10 +93,12 @@ S3Client.prototype.send = async function send(command) {
   }
   throw new Error(`unexpected S3 ${command.constructor.name}`);
 };
-globalThis.fetch = async (url, options) => {
+const fakeFetch = async (url, options) => {
   fetchCalls.push([url, options]);
+  if (String(url).endsWith('/_lyr/health')) return { status: 200, ok: true, text: async () => 'ok' };
   return { status: 202, ok: true, json: async () => ({}) };
 };
+globalThis.fetch = fakeFetch;
 
 const json = (statusCode, body) => ({ statusCode, body: JSON.stringify(body) });
 const error = (statusCode, message) => json(statusCode, { error: message });
@@ -97,6 +106,11 @@ const parseJson = (event) => JSON.parse(event.body || '{}');
 let githubConnected;
 let githubRequests;
 const workspaces = createWorkspaces({
+  kvs,
+  credit: {
+    balance: async (userId) => credits.get(userId) || 0,
+    add: async (userId, cents) => { credits.set(userId, (credits.get(userId) || 0) + cents); return credits.get(userId); },
+  },
   ddb, TABLE: 'projects', getItem, update, json, error, parseJson, seal, unseal,
   isStaff: (role) => role === 'admin' || role === 'superadmin',
   apiBase: () => 'https://api.example.com',
@@ -125,6 +139,9 @@ beforeEach(() => {
   items = new Map();
   calls = [];
   fetchCalls = [];
+  globalThis.fetch = fakeFetch;
+  routes = new Map();
+  credits = new Map();
   homeExists = false;
   githubConnected = false;
   githubRequests = [];
@@ -134,16 +151,39 @@ async function startRunning() {
   await call('POST', '/projects/workspace/start');
   await workspaces.onTaskEvent(taskEvent('RUNNING', {
     startedAt: new Date(Date.now() - 90 * 60_000).toISOString(),
-    attachments: [{ type: 'ElasticNetworkInterface', details: [{ name: 'privateIPv4Address', value: '10.92.0.5' }] }],
+    attachments: [{ type: 'ElasticNetworkInterface', details: [{ name: 'networkInterfaceId', value: 'eni-1' }, { name: 'privateIPv4Address', value: '10.92.0.5' }] }],
   }));
 }
 
 // ---------------------------------------------------------------- rules
 
-test('plans: Launch has no workspace, Scale and Enterprise do, staff always do', () => {
-  assert.equal(rules.workspaceLimitsFor('launch'), null);
+test('plans: hours included on Scale and Enterprise, none on Launch; staff run the large size free', () => {
+  assert.equal(rules.workspaceLimitsFor('launch').hoursPerMonth, 0);
   assert.equal(rules.workspaceLimitsFor('scale').hoursPerMonth, 60);
+  assert.equal(rules.workspaceLimitsFor('enterprise').cpu, 2048);
   assert.equal(rules.workspaceLimitsFor('launch', true).cpu, 2048);
+  assert.equal(rules.sessionCharge(rules.workspaceLimitsFor('launch', true), 600, 0).cents, 0);
+});
+
+test('prices: paid minutes come after the included ones, and stay well above what Fargate costs', () => {
+  const scale = rules.workspaceLimitsFor('scale');
+  const launch = rules.workspaceLimitsFor('launch');
+  // Included hours first, then credit, capped by the session limit.
+  assert.deepEqual(rules.sessionBudget(scale, 0, 0), { minutes: 480, includedLeft: 3600, paidMinutes: 0 });
+  assert.equal(rules.sessionBudget(scale, 3590, 0).minutes, 10);
+  assert.equal(rules.sessionBudget(scale, 3590, 100).minutes, 10 + 400);
+  // Paid time alone needs half an hour's credit to start.
+  assert.equal(rules.sessionBudget(launch, 0, 7).minutes, 0);
+  assert.equal(rules.sessionBudget(launch, 0, 8).minutes, 32);
+  assert.equal(rules.sessionBudget(launch, 0, -50).minutes, 0);
+  // 90 minutes with 30 included left: 60 paid at 15¢ an hour.
+  assert.deepEqual(rules.sessionCharge(scale, 90, 3570), { includedMinutes: 30, paidMinutes: 60, cents: 15 });
+  assert.equal(rules.sessionCharge(launch, 1, 0).cents, 1); // rounded up
+  // Fargate us-east-1 on demand: $0.04048 per vCPU hour, $0.004445 per GB hour, $0.005 per public IPv4 hour.
+  for (const size of Object.values(rules.WORKSPACE_SIZES)) {
+    const cost = (size.cpu / 1024) * 4.048 + (size.memory / 1024) * 0.4445 + 0.5;
+    assert.ok(size.hourlyCents >= cost * 2, `${size.label}: ${size.hourlyCents}¢ vs ${cost.toFixed(2)}¢`);
+  }
 });
 
 test('remote URLs: https only, never with credentials in them', () => {
@@ -170,11 +210,18 @@ test('the API and the gate read each other’s tokens and stamps', () => {
 
 // ---------------------------------------------------------------- API
 
-test('Launch accounts are told to upgrade', async () => {
+test('Launch accounts start with credit, and are asked for it without', async () => {
   const res = await call('POST', '/projects/workspace/start', null, who('launch'));
-  assert.equal(res.status, 403);
-  const status = await call('GET', '/projects/workspace', null, who('launch'));
-  assert.equal(status.body.workspace.allowed, false);
+  assert.equal(res.status, 402);
+  assert.match(res.body.error, /\$0\.15 an hour/);
+  assert.equal((await call('GET', '/projects/workspace', null, who('launch'))).body.workspace.allowed, false);
+  credits.set('user-1', 1000);
+  const started = await call('POST', '/projects/workspace/start', null, who('launch'));
+  assert.equal(started.status, 202);
+  assert.equal(started.body.workspace.credit, 1000);
+  const run = calls.find(([, name]) => name === 'RunTaskCommand')[2];
+  assert.equal(run.overrides.cpu, '1024');
+  assert.equal(Object.fromEntries(run.overrides.containerOverrides[0].environment.map((e) => [e.name, e.value])).LYR_MAX_MINUTES, '480');
 });
 
 test('start runs one Fargate task at the plan’s size, restoring saved files', async () => {
@@ -195,14 +242,18 @@ test('start runs one Fargate task at the plan’s size, restoring saved files', 
   assert.equal(calls.filter(([, name]) => name === 'RunTaskCommand').length, 1);
 });
 
-test('a running task gets a route; the workspace is ready once the load balancer sees it healthy', async () => {
+test('a running task gets an edge route to its public address; ready once the gate answers through CloudFront', async () => {
   await startRunning();
   assert.equal(ws().status, 'running');
-  const rule = calls.find(([, name]) => name === 'CreateRuleCommand')[2];
-  assert.deepEqual(rule.Conditions[0].HostHeaderConfig.Values, [`${ws().wsid}.ws.lyrcloud.app`]);
-  assert.deepEqual(calls.find(([, name]) => name === 'RegisterTargetsCommand')[2].Targets, [{ Id: '10.92.0.5', Port: 8080 }]);
+  assert.deepEqual(calls.find(([, name]) => name === 'DescribeNetworkInterfacesCommand')[2].NetworkInterfaceIds, ['eni-1']);
+  const route = JSON.parse(routes.get(ws().wsid));
+  assert.equal(route.o, 'ec2-3-80-1-2.compute-1.amazonaws.com');
+  // The edge secret is the one the gate expects, derived from this task's gate secret.
+  assert.equal(route.k, gateModule.sign(gateSecret(), 'edge', 'origin'));
+  assert.equal(ws().ready, undefined);
   const status = await call('GET', '/projects/workspace');
   assert.equal(status.body.workspace.ready, true);
+  assert.ok(fetchCalls.some(([url]) => url === `https://${ws().wsid}.ws.lyrcloud.app/_lyr/health`));
 });
 
 test('clone links carry the connected GitHub token, sealed so only that workspace can read it', async () => {
@@ -244,22 +295,39 @@ test('stop asks the gate to save and exit; the stopped task frees its route and 
   await startRunning();
   const res = await call('POST', '/projects/workspace/stop');
   assert.equal(res.body.workspace.status, 'stopping');
-  assert.equal(fetchCalls[0][0], `https://${ws().wsid}.ws.lyrcloud.app/_lyr/shutdown`);
-  assert.ok(rules.stampValid(gateSecret(), 'shutdown', fetchCalls[0][1].headers['x-lyr-stamp']));
+  const shutdown = fetchCalls.find(([url]) => url.endsWith('/_lyr/shutdown'));
+  assert.equal(shutdown[0], `https://${ws().wsid}.ws.lyrcloud.app/_lyr/shutdown`);
+  assert.ok(rules.stampValid(gateSecret(), 'shutdown', shutdown[1].headers['x-lyr-stamp']));
   assert.ok(!calls.some(([, name]) => name === 'StopTaskCommand'));
   const stopped = taskEvent('STOPPED', { startedAt: new Date(Date.now() - 90 * 60_000).toISOString(), stoppedAt: new Date().toISOString() });
   await workspaces.onTaskEvent(stopped);
   await workspaces.onTaskEvent(stopped);
   assert.equal(ws().status, 'stopped');
   assert.equal(ws().gateSecret, undefined);
-  assert.ok(calls.some(([, name]) => name === 'DeleteRuleCommand'));
+  assert.equal(routes.size, 0);
   assert.equal(items.get(`wsusage#user-1|${rules.monthKey()}`).minutes, 90);
+  assert.equal(items.get(`wsusage#user-1|${rules.monthKey()}`).cents, 0); // inside Scale's included hours
 });
 
-test('a month’s hours used up means no more starts', async () => {
+test('time past the included hours is taken from credit, once, at the price the session started with', async () => {
+  items.set(`wsusage#user-1|${rules.monthKey()}`, { pk: 'wsusage#user-1', sk: rules.monthKey(), minutes: 3570 });
+  credits.set('user-1', 1000);
+  await startRunning();
+  const vars = Object.fromEntries(calls.find(([, name]) => name === 'RunTaskCommand')[2].overrides.containerOverrides[0].environment.map((e) => [e.name, e.value]));
+  assert.equal(vars.LYR_MAX_MINUTES, '480');
+  const stopped = taskEvent('STOPPED', { startedAt: new Date(Date.now() - 90 * 60_000).toISOString(), stoppedAt: new Date().toISOString() });
+  await workspaces.onTaskEvent(stopped);
+  await workspaces.onTaskEvent(stopped);
+  assert.equal(credits.get('user-1'), 985);
+  const usage = items.get(`wsusage#user-1|${rules.monthKey()}`);
+  assert.deepEqual([usage.minutes, usage.paidMinutes, usage.cents], [3660, 60, 15]);
+});
+
+test('a month’s included hours used up and no credit means no more starts', async () => {
   items.set(`wsusage#user-1|${rules.monthKey()}`, { pk: 'wsusage#user-1', sk: rules.monthKey(), minutes: 60 * 60 });
   const res = await call('POST', '/projects/workspace/start');
-  assert.equal(res.status, 429);
+  assert.equal(res.status, 402);
+  assert.match(res.body.error, /60 included hours/);
 });
 
 // ---------------------------------------------------------------- gate
@@ -278,9 +346,10 @@ async function startGate(run) {
 }
 
 const realFetch = (await import('node:http')).default;
-function request(url, { method = 'GET', headers = {} } = {}) {
+const EDGE = { 'x-lyr-edge': gateModule.sign('gate-secret', 'edge', 'origin') };
+function request(url, { method = 'GET', headers = {}, edge = true } = {}) {
   return new Promise((resolve, reject) => {
-    const req = realFetch.request(url, { method, headers }, (res) => {
+    const req = realFetch.request(url, { method, headers: { ...(edge ? EDGE : {}), ...headers } }, (res) => {
       let body = '';
       res.on('data', (chunk) => { body += chunk; });
       res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body }));
@@ -333,6 +402,19 @@ test('gate: clone jobs pass the token as a header, never in the URL, and blank i
   }
 });
 
+test('gate: nothing gets in without the edge route’s header, not even the health check', async () => {
+  const { base, close } = await startGate();
+  try {
+    assert.equal((await request(`${base}/_lyr/health`, { edge: false })).status, 403);
+    assert.equal((await request(`${base}/_lyr/health`, { headers: { 'x-lyr-edge': 'guess' } })).status, 403);
+    const token = rules.sealToken('gate-secret', { w: 'abc123abc123', action: { type: 'open' } });
+    assert.equal((await request(`${base}/_lyr/launch?t=${encodeURIComponent(token)}`, { edge: false })).status, 403);
+    assert.equal((await request(`${base}/_lyr/health`)).status, 200);
+  } finally {
+    close();
+  }
+});
+
 test('gate: only the API can tell it to stop', async () => {
   const { base, exits, close } = await startGate();
   globalThis.fetch = async (url) => {
@@ -346,5 +428,28 @@ test('gate: only the API can tell it to stop', async () => {
     assert.deepEqual(exits, [0]);
   } finally {
     close();
+  }
+});
+
+// ---------------------------------------------------------------- edge router (infra/cloudfront/workspace-router.js)
+
+test('router: a running workspace goes to its task with the edge header; anything else gets the stopped page', async () => {
+  const { readFileSync } = await import('node:fs');
+  const code = readFileSync(new URL('../../infra/cloudfront/workspace-router.js', import.meta.url), 'utf8').replace(/^import cf from 'cloudfront';$/m, '');
+  assert.ok(Buffer.byteLength(code) < 10240);
+  const store = new Map([['abc123abc123', JSON.stringify({ o: 'ec2-3-80-1-2.compute-1.amazonaws.com', k: 'edge-key' })]]);
+  let origin = null;
+  const cf = { kvs: () => ({ get: async (key) => { if (!store.has(key)) throw new Error('not found'); return store.get(key); } }), updateRequestOrigin: (o) => { origin = o; } };
+  const handler = new Function('cf', `${code}; return handler;`)(cf);
+  const event = (host, headers = {}) => ({ request: { uri: '/', headers: { host: { value: host }, ...headers } } });
+  const out = await handler(event('abc123abc123.ws.lyrcloud.app', { 'x-lyr-edge': { value: 'forged' } }));
+  assert.equal(out.headers['x-lyr-edge'].value, 'edge-key');
+  assert.equal(origin.domainName, 'ec2-3-80-1-2.compute-1.amazonaws.com');
+  assert.deepEqual([origin.customOriginConfig.port, origin.customOriginConfig.protocol], [8080, 'http']);
+  for (const host of ['ffffffffffff.ws.lyrcloud.app', 'ws.lyrcloud.app', '../x.ws.lyrcloud.app']) {
+    origin = null;
+    const stopped = await handler(event(host));
+    assert.equal(stopped.statusCode, 404, host);
+    assert.equal(origin, null);
   }
 });
