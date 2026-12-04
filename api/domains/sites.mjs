@@ -259,7 +259,7 @@ export function createSites(ctx) {
       cdn: cdn ? { mode: cdn.mode, origin: cdn.origin || null, fn: cdn.fn || null, status: cdn.status, hosts: cdn.hosts, message: cdn.message || null, liveAt: cdn.liveAt || null } : null,
       cdnAvailable: cdnOn(),
       protect: { ...DEFAULT_PROTECT, ...(site.protect || {}) },
-      features: { edge: Boolean(KVS_ARN), firewall: Boolean(FIREWALL_ARN), dnssec: Boolean(dnssec()?.available()), email: Boolean(mail()?.on()), stats: Boolean(logs && CDN_LOG_GROUP) },
+      features: { edge: Boolean(KVS_ARN), firewall: Boolean(KVS_ARN), dnssec: Boolean(dnssec()?.available()), email: Boolean(mail()?.on()), stats: Boolean(logs && CDN_LOG_GROUP) },
       dnssec: dnssec() ? dnssec().publicState(site) : { status: 'off' },
       email: mail() ? mail().publicState(site) : { status: 'off', routes: [] },
       ...(records ? { records } : {}),
@@ -647,7 +647,6 @@ export function createSites(ctx) {
       if (err instanceof EdgeError) throw new SiteError(400, err.message);
       throw err;
     }
-    if (protect.firewall === 'on' && !FIREWALL_ARN) throw new SiteError(503, 'The firewall isn’t switched on for Lyrcloud yet.');
     if (protect.ips.allow.length && protect.ips.block.length) throw new SiteError(400, 'Use either an allow list or a block list of IP addresses, not both.');
     const hosts = [site.domain, `www.${site.domain}`];
     await writeEdge(kvs, KVS_ARN, hosts, protect, site.domain);

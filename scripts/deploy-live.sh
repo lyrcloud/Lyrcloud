@@ -22,16 +22,12 @@ fi
 FUNCTION_NAME="${FUNCTION_NAME:-lyrcloud-url-rewrite}"
 
 npm run check
+. scripts/lib/edge-function.sh
 
-# 1. Publish the viewer-request function (apex -> www redirect, clean URLs) from infra/cloudfront/.
+# 1. Publish the viewer-request function (Lyr Shield, apex -> www redirect, clean URLs) from infra/cloudfront/.
 #    (With the live-site stack, scripts/deploy-live-site.sh does this.)
 if [[ "$MANAGED" == 0 ]]; then
-FUNCTION_CODE="infra/cloudfront/url-rewrite.js"
-STAGE_ETAG="$(aws cloudfront describe-function --name "$FUNCTION_NAME" --stage DEVELOPMENT --query ETag --output text)"
-STAGE_ETAG="$(aws cloudfront update-function --name "$FUNCTION_NAME" --if-match "$STAGE_ETAG" \
-  --function-config "Comment=Apex to www redirect and clean URLs,Runtime=cloudfront-js-2.0" \
-  --function-code "fileb://$FUNCTION_CODE" --query ETag --output text)"
-aws cloudfront publish-function --name "$FUNCTION_NAME" --if-match "$STAGE_ETAG" >/dev/null
+publish_edge_function "$FUNCTION_NAME" infra/cloudfront/url-rewrite.js "Lyr Shield, apex to www redirect and clean URLs"
 echo "Published $FUNCTION_NAME"
 FUNCTION_ARN="$(aws cloudfront describe-function --name "$FUNCTION_NAME" --stage LIVE --query FunctionSummary.FunctionMetadata.FunctionARN --output text)"
 fi

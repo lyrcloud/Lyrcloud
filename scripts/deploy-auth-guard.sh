@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Deploys lyrcloud-auth-guard (infra/aws/auth-guard.yml): the WAF on the lyrcloud-users pool and the pre
-# sign-up proof-of-work trigger (api/auth-guard/), then attaches the trigger to the pool.
+# Deploys lyrcloud-auth-guard (infra/aws/auth-guard.yml): the pre sign-up proof-of-work trigger
+# (api/auth-guard/), then attaches the trigger to the pool. The WAF on the pool is optional.
 #   ENFORCE=true scripts/deploy-auth-guard.sh   refuse sign-ups without a proof (default: log only)
+#   FIREWALL=on scripts/deploy-auth-guard.sh    add the WAF on the pool again (~$8 a month; off since 2026-12-04)
 # Turn ENFORCE on only once every app that signs people up with this pool sends the proof (src/pow.js):
 # lyrsoft.com's sign-up form uses this pool too.
 set -euo pipefail
@@ -29,6 +30,7 @@ aws s3 cp "$work/code.zip" "s3://$ARTIFACTS_BUCKET/$key" >/dev/null
 
 params=("UserPoolId=$pool" "ArtifactsBucketName=$ARTIFACTS_BUCKET" "LambdaCodeS3Key=$key")
 [[ -n "${ENFORCE:-}" ]] && params+=("EnforceProofOfWork=$ENFORCE")
+params+=("EnableFirewall=$([[ "${FIREWALL:-}" == on ]] && echo true || echo false)")
 aws cloudformation deploy --stack-name "$STACK" --template-file infra/aws/auth-guard.yml \
   --capabilities CAPABILITY_IAM --no-fail-on-empty-changeset --parameter-overrides "${params[@]}"
 fn="$(aws cloudformation describe-stacks --stack-name "$STACK" --query "Stacks[0].Outputs[?OutputKey=='PreSignUpFunctionArn'].OutputValue | [0]" --output text)"

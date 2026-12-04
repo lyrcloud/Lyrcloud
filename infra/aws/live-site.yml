@@ -16,12 +16,16 @@ Parameters:
   CertificateArn:
     Type: String
     Description: An issued ACM certificate in us-east-1 for the apex and www.
-  UrlRewriteCode:
+  EdgeStoreArn:
     Type: String
-    Description: The CloudFront Function's code (scripts/deploy-live-site.sh passes infra/cloudfront/url-rewrite.js).
+    Default: ''
+    Description: >-
+      The Lyrcloud CDN's KeyValueStore (lyrcloud-sites stack, output EdgeStoreArn), where Lyr Shield's bad-IP lists
+      are. Empty: the function still blocks attack patterns, but not listed IPs.
 
 Conditions:
   DefaultBucketName: !Equals [!Ref SiteBucketName, '']
+  HasEdgeStore: !Not [!Equals [!Ref EdgeStoreArn, '']]
 
 Resources:
   SiteBucket:
@@ -60,10 +64,16 @@ Resources:
     Properties:
       Name: !Sub '${AWS::StackName}-url-rewrite'
       AutoPublish: true
-      FunctionCode: !Ref UrlRewriteCode
+      # scripts/deploy-live-site.sh puts infra/cloudfront/url-rewrite.js here, with Lyr Shield (shield.js) in it
+      FunctionCode: |
+        {{URL_REWRITE}}
       FunctionConfig:
-        Comment: Apex to www redirect and clean URLs
+        Comment: Lyr Shield, apex to www redirect and clean URLs
         Runtime: cloudfront-js-2.0
+        KeyValueStoreAssociations: !If
+          - HasEdgeStore
+          - - KeyValueStoreARN: !Ref EdgeStoreArn
+          - !Ref AWS::NoValue
 
   Distribution:
     Type: AWS::CloudFront::Distribution

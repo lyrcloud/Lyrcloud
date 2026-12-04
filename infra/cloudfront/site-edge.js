@@ -2,13 +2,15 @@
 // rules live in the KeyValueStore under its host name (written by api/domains/edge.mjs):
 //   "<host>"   -> {"d":"example.com","ia":[cidr],"ib":[cidr],"b":1,"c":"www"|"apex","r":1}
 //   "<host>#r" -> [["/old", "https://example.com/new", 301, 0], ["/blog/*", "https://blog.example.com/*", 302, 1]]
-// ia = only these IPs may visit, ib = these IPs are blocked, b = block automation tools, c = one canonical
-// host, r = has redirects. A host with no key passes straight through. ROUTER is set at deploy time: true on
+// ia = only these IPs may visit, ib = these IPs are blocked, b = block automation tools, f = Lyr Shield (attack
+// signatures and bad IPs, infra/cloudfront/shield.js), c = one canonical host, r = has redirects. A host with no key passes straight through. ROUTER is set at deploy time: true on
 // the Edge Functions distribution, where the visitor's host and IP are copied for the router.
 import cf from 'cloudfront';
 
 const kvs = cf.kvs();
 const ROUTER = __ROUTER__;
+/*__SHIELD__*/
+
 const BOTS = /curl|wget|python-requests|python-urllib|aiohttp|httpx|go-http-client|okhttp|java\/|libwww|scrapy|node-fetch|axios|headlesschrome|phantomjs|selenium|puppeteer|playwright|masscan|nmap|nikto|sqlmap|zgrab|nuclei/i;
 
 function ip4(text) {
@@ -113,6 +115,13 @@ async function handler(event) {
   }
   var uri = request.uri;
   var qs = query(request.querystring);
+  if (conf.f) {
+    var why = await shield(request, ip, qs);
+    if (why) {
+      console.log('shield ' + why + ' ' + host + ' ' + ip);
+      return blocked(why);
+    }
+  }
   if (conf.c === 'www' && host === conf.d) return redirect(301, 'https://www.' + conf.d + uri + qs);
   if (conf.c === 'apex' && host === 'www.' + conf.d) return redirect(301, 'https://' + conf.d + uri + qs);
   if (conf.r) {
