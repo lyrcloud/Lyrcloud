@@ -850,7 +850,7 @@ ${pageHero({
   eyebrow: 'Lyr affiliate & partner program',
   title: 'Bring customers. Earn every month.',
   lede: 'One program for Lyrcloud (domains, DNS, CDN, cloud) and Lyrsoft (software and SaaS plans). Share your link and earn <b data-aff="plan">20%</b> of what the people you refer pay, for <b data-aff="months">12</b> months.',
-  ctas: '<a class="button primary large" href="/dash/#/affiliate">Get your link</a><a class="button secondary large" href="/dash/#/affiliate">Apply as a partner</a>',
+  ctas: '<a class="button primary large" href="https://lyrsoft.com/app/#/affiliate">Get your link</a><a class="button secondary large" href="https://lyrsoft.com/app/#/affiliate">Apply as a partner</a>',
 })}
       <section class="section">
         <div class="section-heading compact"><h2>How it works</h2></div>
@@ -892,7 +892,7 @@ ${pageHero({
           <details><summary>Does it cost anything?</summary><p>No. The program is free, and your referrals pay the normal price.</p></details>
           <details><summary>Can I refer myself or my existing accounts?</summary><p>No. Referrals count only for new accounts that aren’t yours, made within the referral window.</p></details>
           <details><summary>What happens on a refund?</summary><p>The commission is taken back. If it was already paid out, it comes off your next payout.</p></details>
-          <details><summary>Where do I see my earnings?</summary><p>In your dashboard under <a class="text-link" href="/dash/#/affiliate">Affiliates &amp; partners</a>: links, referrals, every commission and your payouts.</p></details>
+          <details><summary>Where do I see my earnings?</summary><p>In Lyrsoft under <a class="text-link" href="https://lyrsoft.com/app/#/affiliate">Affiliates &amp; partners</a> (sign in with the same Lyr account): links, referrals, every commission and your payouts.</p></details>
         </div>
       </section>
 ${ctaBand('Start earning with Lyr.', 'Sign in, copy your link and share it. It takes a minute.')}

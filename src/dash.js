@@ -247,7 +247,7 @@ function sidebar(route) {
     ['#/workers', 'Edge Functions', icons.workers, route.view.startsWith('worker')],
     ['#/settings', 'Account settings', icons.settings, route.view === 'settings'],
   ];
-  accountLinks.splice(3, 0, ['#/plans', 'Plans', icons.plans, route.view === 'plans'], ['#/affiliate', 'Affiliates & partners', icons.partners, route.view === 'affiliate']);
+  accountLinks.splice(3, 0, ['#/plans', 'Plans', icons.plans, route.view === 'plans']);
   if (isStaff(profile?.role)) accountLinks.push(['#/admin', 'Admin console', icons.users, route.view === 'admin' || route.view === 'users']);
   const zone = route.view === 'zone' && route.zone ? { name: route.zone } : null;
   const zoneLinks = zone
@@ -1528,7 +1528,7 @@ function workspaceOffView() {
   return `${WORKSPACE_HEAD()}
     <section class="panel">
       <div class="panel-head"><h2>Your workspace <span class="status pending">Coming soon</span></h2></div>
-      <p class="muted">Workspaces aren’t switched on yet. You’ll pay only while yours runs, by the minute from Lyrcloud credit: ${money(WORKSPACE_PRICE.standard)} an hour (1 vCPU, 4 GB). Scale includes ${WORKSPACE_HOURS.scale} hours a month and Enterprise ${WORKSPACE_HOURS.enterprise} (2 vCPU, 8 GB, then ${money(WORKSPACE_PRICE.large)} an hour).</p>
+      <p class="muted">Workspaces aren’t switched on yet. You’ll pay only while yours runs, by the minute from Lyrcloud credit. Scale includes ${WORKSPACE_HOURS.scale} hours a month and Enterprise ${WORKSPACE_HOURS.enterprise}.</p>
       <div class="row"><button class="btn primary" disabled>Start workspace</button><button class="btn" disabled>Open VS Code ↗</button><button class="btn" disabled>Open terminal ↗</button></div>
     </section>
     <div class="grid-2">${features.map(([icon, title, text]) => `<section class="panel"><h3><span aria-hidden="true">${icon}</span> ${title}</h3><p class="muted">${text}</p></section>`).join('')}</div>`;
@@ -3844,25 +3844,15 @@ const cloudFormActions = {
 };
 
 // ---- affiliates and partners (account API, api/account/affiliates.mjs)
+// Affiliates use their page in Lyrsoft (lyrsoft.com/app/#/affiliate); staff manage the program here, in the
+// admin console's Affiliates tab.
 
-const affiliate = { data: null, error: '', loading: false, editing: null };
+const LYRSOFT_AFFILIATE_URL = 'https://lyrsoft.com/app/#/affiliate';
 const adminAffiliates = { data: null, error: '', loading: false, filter: 'all' };
 const cents = (n) => `${n < 0 ? '−' : ''}$${(Math.abs(n || 0) / 100).toFixed(2)}`;
 const pct = (n) => `${Number(n || 0).toLocaleString(undefined, { maximumFractionDigits: 1 })}%`;
 const COMMISSION_STATUS = { pending: '<span class="status pending">◌ Held</span>', paid: '<span class="status ok">● Paid</span>', reversed: '<span class="status error">✕ Reversed</span>' };
 const PARTNER_STATUS = { pending: '<span class="status pending">◌ In review</span>', approved: '<span class="status ok">● Approved</span>', rejected: '<span class="status error">✕ Not approved</span>', suspended: '<span class="status error">✕ Suspended</span>' };
-
-async function loadAffiliate() {
-  affiliate.loading = true;
-  try {
-    affiliate.data = await api('/affiliate');
-    affiliate.error = '';
-  } catch (error) {
-    affiliate.error = error.message;
-  }
-  affiliate.loading = false;
-  if (currentRoute?.view === 'affiliate') render();
-}
 
 async function loadAdminAffiliates() {
   adminAffiliates.loading = true;
@@ -3881,96 +3871,6 @@ function commissionStatus(c) {
   if (c.status === 'pending' && c.commissionCents > 0 && Date.parse(c.availableAt) > Date.now()) return `<span class="status pending">◌ Held to ${esc(new Date(c.availableAt).toLocaleDateString())}</span>`;
   if (c.status === 'pending') return '<span class="status ok">● Available</span>';
   return COMMISSION_STATUS[c.status] || esc(c.status);
-}
-
-function affiliateView() {
-  if (!affiliate.data && !affiliate.loading && !affiliate.error) loadAffiliate();
-  const head = pageHead('Affiliates & partners', 'Earn from every customer you bring to Lyrcloud and Lyrsoft. One program, one link, one Lyr account.');
-  if (affiliate.error) return `${head}<section class="panel"><p class="form-error">${esc(affiliate.error)}</p><button class="btn" data-action="affiliate-retry">Try again</button></section>`;
-  const d = affiliate.data;
-  if (!d) return `${head}<section class="panel"><p class="muted">Loading…</p></section>`;
-  const b = d.balances;
-  const stat = (label, value, note = '') => `<div class="stat"><span>${label}</span><strong>${value}</strong>${note ? `<small class="muted">${note}</small>` : ''}</div>`;
-  const linkRow = (label, url) => `<li><span class="muted">${label}</span> <code class="wrap">${esc(url)}</code> <button class="btn small" data-action="copy" data-value="${esc(url)}">Copy</button></li>`;
-  const rates = Object.entries(d.sources).map(([id, label]) => `<li><b>${pct(d.myRates[id])}</b> of ${id === 'lyrcloud-domain' ? `Lyrcloud’s margin on each <b>domain</b> order` : `every <b>${esc(label)}</b> payment`}</li>`).join('');
-  const ready = Math.max(0, b.availableCents);
-  const canPay = d.payoutMethod && ready >= d.minPayoutCents && !d.payouts.some((p) => p.status === 'requested') && d.status !== 'suspended';
-  const pm = d.payoutMethod;
-  const partner = d.partner;
-  const editingApp = affiliate.editing === 'partner' || !partner;
-  const appForm = `
-    <form class="stack" data-form="affiliate-partner">
-      <div class="field-grid">
-        <label class="field">Company or your name<input name="company" required maxlength="100" value="${esc(partner?.company || '')}" /></label>
-        <label class="field">Website or profile<input name="website" required maxlength="200" placeholder="https://" value="${esc(partner?.website || '')}" /></label>
-        <label class="field">Country<select name="country" required><option value="">Choose…</option>${countryOptions(partner?.country || '')}</select></label>
-        <label class="field">Kind of partner<select name="type" required>${Object.entries(d.partnerTypes).map(([id, label]) => `<option value="${id}"${partner?.type === id ? ' selected' : ''}>${esc(label)}</option>`).join('')}</select></label>
-      </div>
-      <label class="field">Who are your customers or audience?<input name="audience" maxlength="200" placeholder="e.g. 2,000 newsletter readers, 40 agency clients a year" value="${esc(partner?.audience || '')}" /></label>
-      <label class="field">How will you work with Lyr?<textarea name="about" rows="4" required minlength="20" maxlength="800">${esc(partner?.about || '')}</textarea></label>
-      <div class="row">${partner ? '<button class="btn" type="button" data-action="affiliate-edit" data-value="">Cancel</button>' : ''}<button class="btn primary">${partner ? 'Save' : 'Apply to be a partner'}</button></div>
-    </form>`;
-  return `
-    ${head}
-    ${d.enabled ? '' : '<p class="form-error">The program is paused: new referrals and commissions aren’t counted for now.</p>'}
-    ${d.status === 'suspended' ? '<p class="form-error">Your affiliate account is on hold. Contact support@lyrcloud.com.</p>' : ''}
-    <div class="stat-grid">
-      ${stat('Available', cents(ready), ready >= d.minPayoutCents ? 'Ready to pay out' : `Payouts from ${cents(d.minPayoutCents)}`)}
-      ${stat('Held', cents(b.pendingCents), `${d.holdDays}-day refund window`)}
-      ${stat('Paid to you', cents(b.paidCents), b.requestedCents ? `${cents(b.requestedCents)} on its way` : '')}
-      ${stat('Referred accounts', d.referrals.count, `${d.referrals.customers} paying`)}
-    </div>
-    <div class="grid-2 affiliate-grid">
-      <section class="panel">
-        <div class="panel-head"><h2>Your links</h2></div>
-        <ul class="plain-list affiliate-links">
-          ${linkRow('Lyrcloud', d.links.lyrcloud)}
-          ${linkRow('Lyrsoft', d.links.lyrsoft)}
-        </ul>
-        <p class="muted small">Add <code>?ref=${esc(d.code)}</code> to any lyrcloud.com or lyrsoft.com page. New Lyr accounts made within ${d.attributionDays} days of the click are yours, and you earn on what they pay for ${d.recurringMonths} months.</p>
-        <form class="row" data-form="affiliate-code">
-          <label class="field" style="flex:1">Your code<input name="code" class="mono" value="${esc(d.code)}" minlength="4" maxlength="20" pattern="[A-Za-z0-9-]{4,20}" /></label>
-          <button class="btn">Change</button>
-        </form>
-      </section>
-      <section class="panel">
-        <div class="panel-head"><h2>What you earn</h2>${partner?.status === 'approved' ? `<span class="status ok">● ${esc(d.tiers[partner.tier] || 'Partner')}</span>` : ''}</div>
-        <ul class="plan-features">${rates}</ul>
-        <p class="muted small">Commissions are held ${d.holdDays} days in case of a refund. A refund takes the commission back; if it was paid already, it comes off your next payout.</p>
-      </section>
-    </div>
-    <section class="panel">
-      <div class="panel-head"><h2>Payouts</h2>${canPay ? `<button class="btn primary" data-action="affiliate-payout">Pay me ${cents(ready)}</button>` : ''}</div>
-      ${pm && affiliate.editing !== 'payout'
-        ? `<p>Paid by <b>${esc(d.payoutMethods[pm.method])}</b>${pm.details ? ` · <span class="mono">${esc(pm.details.length > 60 ? `${pm.details.slice(0, 60)}…` : pm.details)}</span>` : ''} <button class="btn small" data-action="affiliate-edit" data-value="payout">Change</button></p>`
-        : `<form class="stack" data-form="affiliate-payout-method">
-            <div class="field-grid">
-              <label class="field">Pay me by<select name="method">${Object.entries(d.payoutMethods).map(([id, label]) => `<option value="${id}"${pm?.method === id ? ' selected' : ''}>${esc(label)}</option>`).join('')}</select></label>
-              <label class="field">Details<input name="details" maxlength="500" value="${esc(pm?.details || '')}" placeholder="Lyrpay or PayPal email; for a bank: holder, bank, account, SWIFT" /></label>
-            </div>
-            <div class="row">${pm ? '<button class="btn" type="button" data-action="affiliate-edit" data-value="">Cancel</button>' : ''}<button class="btn primary">Save</button></div>
-          </form>`}
-      ${d.payouts.length ? `<div class="table-scroll"><table class="table"><thead><tr><th>Asked</th><th>Amount</th><th>Method</th><th>Status</th></tr></thead><tbody>
-        ${d.payouts.map((p) => `<tr><td>${esc(new Date(p.requestedAt).toLocaleDateString())}</td><td>${cents(p.amountCents)}</td><td>${esc(d.payoutMethods[p.method?.method] || '—')}</td><td>${p.status === 'paid' ? `<span class="status ok">● Paid${p.decidedAt ? ` ${esc(new Date(p.decidedAt).toLocaleDateString())}` : ''}</span>${p.reference ? ` <span class="muted mono">${esc(p.reference)}</span>` : ''}` : p.status === 'requested' ? '<span class="status pending">◌ Requested</span>' : `<span class="status error">✕ Not sent</span>${p.reference ? ` <span class="muted">${esc(p.reference)}</span>` : ''}`}</td></tr>`).join('')}
-      </tbody></table></div>` : '<p class="muted">No payouts yet.</p>'}
-    </section>
-    <section class="panel">
-      <div class="panel-head"><h2>Commissions</h2></div>
-      ${d.commissions.length ? `<div class="table-scroll"><table class="table"><thead><tr><th>Date</th><th>Order</th><th>Sale</th><th>Rate</th><th>Commission</th><th>Status</th></tr></thead><tbody>
-        ${d.commissions.map((c) => `<tr><td>${esc(new Date(c.createdAt).toLocaleDateString())}</td><td>${esc(c.description || d.sources[c.source] || c.source)}</td><td>${c.saleCents ? cents(c.saleCents) : '—'}</td><td>${pct(c.rate)}</td><td>${cents(c.commissionCents)}</td><td>${commissionStatus(c)}</td></tr>`).join('')}
-      </tbody></table></div>` : `<p class="muted">Nothing yet. Share your link: when someone you referred pays for a plan or a domain, it shows here.</p>`}
-      ${d.referrals.recent.length ? `<h3>Recent sign-ups</h3><ul class="recent-list">${d.referrals.recent.map((r) => `<li><b>${esc(r.who)}</b> <span class="muted">${esc(new Date(r.at).toLocaleDateString())}${r.site ? ` · from ${r.site === 'lyrsoft' ? 'Lyrsoft' : 'Lyrcloud'}` : ''}</span></li>`).join('')}</ul>` : ''}
-    </section>
-    <section class="panel">
-      <div class="panel-head"><h2>Partner program</h2>${partner ? PARTNER_STATUS[partner.status] || '' : ''}</div>
-      <p class="muted">Agencies, resellers and technology partners who bring steady business get a partner tier: ${Object.entries(d.tiers).map(([id, name]) => `${esc(name)} +${pct(d.tierBonus[id])}`).join(' · ')} on every commission, a partner badge, and a direct line to the Lyr team.</p>
-      ${partner && !editingApp
-        ? `<dl class="facts"><dt>Company</dt><dd>${esc(partner.company)}</dd><dt>Website</dt><dd><a class="link" href="${esc(partner.website)}" target="_blank" rel="noopener">${esc(partner.website)}</a></dd><dt>Kind</dt><dd>${esc(d.partnerTypes[partner.type] || partner.type)}</dd>${partner.status === 'approved' ? `<dt>Tier</dt><dd>${esc(d.tiers[partner.tier])}</dd>` : ''}<dt>Applied</dt><dd>${esc(new Date(partner.appliedAt).toLocaleDateString())}</dd></dl>
-           ${partner.status === 'pending' ? '<p class="muted">Thanks for applying. The Lyr team reviews applications within a few business days and emails you.</p>' : ''}
-           <button class="btn" data-action="affiliate-edit" data-value="partner">${partner.status === 'rejected' ? 'Apply again' : 'Edit details'}</button>`
-        : appForm}
-    </section>
-    <p class="muted small">See the full terms on <a class="link" href="/partners/">lyrcloud.com/partners</a>.</p>`;
 }
 
 function adminAffiliatesTab() {
@@ -4048,17 +3948,17 @@ function adminAffiliatesTab() {
     </section>`;
 }
 adminTabs.affiliates = adminAffiliatesTab;
-views.affiliate = () => affiliateView();
+// Old links (and the program's emails) still open the affiliate page, now on Lyrsoft.
+views.affiliate = () => {
+  location.replace(LYRSOFT_AFFILIATE_URL);
+  return `${pageHead('Affiliates & partners', '')}<section class="panel"><p>Your affiliate page has moved to <a class="link" href="${LYRSOFT_AFFILIATE_URL}">Lyrsoft</a>. Same Lyr account, same links and earnings.</p></section>`;
+};
 
-async function affiliateSave(button, path, options, message, after = loadAffiliate) {
+async function affiliateSave(button, path, options, message, after = loadAdminAffiliates) {
   if (button) button.disabled = true;
   try {
-    const data = await api(path, { ...options, ...(options.body ? { body: JSON.stringify(options.body) } : {}) });
-    if (after === loadAffiliate && data?.code) {
-      affiliate.data = data;
-      affiliate.editing = null;
-      render();
-    } else await after();
+    await api(path, { ...options, ...(options.body ? { body: JSON.stringify(options.body) } : {}) });
+    await after();
     if (message) toast(message);
   } catch (error) {
     toast(error.message);
@@ -4067,15 +3967,6 @@ async function affiliateSave(button, path, options, message, after = loadAffilia
 }
 
 const affiliateClickActions = {
-  'affiliate-retry': () => {
-    affiliate.error = '';
-    loadAffiliate();
-  },
-  'affiliate-edit': (target) => {
-    affiliate.editing = target.dataset.value || null;
-    render();
-  },
-  'affiliate-payout': (target) => affiliateSave(target, '/affiliate/payouts', { method: 'POST' }, 'Payout requested. We’ll email you when it’s sent.'),
   'affiliate-decide': (target) => {
     const tier = target.closest('.row, tr')?.querySelector('[data-field="tier"]')?.value;
     affiliateSave(target, `/admin/affiliates/${encodeURIComponent(target.dataset.user)}`, { method: 'PUT', body: { partnerStatus: target.dataset.value, ...(tier ? { tier } : {}) } },
@@ -4102,9 +3993,6 @@ const affiliateChangeActions = {
 };
 
 const affiliateFormActions = {
-  'affiliate-code': (form, data) => affiliateSave(form.querySelector('button'), '/affiliate/code', { method: 'PUT', body: { code: data.get('code') } }, 'Code changed. Your old links still work.'),
-  'affiliate-payout-method': (form, data) => affiliateSave(form.querySelector('.primary'), '/affiliate/payout-method', { method: 'PUT', body: { method: data.get('method'), details: data.get('details') } }, 'Payout details saved'),
-  'affiliate-partner': (form, data) => affiliateSave(form.querySelector('.primary'), '/affiliate/partner', { method: 'POST', body: Object.fromEntries(data) }, 'Application saved'),
   'affiliate-payout-decide': (form, data) => affiliateSave(form.querySelector('button'), `/admin/affiliates/${encodeURIComponent(form.dataset.user)}/payouts/${form.dataset.id}`,
     { method: 'PUT', body: { status: data.get('status'), reference: data.get('reference') } }, data.get('status') === 'paid' ? 'Marked paid and emailed' : 'Payout rejected and emailed', loadAdminAffiliates),
   'affiliate-settings': (form, data) => {
