@@ -116,6 +116,10 @@ Resources:
   AdminProxyRoute:
     Type: AWS::ApiGatewayV2::Route
     Properties: { ApiId: !Ref HttpApi, RouteKey: 'ANY /admin/vpn/{proxy+}', Target: !Sub 'integrations/${Integration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
+  # Lyr Browser: no Lyr login (it proves itself with its device key, or a one-time pairing code).
+  PublicRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref HttpApi, RouteKey: 'POST /public/vpn/{proxy+}', Target: !Sub 'integrations/${Integration}' }
   # VPN nodes: no Lyr login; the Lambda checks each node's HMAC signature (join uses a one-time code).
   NodeRoute:
     Type: AWS::ApiGatewayV2::Route

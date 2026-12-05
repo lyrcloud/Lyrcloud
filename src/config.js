@@ -13,6 +13,7 @@ export const PROJECTS_API_BASE = 'https://projects-api.invalid'; // lyrcloud-pro
 export const FUNCTIONS_API_BASE = 'https://0mxmbgsbqd.execute-api.us-east-1.amazonaws.com'; // lyrcloud-functions
 export const DOMAINS_API_BASE = 'https://uqp5mc2gq0.execute-api.us-east-1.amazonaws.com'; // lyrcloud-domains
 export const CLOUD_API_BASE = 'https://8n5sq2324l.execute-api.us-east-1.amazonaws.com'; // lyrcloud-cloud
+export const VPN_API_BASE = 'https://vpn-api.invalid'; // lyrcloud-vpn (not deployed yet)
 // Lyrsoft's work API (Lyrsoft repo, infra/aws/lyrsoft-work-api.yml): the website's contact and newsletter forms.
 export const LYRSOFT_API = 'https://zub5am2gj4.execute-api.us-east-1.amazonaws.com';
 

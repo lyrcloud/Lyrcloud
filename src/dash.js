@@ -2,7 +2,7 @@
 // Sign-in is real (Cognito, see src/auth.js). Sites (DNS, CDN and HTTPS), domains, projects, cloud
 // clusters and the admin console use the Lyrcloud APIs. The Edge Functions editor here is still a local
 // preview kept in localStorage; real functions are deployed with the lyrcloud CLI.
-import { authFetch, CLOUD_API_BASE, DOMAINS_API_BASE, FUNCTIONS_API_BASE, PROJECTS_API_BASE, redirectToLogin, SITES_DOMAIN } from './auth.js';
+import { authFetch, CLOUD_API_BASE, DOMAINS_API_BASE, FUNCTIONS_API_BASE, PROJECTS_API_BASE, redirectToLogin, SITES_DOMAIN, VPN_API_BASE } from './auth.js';
 import { worldMapSvg } from './cloud-map.js';
 import { clusterEstimate, defaultNodeType, nodeTypesFor, serviceEstimate, SERVICE_SIZES } from './cloud-pricing.js';
 import { CATALOG_DATE, CONTINENT_NAMES, continentOf, findRegion, PROVIDERS, REGIONS } from './clouds.js';
@@ -3948,6 +3948,40 @@ function adminAffiliatesTab() {
     </section>`;
 }
 adminTabs.affiliates = adminAffiliatesTab;
+// ---- Lyr Browser: links a browser to this account for Lyr VPN. The browser opens
+// #/vpn-connect?pair=<random code>&name=<computer>, the signed-in owner confirms here, and the browser
+// collects its key from the VPN API. The pairing code is the only secret in the link and works once.
+const VPN_ENABLED = !VPN_API_BASE.endsWith('.invalid');
+const vpnConnect = { state: 'ask', error: '' };
+views['vpn-connect'] = (route) => {
+  const pair = route.params.get('pair') || '';
+  const name = (route.params.get('name') || 'Lyr Browser').slice(0, 40);
+  const valid = /^[A-Za-z0-9_-]{32,64}$/.test(pair);
+  let body;
+  if (!VPN_ENABLED) body = '<p>Lyr VPN isn’t available yet. Your browser works without it, with ad blocking and Tor windows.</p>';
+  else if (!valid) body = '<p>This link isn’t complete. In Lyr Browser, click the VPN button and choose <b>Connect your Lyr account</b> again.</p>';
+  else if (vpnConnect.state === 'done') body = `<p><b>${esc(name)}</b> is linked to your account. Go back to Lyr Browser: the VPN switches on by itself in a few seconds.</p><p class="muted">You can remove it any time from your devices list.</p>`;
+  else body = `<p>Link <b>${esc(name)}</b> to your Lyr account so it can use Lyr VPN?</p>
+      <p class="muted">Only do this if you just clicked “Connect your Lyr account” in Lyr Browser on this computer. It counts as one of your VPN devices.</p>
+      ${vpnConnect.error ? `<p class="error-text">${esc(vpnConnect.error)}</p>` : ''}
+      <div class="row"><button class="btn primary" data-action="vpn-pair" data-pair="${esc(pair)}" data-name="${esc(name)}"${vpnConnect.state === 'busy' ? ' disabled' : ''}>Link this browser</button></div>`;
+  return `${pageHead('Connect Lyr Browser', 'Lyr VPN in your browser, with your Lyr account.')}<section class="panel">${body}</section>`;
+};
+const vpnClickActions = {};
+vpnClickActions['vpn-pair'] = async (target) => {
+  vpnConnect.state = 'busy';
+  vpnConnect.error = '';
+  render();
+  try {
+    await api('/vpn/browser/pair', { method: 'POST', body: JSON.stringify({ pair: target.dataset.pair, name: target.dataset.name }) }, VPN_API_BASE);
+    vpnConnect.state = 'done';
+  } catch (error) {
+    vpnConnect.state = 'ask';
+    vpnConnect.error = error.message;
+  }
+  render();
+};
+
 // Old links (and the program's emails) still open the affiliate page, now on Lyrsoft.
 views.affiliate = () => {
   location.replace(LYRSOFT_AFFILIATE_URL);
@@ -4857,6 +4891,7 @@ Object.assign(clickActions, cloudClickActions);
 Object.assign(changeActions, cloudChangeActions);
 Object.assign(formActions, cloudFormActions);
 Object.assign(clickActions, affiliateClickActions);
+Object.assign(clickActions, vpnClickActions);
 Object.assign(changeActions, affiliateChangeActions);
 Object.assign(formActions, affiliateFormActions);
 

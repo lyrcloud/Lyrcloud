@@ -139,3 +139,29 @@ export function cleanUsage(rows) {
     .filter((r) => r && typeof r.id === 'string' && /^[a-z0-9]{8,32}$/.test(r.id) && okBytes(r.rx) && okBytes(r.tx) && r.rx + r.tx > 0)
     .slice(0, 2000);
 }
+
+// ---------------------------------------------------------------- Lyr Browser (the in-browser VPN)
+// The browser doesn't use WireGuard: it sends its traffic through each node's HTTPS proxy on TCP 443.
+// It pairs with a Lyr account once (a random pairing code the signed-in dashboard confirms), then trades
+// its device key for short-lived proxy tokens, one per node, which the node checks with its own secret.
+
+export const PROXY_PORT = 443;
+export const PROXY_TOKEN_HOURS = 24;
+export const PAIR_MINUTES = 10;
+
+export const pairCodeOk = (code) => typeof code === 'string' && /^[A-Za-z0-9_-]{32,64}$/.test(code);
+
+// "<expires ms>.<hmac>": valid on one node, for one browser device, until it expires.
+export function proxyToken(nodeSecret, deviceId, expiresMs) {
+  const mac = createHmac('sha256', nodeSecret).update(`proxy\n${deviceId}\n${expiresMs}`).digest('hex');
+  return `${expiresMs}.${mac}`;
+}
+
+export function proxyTokenOk(nodeSecret, deviceId, token, nowMs = Date.now()) {
+  const [exp, mac] = String(token || '').split('.');
+  if (!/^\d{12,16}$/.test(exp || '') || !/^[0-9a-f]{64}$/.test(mac || '') || Number(exp) < nowMs) return false;
+  const expected = Buffer.from(proxyToken(nodeSecret, deviceId, Number(exp)).split('.')[1], 'hex');
+  return timingSafeEqual(expected, Buffer.from(mac, 'hex'));
+}
+
+export const certFingerprintOk = (fp) => typeof fp === 'string' && /^([0-9A-F]{2}:){31}[0-9A-F]{2}$/.test(fp);

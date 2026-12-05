@@ -18,14 +18,20 @@
 //   DELETE /admin/vpn/nodes/{id}             retire a node (super admin)
 //   PUT    /admin/vpn/users/{userId}         { suspended } suspend or restore someone's VPN
 //   PUT    /admin/vpn/users/{userId}/devices/{id}   { suspended }
+// Lyr Browser (no WireGuard: the nodes' HTTPS proxy on TCP 443):
+//   POST   /vpn/browser/pair                 { pair, name? } signed in: links that browser to your account
+//   POST   /public/vpn/pair                  { pair } the browser collects { userId, deviceId, key } once (202 until linked)
+//   POST   /public/vpn/browser               { userId, deviceId, key } → nodes with a 24-hour proxy token each
 // The hourly run ({ lyrcloudTask: 'vpn-tick' }) renews or ends passes and re-checks everyone's access.
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { isStaff, planFor, roleFor } from '../account/roles.mjs';
 import {
   accessFor, addressFor, cleanUsage, configText, daysLeft, deviceNameError, extendPass, FAIR_USE_BYTES, FIRST_ADDRESS, hashCode,
   JOIN_CODE_HOURS, MAX_DEVICES, monthKey, newJoinCode, newSecret, nodeError, nodeSignatureOk, PASS_CENTS, PASS_DAYS, publicKeyError,
-  renewalFor, slowFor, VPN_COUNTRIES,
+  renewalFor, slowFor, VPN_COUNTRIES, PAIR_MINUTES, pairCodeOk, PROXY_PORT, PROXY_TOKEN_HOURS, proxyToken, certFingerprintOk,
 } from './vpn-rules.mjs';
+
+const sha256 = (text) => createHash('sha256').update(String(text)).digest('hex');
 
 class VpnError extends Error {
   constructor(status, message) {
@@ -69,7 +75,10 @@ export function createVpnApi(deps) {
     for (const device of await devicesOf(userId)) {
       const current = await db.get('vpnpeers', device.id);
       if (access && !device.suspended) {
-        const peer = { pk: 'vpnpeers', sk: device.id, row: 'vpnpeer', id: device.id, userId, publicKey: device.publicKey, ip4: device.ip4, ip6: device.ip6, slow };
+        // A Lyr Browser has no WireGuard key or address: nodes only let it through their proxy.
+        const peer = device.kind === 'browser'
+          ? { pk: 'vpnpeers', sk: device.id, row: 'vpnpeer', id: device.id, userId, kind: 'browser', slow }
+          : { pk: 'vpnpeers', sk: device.id, row: 'vpnpeer', id: device.id, userId, publicKey: device.publicKey, ip4: device.ip4, ip6: device.ip6, slow };
         if (!current || current.slow !== slow || current.publicKey !== peer.publicKey) {
           await db.put(peer);
           changed = true;
@@ -83,10 +92,11 @@ export function createVpnApi(deps) {
     return access;
   }
 
-  const publicDevice = (d) => ({ id: d.id, name: d.name, publicKey: d.publicKey, ip4: d.ip4, ip6: d.ip6, suspended: Boolean(d.suspended), createdAt: d.createdAt });
+  const publicDevice = (d) => ({ id: d.id, kind: d.kind || 'wireguard', name: d.name, publicKey: d.publicKey || null, ip4: d.ip4 || null, ip6: d.ip6 || null, suspended: Boolean(d.suspended), createdAt: d.createdAt });
   const publicNode = (n) => ({
     id: n.id, country: n.country, ...VPN_COUNTRIES[n.country], publicKey: n.publicKey || null, endpoint: n.endpoint || null,
     online: Boolean(n.lastSeen && clock().getTime() - Date.parse(n.lastSeen) < ONLINE_MS), load: n.load || null,
+    proxy: n.certSha256 ? { host: n.endpoint, port: PROXY_PORT, certSha256: n.certSha256 } : null,
   });
   const liveNodes = async () => (await db.query('vpnnode')).filter((n) => n.publicKey && !n.retired).sort((a, b) => a.id.localeCompare(b.id));
 
@@ -144,7 +154,7 @@ export function createVpnApi(deps) {
     const device = await db.get(`vpndev#${who.userId}`, id);
     if (!device) throw new VpnError(404, 'Device not found.');
     await db.del(device.pk, device.sk);
-    await db.del(`vpnkey#${device.publicKey}`, 'key');
+    if (device.publicKey) await db.del(`vpnkey#${device.publicKey}`, 'key');
     if (await db.get('vpnpeers', id)) {
       await db.del('vpnpeers', id);
       await bumpPeers();
@@ -155,10 +165,55 @@ export function createVpnApi(deps) {
   async function deviceConfig(who, id, nodeId) {
     const device = await db.get(`vpndev#${who.userId}`, id);
     if (!device) throw new VpnError(404, 'Device not found.');
+    if (device.kind === 'browser') throw new VpnError(400, 'A Lyr Browser doesn’t use a WireGuard config.');
     const nodes = await liveNodes();
     const node = nodes.find((n) => n.id === nodeId) || nodes[0];
     if (!node) throw new VpnError(503, 'No VPN locations are open yet.');
     return json(200, { node: node.id, config: configText(device, node) });
+  }
+
+  // ------------------------------------------------------------ Lyr Browser
+
+  // Signed in (on the dashboard): links the browser that made `pair` to this account as a new device.
+  async function pairBrowser(who, body) {
+    if (!pairCodeOk(body.pair)) throw new VpnError(400, 'That pairing link isn’t valid. Start again from Lyr Browser.');
+    const key = `vpnpair#${sha256(body.pair)}`;
+    if (await db.get(key, 'pair')) throw new VpnError(409, 'This browser is already linked. Go back to Lyr Browser.');
+    if ((await devicesOf(who.userId)).length >= MAX_DEVICES) throw new VpnError(409, `You can have up to ${MAX_DEVICES} devices. Remove one first.`);
+    const name = deviceNameError(body.name) ? 'Lyr Browser' : body.name.trim();
+    const secret = randomBytes(32).toString('base64url');
+    const device = { pk: `vpndev#${who.userId}`, sk: '', row: 'vpndev', id: randomBytes(8).toString('hex'), kind: 'browser', userId: who.userId, name, keyHash: sha256(secret), createdAt: iso() };
+    device.sk = device.id;
+    await db.put(device);
+    await db.put({ pk: key, sk: 'pair', row: 'vpnpair', userId: who.userId, deviceId: device.id, key: secret, expiresAt: new Date(clock().getTime() + PAIR_MINUTES * 60_000).toISOString() });
+    const access = await syncUser(who.userId);
+    return json(200, { device: publicDevice(device), connected: Boolean(access) });
+  }
+
+  // The browser collects its key once. Until the dashboard links it: 202.
+  async function collectPair(body) {
+    if (!pairCodeOk(body.pair)) throw new VpnError(400, 'Bad pairing code.');
+    const row = await db.get(`vpnpair#${sha256(body.pair)}`, 'pair');
+    if (!row) return json(202, { waiting: true });
+    await db.del(row.pk, row.sk);
+    if (Date.parse(row.expiresAt) < clock().getTime()) throw new VpnError(410, 'The pairing took too long. Start again from Lyr Browser.');
+    return json(200, { userId: row.userId, deviceId: row.deviceId, key: row.key });
+  }
+
+  // Proxy tokens for every node, if the account may use Lyr VPN now.
+  async function browserTokens(body) {
+    const device = typeof body.userId === 'string' && typeof body.deviceId === 'string' && (await db.get(`vpndev#${body.userId}`, body.deviceId));
+    const given = Buffer.from(sha256(body.key || ''), 'hex');
+    if (!device || device.kind !== 'browser' || !timingSafeEqual(given, Buffer.from(device.keyHash, 'hex'))) throw new VpnError(401, 'This browser isn’t linked any more. Connect it to your Lyr account again.');
+    const peer = await db.get('vpnpeers', device.id);
+    if (!peer) throw new VpnError(402, device.suspended ? 'This browser has been suspended.' : 'You don’t have Lyr VPN right now. Get a pass in Lyrcloud → VPN.');
+    const expires = clock().getTime() + PROXY_TOKEN_HOURS * 3_600_000;
+    const nodes = (await liveNodes()).filter((n) => n.certSha256 && !n.retired);
+    return json(200, {
+      slow: Boolean(peer.slow),
+      expiresAt: new Date(expires).toISOString(),
+      nodes: nodes.map((n) => ({ ...publicNode(n), token: proxyToken(n.secret, device.id, expires) })).map(({ publicKey, load, ...n }) => n),
+    });
   }
 
   // ------------------------------------------------------------ nodes
@@ -174,7 +229,7 @@ export function createVpnApi(deps) {
     const taken = new Set((await db.query('vpnnode')).map((n) => n.id));
     let i = 1;
     while (taken.has(`${join.country}-${i}`)) i += 1;
-    const node = { pk: 'vpnnode', sk: `${join.country}-${i}`, row: 'vpnnode', id: `${join.country}-${i}`, country: join.country, endpoint, publicKey: body.publicKey, secret: newSecret(), createdAt: iso(), lastSeen: iso() };
+    const node = { pk: 'vpnnode', sk: `${join.country}-${i}`, row: 'vpnnode', id: `${join.country}-${i}`, country: join.country, endpoint, publicKey: body.publicKey, certSha256: certFingerprintOk(body.certSha256) ? body.certSha256 : null, secret: newSecret(), createdAt: iso(), lastSeen: iso() };
     await db.put(node);
     return json(200, { nodeId: node.id, secret: node.secret, endpoint });
   }
@@ -191,8 +246,10 @@ export function createVpnApi(deps) {
     const version = Number((await db.get('#vpn', 'peers'))?.version || 0);
     await db.set(node.pk, node.sk, { lastSeen: iso() });
     if (query?.version !== undefined && Number(query.version) === version) return json(200, { version, unchanged: true });
-    const peers = (await db.query('vpnpeers')).map((p) => ({ id: p.id, publicKey: p.publicKey, ip4: p.ip4, ip6: p.ip6, slow: Boolean(p.slow) }));
-    return json(200, { version, peers });
+    const all = await db.query('vpnpeers');
+    const peers = all.filter((p) => p.publicKey).map((p) => ({ id: p.id, publicKey: p.publicKey, ip4: p.ip4, ip6: p.ip6, slow: Boolean(p.slow) }));
+    const proxies = all.filter((p) => p.kind === 'browser').map((p) => ({ id: p.id, slow: Boolean(p.slow) }));
+    return json(200, { version, peers, proxies });
   }
 
   async function nodeUsage(node, body) {
@@ -209,7 +266,8 @@ export function createVpnApi(deps) {
     }
     for (const userId of crossed) await syncUser(userId);
     const load = body.load && typeof body.load === 'object' ? { cpu: Number(body.load.cpu) || 0, peers: Number(body.load.peers) || 0, mbps: Number(body.load.mbps) || 0 } : node.load;
-    await db.set(node.pk, node.sk, { lastSeen: iso(), load: load || null });
+    const cert = certFingerprintOk(body.certSha256) ? { certSha256: body.certSha256 } : {};
+    await db.set(node.pk, node.sk, { lastSeen: iso(), load: load || null, ...cert });
     return json(200, { ok: true });
   }
 
@@ -301,6 +359,8 @@ export function createVpnApi(deps) {
     if (!body || typeof body !== 'object') body = {};
     try {
       if (path === '/vpn/node/join' && method === 'POST') return await joinNode(event, body);
+      if (path === '/public/vpn/pair' && method === 'POST') return await collectPair(body);
+      if (path === '/public/vpn/browser' && method === 'POST') return await browserTokens(body);
       if (path.startsWith('/vpn/node/')) {
         const node = await signedNode(event, raw);
         if (!node) return error(401, 'unauthorized');
@@ -329,6 +389,7 @@ export function createVpnApi(deps) {
       if (path === '/vpn/pass' && method === 'POST') return await buyPass(who);
       if (path === '/vpn/pass' && method === 'PUT') return await setAutoRenew(who, body);
       if (path === '/vpn/devices' && method === 'POST') return await addDevice(who, body);
+      if (path === '/vpn/browser/pair' && method === 'POST') return await pairBrowser(who, body);
       const device = path.match(/^\/vpn\/devices\/([a-f0-9]{16})(\/config)?$/);
       if (device && !device[2] && method === 'DELETE') return await removeDevice(who, device[1]);
       if (device && device[2] && method === 'GET') return await deviceConfig(who, device[1], event.queryStringParameters?.node);

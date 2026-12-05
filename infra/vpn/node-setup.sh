@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Sets up one Lyr VPN node (docs/lyr-vpn.md §3) on a fresh Ubuntu 24.04 VPS, run as root:
+# Sets up one Lyr VPN node (docs/lyr-vpn.md §3 and §8b) on a fresh Ubuntu 24.04 VPS, run as root:
 #
 #   LYR_VPN_API=https://<vpn api> JOIN_CODE=lyrvpn-... ADMIN_IP=<your ip> bash node-setup.sh
 #
@@ -15,7 +15,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -q
-apt-get install -yq wireguard-tools nftables unbound nodejs
+apt-get install -yq wireguard-tools nftables unbound nodejs openssl curl
 NIC="$(ip -o -4 route show to default | awk '{print $5; exit}')"
 
 # ---- WireGuard: the node is 10.66.0.1 / fd66::1; peers come from the agent.
@@ -37,6 +37,16 @@ net.ipv4.tcp_congestion_control = bbr
 EOF
 sysctl --system -q
 
+# ---- The Lyr Browser proxy's certificate (self-signed: browsers check it against the fingerprint the
+# node registers with the VPN API, so no domain or public CA is needed).
+if [ ! -s /etc/lyr-vpn/proxy.crt ]; then
+  PUBLIC_IP="$(curl -s --max-time 10 https://checkip.amazonaws.com || true)"
+  SAN="DNS:lyr-vpn-node"; [ -n "$PUBLIC_IP" ] && SAN="$SAN,IP:$PUBLIC_IP"
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 \
+    -keyout /etc/lyr-vpn/proxy.key -out /etc/lyr-vpn/proxy.crt -subj "/CN=Lyr VPN node" -addext "subjectAltName=$SAN" 2>/dev/null
+  chmod 600 /etc/lyr-vpn/proxy.key
+fi
+
 # ---- Firewall: only WireGuard (and SSH from the admin) in; clients reach the internet and the node's DNS,
 # never each other, private networks or port 25. slow4/slow6 hold peers over fair use (the agent fills them).
 SSH_RULE='tcp dport 22 accept'
@@ -53,6 +63,7 @@ table inet lyrvpn {
     iif lo accept
     meta l4proto { icmp, ipv6-icmp } accept
     udp dport 51820 accept
+    tcp dport 443 accept
     $SSH_RULE
     iifname "wg0" udp dport 53 accept
     iifname "wg0" tcp dport 53 accept

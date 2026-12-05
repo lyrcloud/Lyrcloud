@@ -14,7 +14,7 @@ import { refresh, revoke, signIn } from './cognito.js';
 // Account-specific values (Cognito, API URLs) live in src/config.js; re-exported here for existing imports.
 export {
   ACCOUNT_API_BASE, CLIENT_ID, CLOUD_API_BASE, COGNITO_DOMAIN, DOMAINS_API_BASE, FUNCTIONS_API_BASE, PROJECTS_API_BASE,
-  SITES_DOMAIN,
+  SITES_DOMAIN, VPN_API_BASE,
 } from './config.js';
 import { ACCOUNT_API_BASE, CLIENT_ID, COGNITO_DOMAIN } from './config.js';
 

@@ -7,7 +7,7 @@ import { createVpnApi } from './index.mjs';
 import { memoryDb } from './memory-db.mjs';
 import {
   accessFor, addressFor, cleanUsage, configText, extendPass, FAIR_USE_BYTES, nodeSignature, nodeSignatureOk, PASS_CENTS, PRIVATE_KEY_PLACEHOLDER,
-  publicKeyError, renewalFor, slowFor,
+  publicKeyError, renewalFor, slowFor, proxyToken, proxyTokenOk,
 } from './vpn-rules.mjs';
 
 const wgKey = () => generateKeyPairSync('x25519').publicKey.export({ format: 'der', type: 'spki' }).subarray(-32).toString('base64');
@@ -110,9 +110,9 @@ function world({ vpnOn = true, credit = {} } = {}) {
     const res = await api({ requestContext: { http: { method, path } }, headers: { 'x-lyr-node': n.nodeId, 'x-lyr-time': time, 'x-lyr-sig': nodeSignature(n.secret, method, path, time, raw) }, body: raw || undefined, queryStringParameters: query });
     return { status: res.statusCode, ...JSON.parse(res.body) };
   };
-  const addNode = async (country = 'de') => {
+  const addNode = async (country = 'de', certSha256 = undefined) => {
     const { code } = await call(SUPER, 'POST', '/admin/vpn/nodes', { country });
-    return call(null, 'POST', '/vpn/node/join', { code, publicKey: wgKey() });
+    return call(null, 'POST', '/vpn/node/join', { code, publicKey: wgKey(), certSha256 });
   };
   return { db, call, node, addNode, tick: () => api({ lyrcloudTask: 'vpn-tick' }), setNow: (d) => { now = new Date(d); } };
 }
@@ -242,4 +242,137 @@ test('staff can suspend a person or a device; retired nodes can’t sign in', as
   await w.call(SUPER, 'DELETE', `/admin/vpn/nodes/${n.nodeId}`);
   assert.equal((await w.node(n, 'GET', '/vpn/node/peers')).status, 401);
   assert.deepEqual((await w.call(BOB, 'GET', '/vpn')).nodes, []);
+});
+
+// ---------------------------------------------------------------- Lyr Browser
+
+const FP = Array.from({ length: 32 }, (_, i) => (i * 7 % 256).toString(16).padStart(2, '0').toUpperCase()).join(':');
+
+test('proxy tokens: one node, one browser, until they expire', () => {
+  const t = proxyToken('node-secret', 'abcdef0123456789', T0.getTime() + 1000);
+  assert.ok(proxyTokenOk('node-secret', 'abcdef0123456789', t, T0.getTime()));
+  assert.ok(!proxyTokenOk('node-secret', 'abcdef0123456789', t, T0.getTime() + 2000), 'expired');
+  assert.ok(!proxyTokenOk('other-node', 'abcdef0123456789', t, T0.getTime()), 'another node');
+  assert.ok(!proxyTokenOk('node-secret', 'ffffffffffffffff', t, T0.getTime()), 'another browser');
+  assert.ok(!proxyTokenOk('node-secret', 'abcdef0123456789', 'junk', T0.getTime()));
+  assert.ok(!proxyTokenOk('node-secret', 'abcdef0123456789', `${T0.getTime() + 1000}.${'0'.repeat(64)}`, T0.getTime()));
+});
+
+test('Lyr Browser: pairs once, gets proxy tokens per node, loses them with the pass', async () => {
+  const w = world({ credit: { [ALICE.userId]: PASS_CENTS } });
+  const n = await w.addNode('de', FP);
+  await w.addNode('fi'); // an older node without the proxy: not offered to browsers
+  const pair = 'p'.repeat(43);
+
+  assert.equal((await w.call(null, 'POST', '/public/vpn/pair', { pair })).status, 202); // not linked yet
+  assert.equal((await w.call(ALICE, 'POST', '/vpn/browser/pair', { pair: 'short' })).status, 400);
+  const linked = await w.call(ALICE, 'POST', '/vpn/browser/pair', { pair, name: 'Lyr Browser on Linux' });
+  assert.deepEqual([linked.status, linked.device.kind, linked.device.name, linked.connected], [200, 'browser', 'Lyr Browser on Linux', false]);
+  assert.equal((await w.call(BOB, 'POST', '/vpn/browser/pair', { pair })).status, 409); // a code links once
+
+  const creds = await w.call(null, 'POST', '/public/vpn/pair', { pair });
+  assert.deepEqual([creds.status, creds.userId, creds.deviceId], [200, ALICE.userId, linked.device.id]);
+  assert.equal((await w.call(null, 'POST', '/public/vpn/pair', { pair })).status, 202); // collected once
+  const ask = { userId: creds.userId, deviceId: creds.deviceId, key: creds.key };
+
+  // No pass yet: no tokens.
+  assert.equal((await w.call(null, 'POST', '/public/vpn/browser', ask)).status, 402);
+  await w.call(ALICE, 'POST', '/vpn/pass');
+  const got = await w.call(null, 'POST', '/public/vpn/browser', ask);
+  assert.equal(got.status, 200);
+  assert.deepEqual(got.nodes.map((x) => [x.id, x.proxy]), [['de-1', { host: '203.0.113.9', port: 443, certSha256: FP }]]);
+  const secret = [...w.db.rows.values()].find((r) => r.row === 'vpnnode' && r.id === 'de-1').secret;
+  assert.ok(proxyTokenOk(secret, creds.deviceId, got.nodes[0].token, T0.getTime()));
+  assert.equal(got.nodes[0].secret, undefined);
+  assert.equal((await w.call(null, 'POST', '/public/vpn/browser', { ...ask, key: 'wrong' })).status, 401);
+
+  // The node lets it through the proxy, not WireGuard.
+  const peers = await w.node(n, 'GET', '/vpn/node/peers');
+  assert.deepEqual([peers.peers, peers.proxies], [[], [{ id: creds.deviceId, slow: false }]]);
+  assert.equal((await w.call(ALICE, 'GET', `/vpn/devices/${creds.deviceId}/config`)).status, 400);
+
+  // Pass over: the node drops it and no new tokens.
+  w.setNow('2027-01-04T00:00:00.000Z');
+  await w.tick();
+  assert.deepEqual((await w.node(n, 'GET', '/vpn/node/peers')).proxies, []);
+  assert.equal((await w.call(null, 'POST', '/public/vpn/browser', ask)).status, 402);
+
+  // Removing the browser unlinks it for good.
+  await w.call(ALICE, 'DELETE', `/vpn/devices/${creds.deviceId}`);
+  assert.equal((await w.call(null, 'POST', '/public/vpn/browser', ask)).status, 401);
+});
+
+test('pairing codes expire after 10 minutes; nodes can report their proxy certificate later', async () => {
+  const w = world();
+  const n = await w.addNode('sg');
+  const pair = 'q'.repeat(40);
+  await w.call(BOB, 'POST', '/vpn/browser/pair', { pair });
+  w.setNow('2026-12-04T12:11:00.000Z');
+  assert.equal((await w.call(null, 'POST', '/public/vpn/pair', { pair })).status, 410);
+  await w.node(n, 'POST', '/vpn/node/usage', { usage: [], certSha256: FP });
+  assert.deepEqual((await w.call(BOB, 'GET', '/vpn')).nodes[0].proxy, { host: '203.0.113.9', port: 443, certSha256: FP });
+});
+
+test('node proxy: token checks agree with the API, private targets are refused', () => {
+  const exp = T0.getTime() + 60_000;
+  const token = proxyToken('s', 'abcdef0123456789', exp);
+  assert.ok(agent.proxyTokenOk('s', 'abcdef0123456789', token, T0.getTime()));
+  assert.ok(!agent.proxyTokenOk('s', 'abcdef0123456789', token, exp + 1));
+  assert.ok(!agent.proxyTokenOk('x', 'abcdef0123456789', token, T0.getTime()));
+  const basic = (u) => `Basic ${Buffer.from(u).toString('base64')}`;
+  assert.deepEqual(agent.proxyCredentials(basic(`abcdef0123456789:${token}`)), { id: 'abcdef0123456789', token });
+  assert.equal(agent.proxyCredentials(basic('nope:x')), null);
+  assert.equal(agent.proxyCredentials('Bearer x'), null);
+  for (const [ip, port] of [['127.0.0.1', 443], ['10.66.0.1', 53], ['192.168.1.1', 80], ['172.20.0.1', 80], ['169.254.169.254', 80], ['100.64.0.1', 80], ['::1', 443], ['fd66::1', 53], ['fe80::1', 80], ['::ffff:127.0.0.1', 80], ['93.184.216.34', 25], ['224.0.0.1', 80], ['not-an-ip', 80]]) assert.ok(agent.blockedTarget(ip, port), `${ip}:${port}`);
+  for (const [ip, port] of [['93.184.216.34', 443], ['1.1.1.1', 80], ['2606:4700::1111', 443], ['172.32.0.1', 443]]) assert.ok(!agent.blockedTarget(ip, port), `${ip}:${port}`);
+});
+
+test('node proxy end to end: TLS, signed-in browsers only, bytes counted per device', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { mkdtempSync, readFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const tls = await import('node:tls');
+  const net = await import('node:net');
+  const dir = mkdtempSync(join(tmpdir(), 'lyr-proxy-'));
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-days', '1', '-keyout', join(dir, 'k'), '-out', join(dir, 'c'), '-subj', '/CN=test'], { stdio: 'pipe' });
+  const echo = net.createServer((s) => s.on('data', (d) => s.write(`echo:${d}`)));
+  await new Promise((r) => echo.listen(0, '127.0.0.1', r));
+  const id = 'abcdef0123456789';
+  const allowed = new Map([[id, { slow: false }]]);
+  const server = agent.createProxyServer({ secret: 'node-secret', key: readFileSync(join(dir, 'k')), cert: readFileSync(join(dir, 'c')), allowed, isBlocked: (ip, port) => port === 25 });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const ask = (target, user) => new Promise((ok) => {
+    const s = tls.connect({ port: server.address().port, host: '127.0.0.1', rejectUnauthorized: false }, () => {
+      s.write(`CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\n${user ? `Proxy-Authorization: Basic ${Buffer.from(user).toString('base64')}\r\n` : ''}\r\n`);
+    });
+    let got = '';
+    s.on('data', (d) => {
+      got += d;
+      if (got.startsWith('HTTP/1.1 200') && got.endsWith('\r\n\r\n')) s.write('hi');
+      if (got.includes('echo:hi')) s.end();
+    });
+    s.on('close', () => ok(got));
+    s.on('error', () => ok(got));
+    setTimeout(() => s.destroy(), 2000);
+  });
+  try {
+    const target = `127.0.0.1:${echo.address().port}`;
+    const good = `${id}:${proxyToken('node-secret', id, Date.now() + 60_000)}`;
+    const ok = await ask(target, good);
+    assert.match(ok, /^HTTP\/1\.1 200 Connection Established/);
+    assert.match(ok, /echo:hi/);
+    assert.match(await ask(target, null), /^HTTP\/1\.1 407/);
+    assert.match(await ask(target, `${id}:${proxyToken('other-node', id, Date.now() + 60_000)}`), /^HTTP\/1\.1 407/);
+    assert.match(await ask(target, `ffffffffffffffff:${proxyToken('node-secret', 'ffffffffffffffff', Date.now() + 60_000)}`), /^HTTP\/1\.1 407/); // not on this node's list
+    assert.match(await ask('127.0.0.1:25', good), /^HTTP\/1\.1 403/);
+    await new Promise((r) => setTimeout(r, 100));
+    const usage = agent.takeProxyUsage();
+    assert.equal(usage.length, 1);
+    assert.equal(usage[0].id, id);
+    assert.ok(usage[0].rx >= 7 && usage[0].tx >= 2, JSON.stringify(usage));
+  } finally {
+    server.close();
+    echo.close();
+  }
 });

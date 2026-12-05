@@ -143,6 +143,30 @@ them to us. If we don't answer, it can shut the server down.
 - **Company accounts are required.** Apple and Google accept VPN apps only from organisation developer
   accounts, so the company accounts must be ready before the apps are published.
 
+## 8b. Lyr Browser (built)
+
+The Lyr Browser (repo `lyrcloud/lyr-browser`) has Lyr VPN built in, the way Brave does it: one button in
+the toolbar, no system VPN and no admin rights. Tor windows never use it.
+
+- **Linking a browser:** the browser opens `lyrcloud.com/dash/#/vpn-connect?pair=<random code>`. The
+  signed-in owner clicks **Link this browser** (`POST /vpn/browser/pair`), and the browser collects its
+  device key once (`POST /public/vpn/pair`). A Lyr Browser counts as one of the 5 devices.
+- **Getting on a node:** the browser trades the key for 24-hour proxy tokens, one per node
+  (`POST /public/vpn/browser`). It refreshes them every 6 hours. If the pass ends, no more tokens are
+  issued, and the nodes drop the browser within a minute.
+- **On the node:** the agent runs an HTTPS proxy on TCP 443. It checks each token with the node's own
+  secret and that the device is on the node's list. It refuses private addresses, the VPN's own network
+  and port 25. Bytes are counted per device in the same usage reports as WireGuard.
+- **Certificates:** the proxy certificate is self-signed. The node registers its SHA-256 fingerprint, and
+  the browser accepts only that exact certificate, so no domain or public CA is needed.
+- **No leaks around it:** the browser's PAC has no direct fallback, so if the node is down, pages fail
+  instead of going around the VPN. WebRTC is limited to the proxy. `.lyr` sites still go direct through
+  the browser's local `.lyr` proxy.
+- **Tested:** end to end in the real browser against the real agent proxy code on this machine. A
+  correct pin connected and counted the bytes; a wrong pin blocked the page. It has not been tested on a
+  real node yet.
+- **Not done yet:** proxy traffic over fair use is counted but not slowed (WireGuard peers are).
+
 ## 9. API
 
 User routes (Lyr account sign-in):
@@ -154,6 +178,7 @@ User routes (Lyr account sign-in):
 | `POST /vpn/devices` | `{ name, publicKey }` → device with its address and the config template |
 | `DELETE /vpn/devices/{id}` | Removes the device; it drops off every node within a minute |
 | `GET /vpn/devices/{id}/config?node=de-1` | The `.conf` without the private key, which the browser adds |
+| `POST /vpn/browser/pair` | `{ pair, name? }` links a Lyr Browser (§8b) |
 | `PUT /vpn/pass` | `{ autoRenew }` |
 
 Node routes (HMAC with the node secret, plus a timestamp to block replays):
@@ -162,7 +187,9 @@ Node routes (HMAC with the node secret, plus a timestamp to block replays):
 |---|---|
 | `POST /vpn/node/join` | `{ code, publicKey }` one-time join code → node ID and secret. The node's address is taken from the request |
 | `GET /vpn/node/peers` | Active peers |
-| `POST /vpn/node/usage` | Byte counts per peer |
+| `POST /vpn/node/usage` | Byte counts per peer (WireGuard and browser), load, and the proxy certificate's fingerprint |
+| `POST /public/vpn/pair` | `{ pair }` the browser collects its key once (202 until linked) |
+| `POST /public/vpn/browser` | `{ userId, deviceId, key }` → nodes with a proxy token each |
 
 Admin routes (super admin):
 

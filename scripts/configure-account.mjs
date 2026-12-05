@@ -25,8 +25,8 @@ async function stack(name) {
   }
 }
 
-const [cognito, account, functions, domains, cloud, projects] = await Promise.all(
-  ['lyrcloud-cognito', 'lyrcloud-account-api', 'lyrcloud-functions', 'lyrcloud-domains', 'lyrcloud-cloud', 'lyrcloud-projects'].map(stack),
+const [cognito, account, functions, domains, cloud, projects, vpn] = await Promise.all(
+  ['lyrcloud-cognito', 'lyrcloud-account-api', 'lyrcloud-functions', 'lyrcloud-domains', 'lyrcloud-cloud', 'lyrcloud-projects', 'lyrcloud-vpn'].map(stack),
 );
 const trim = (url) => url?.replace(/\/$/, '');
 
@@ -40,6 +40,7 @@ const values = {
   FUNCTIONS_API_BASE: trim(functions.outputs.FunctionsApiBaseUrl),
   DOMAINS_API_BASE: trim(domains.outputs.DomainsApiBaseUrl),
   CLOUD_API_BASE: trim(cloud.outputs.CloudApiBaseUrl),
+  VPN_API_BASE: trim(vpn.outputs.VpnApiBaseUrl),
   LYRSOFT_API: trim(process.env.LYRSOFT_API),
   SITES_DOMAIN: projects.params.SitesDomain,
 };
