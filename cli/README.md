@@ -90,6 +90,29 @@ Answer with `Cache-Control: public, max-age=300` (or `s-maxage`) and Lyrcloud se
 
 `"assets": "public"` (or `{ "dir": "public", "spa": true, "maxAge": 3600 }`) serves that folder before your code runs, with content types and ETags. Without `main`, the project is a static site: `lyrcloud init my-site --static`.
 
+## Secrets, crons, releases
+
+Secrets are like `vars`, but encrypted and never shown again: `lyrcloud secrets set STRIPE_KEY` (or pipe the value in). They reach your code as `env.STRIPE_KEY`, and running copies pick up a change within seconds without a redeploy.
+
+Cron triggers run your `scheduled` handler on a schedule (UTC):
+
+```js
+export default {
+  fetch: () => new Response('ok'),
+  async scheduled(controller, env, ctx) {
+    console.log('cron', controller.cron);
+  },
+};
+```
+
+```json
+{ "crons": ["*/15 * * * *", "0 9 * * 1-5"] }
+```
+
+Launch allows 2 per function, every 5 minutes at most; Scale and Enterprise allow 10 and 20, down to every minute.
+
+Every deploy is a release (`lyrcloud deploy --message "…"` labels it). `lyrcloud releases` lists the last 10, `lyrcloud rollback [version]` puts one back. `lyrcloud suspend` stops a function answering (503) and pauses its crons until `lyrcloud resume`. `lyrcloud status` and `lyrcloud metrics` show how it's doing.
+
 ## lyrcloud.json
 
 ```json
@@ -101,6 +124,7 @@ Answer with `Cache-Control: public, max-age=300` (or `s-maxage`) and Lyrcloud se
   "buckets": { "FILES": "uploads" },
   "ai": "AI",
   "access": { "allow": ["@yourcompany.com"], "paths": ["/admin"] },
+  "crons": ["0 * * * *"],
   "exclude": ["fixtures"]
 }
 ```
@@ -119,6 +143,11 @@ Answer with `Cache-Control: public, max-age=300` (or `s-maxage`) and Lyrcloud se
 | `lyrcloud list` | Your functions |
 | `lyrcloud logs [name] [-f] [--since 2h]` | Recent logs; `-f` follows |
 | `lyrcloud delete [name] [--yes]` | Take a function offline and free its name |
+| `lyrcloud status [name]` | Status, release, crons, secrets and bindings |
+| `lyrcloud secrets list\|set\|unset` | Encrypted values for `env` |
+| `lyrcloud releases` / `rollback [v]` | The last 10 deploys / put one back |
+| `lyrcloud suspend` / `resume` | Pause a function and its crons / start again |
+| `lyrcloud metrics [--range 24h]` | Requests, errors, p50 and p95 duration |
 
 ## .lyr addresses
 

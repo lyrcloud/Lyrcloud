@@ -13,7 +13,36 @@ Object.assign(process.env, {
   TABLE_NAME: 'functions', USERS_TABLE_NAME: 'users', DOMAINS_TABLE_NAME: 'domains', FUNCTIONS_DOMAIN: 'dev.lyr',
   EXEC_ROLE_ARN: 'arn:aws:iam::1:role/exec', INGRESS_API_ID: 'ingress', LYR_CA_SECRET_NAME: 'ca',
   PLATFORM_SECRET: 'test-secret', PLATFORM_FUNCTION: 'lyrcloud-functions-platform', DATA_TABLE_NAME: 'data',
+  OBJECTS_BUCKET: 'objects', SCHEDULE_GROUP: 'lyrcloud-functions', SCHEDULER_ROLE_ARN: 'arn:aws:iam::1:role/scheduler', AWS_REGION: 'us-east-1',
 });
+const { S3Client } = await import('@aws-sdk/client-s3');
+const { SchedulerClient } = await import('@aws-sdk/client-scheduler');
+let objects; // key -> Buffer
+let schedules; // name -> input
+S3Client.prototype.send = async function send(command) {
+  const name = command.constructor.name;
+  const { Key } = command.input;
+  if (name === 'PutObjectCommand') { objects.set(Key, Buffer.from(command.input.Body)); return {}; }
+  if (name === 'GetObjectCommand') {
+    const body = objects.get(Key);
+    if (!body) throw Object.assign(new Error('NoSuchKey'), { name: 'NoSuchKey' });
+    return { Body: { transformToByteArray: async () => new Uint8Array(body) } };
+  }
+  if (name === 'DeleteObjectCommand') { objects.delete(Key); return {}; }
+  throw new Error(`unexpected ${name}`);
+};
+SchedulerClient.prototype.send = async function send(command) {
+  const name = command.constructor.name;
+  const input = command.input;
+  if (name === 'ListSchedulesCommand') return { Schedules: [...schedules.keys()].filter((n) => n.startsWith(input.NamePrefix)).map((Name) => ({ Name })) };
+  if (name === 'CreateScheduleCommand' || name === 'UpdateScheduleCommand') {
+    assert.equal(name === 'CreateScheduleCommand', !schedules.has(input.Name));
+    schedules.set(input.Name, input);
+    return {};
+  }
+  if (name === 'DeleteScheduleCommand') { schedules.delete(input.Name); return {}; }
+  throw new Error(`unexpected ${name}`);
+};
 const { handler, timing } = await import('./index.mjs');
 const { createZip, listZip } = await import('./zip.mjs');
 timing.sleep = async () => {};
@@ -153,6 +182,8 @@ beforeEach(() => {
   certs = [];
   logGroups = new Set();
   throttleDomains = false;
+  objects = new Map();
+  schedules = new Map();
 });
 
 const call = (method, path, { user = 'u1', body, query } = {}) => handler({
@@ -284,4 +315,97 @@ test('a delete while API Gateway is busy still takes the function down, and the 
   assert.equal(daily.domainsRemoved, 1);
   assert.equal(domains.has('busy.dev.lyr'), false);
   assert.equal(table('data').size, 0);
+});
+
+// ---------------------------------------------------------------- app platform
+
+const fnCode = (text) => code([{ name: 'index.js', data: `export default { fetch() { return new Response(${JSON.stringify(text)}) } }` }]);
+
+test('secrets are write-only, encrypted, and replace running copies', async () => {
+  await call('PUT', '/functions/shop', { body: { code: code() } });
+  assert.equal(lambdas.get('lyrfn-shop').env.LYR_SECRETS, '0');
+  const set = parse(await call('PUT', '/functions/shop/secrets/API_KEY', { body: { value: 'sk_live_123' } }));
+  assert.equal(set.status, 200, set.error);
+  assert.equal(set.function.secrets, 1);
+  assert.equal(lambdas.get('lyrfn-shop').env.LYR_SECRETS, '1');
+  const row = table('data').get('secret#u1#shop|API_KEY');
+  assert.ok(row.value && !row.value.includes('sk_live_123'));
+  const { secrets } = parse(await call('GET', '/functions/shop/secrets'));
+  assert.deepEqual(secrets.map((s) => s.name), ['API_KEY']);
+  assert.equal(JSON.stringify(secrets).includes('sk_live_123'), false);
+  assert.equal(parse(await call('GET', '/functions/shop/secrets', { user: 'u2' })).status, 404);
+  assert.equal(parse(await call('PUT', '/functions/shop/secrets/LYR_X', { body: { value: 'x' } })).status, 400);
+
+  // The platform hands the secret only to this function.
+  const { secretsFor } = await import('./platform.mjs');
+  const platformDdb = (await import('./platform.mjs')).ddb;
+  platformDdb.send = DynamoDBDocumentClient.prototype.send.bind(platformDdb);
+  assert.deepEqual(await secretsFor({ owner: 'u1', fn: 'shop' }), { API_KEY: 'sk_live_123' });
+
+  // A redeploy keeps the secrets.
+  await call('PUT', '/functions/shop', { body: { code: code() } });
+  assert.equal(lambdas.get('lyrfn-shop').env.LYR_SECRETS, '1');
+  const del = parse(await call('DELETE', '/functions/shop/secrets/API_KEY'));
+  assert.equal(del.function.secrets, 0);
+  assert.equal(lambdas.get('lyrfn-shop').env.LYR_SECRETS, '2');
+  assert.equal(parse(await call('DELETE', '/functions/shop/secrets/API_KEY')).status, 404);
+});
+
+test('every deploy is a release, and rollback brings an old one back', async () => {
+  await call('PUT', '/functions/shop', { body: { code: fnCode('one'), vars: { V: '1' } } });
+  await call('PUT', '/functions/shop', { body: { code: fnCode('two'), vars: { V: '2' }, message: 'second' } });
+  const { releases } = parse(await call('GET', '/functions/shop/releases'));
+  assert.deepEqual(releases.map((r) => [r.version, r.current, r.note]), [[2, true, 'second'], [1, false, null]]);
+  assert.equal(objects.size, 2);
+
+  const back = parse(await call('POST', '/functions/shop/rollback', { body: {} }));
+  assert.equal(back.status, 200, back.error);
+  assert.equal(back.release, 3);
+  assert.equal(lambdas.get('lyrfn-shop').env.LYR_VARS, '{"V":"1"}');
+  assert.match(listZip(lambdas.get('lyrfn-shop').zip).map((e) => e.name).join(), /index.js/);
+  const after = parse(await call('GET', '/functions/shop/releases')).releases;
+  assert.deepEqual(after[0], { ...after[0], version: 3, rollbackOf: 1, current: true });
+  assert.equal(parse(await call('POST', '/functions/shop/rollback', { body: { version: 3 } })).status, 400);
+  assert.equal(parse(await call('POST', '/functions/shop/rollback', { user: 'u2', body: {} })).status, 404);
+
+  // Only the newest 10 are kept.
+  for (let i = 0; i < 9; i += 1) await call('PUT', '/functions/shop', { body: { code: code() } });
+  const kept = parse(await call('GET', '/functions/shop/releases')).releases;
+  assert.equal(kept.length, 10);
+  assert.equal(kept.at(-1).version, 3);
+  assert.equal(objects.size, 10);
+
+  // Deleting the function removes its releases.
+  await call('DELETE', '/functions/shop');
+  assert.equal(objects.size, 0);
+});
+
+test('crons become schedules, pause with suspend, and go with delete', async () => {
+  const res = parse(await call('PUT', '/functions/jobs', { body: { code: code(), crons: ['*/15 * * * *', '0 9 * * 1-5'] } }));
+  assert.equal(res.status, 200, res.error);
+  assert.deepEqual(res.function.crons, ['*/15 * * * *', '0 9 * * 1-5']);
+  assert.deepEqual([...schedules.keys()], ['lyrfn-jobs.0', 'lyrfn-jobs.1']);
+  const first = schedules.get('lyrfn-jobs.0');
+  assert.equal(first.ScheduleExpression, 'cron(0/15 * * * ? *)');
+  assert.equal(first.Target.Arn, 'arn:aws:lambda:us-east-1:1:function:lyrfn-jobs');
+  assert.deepEqual(JSON.parse(first.Target.Input), { lyrcloud: 'scheduled', cron: '*/15 * * * *' });
+  assert.equal(first.State, 'ENABLED');
+
+  assert.equal(parse(await call('PUT', '/functions/jobs', { body: { code: code(), crons: ['* * * * *'] } })).status, 400);
+
+  // Fewer crons on the next deploy remove the extra schedule.
+  await call('PUT', '/functions/jobs', { body: { code: code(), crons: ['0 * * * *'] } });
+  assert.deepEqual([...schedules.keys()], ['lyrfn-jobs.0']);
+
+  const paused = parse(await call('POST', '/functions/jobs/suspend'));
+  assert.equal(paused.function.status, 'suspended');
+  assert.equal(schedules.get('lyrfn-jobs.0').State, 'DISABLED');
+  assert.equal(table('functions').get('fn#jobs|fn').suspended, true);
+  assert.equal(parse(await call('POST', '/functions/jobs/suspend', { user: 'u2' })).status, 404);
+  const resumed = parse(await call('POST', '/functions/jobs/resume'));
+  assert.equal(resumed.function.status, 'live');
+  assert.equal(schedules.get('lyrfn-jobs.0').State, 'ENABLED');
+
+  await call('DELETE', '/functions/jobs');
+  assert.equal(schedules.size, 0);
 });

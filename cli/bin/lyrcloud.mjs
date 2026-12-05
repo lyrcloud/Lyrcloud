@@ -30,6 +30,16 @@ ${bold('Commands')}
   list                     List your functions
   logs [name] [-f] [--since 15m]   Show recent logs (-f keeps following)
   delete [name] [--yes]    Take a function down and free its name
+  status [name]            Status, address, releases, crons and secrets of one function
+
+${bold('Apps')}
+  secrets list [name]              Secret names (values are never shown)
+  secrets set <KEY> [value] [--name n]   Set a secret (reads stdin when no value is given)
+  secrets unset <KEY> [--name n]   Remove a secret
+  releases [name]                  The last 10 deploys
+  rollback [version] [--name n]    Put an earlier release live again (the previous one by default)
+  suspend [name] / resume [name]   Pause a function (and its crons) and start it again
+  metrics [name] [--range 24h]     Requests, errors and duration (1h, 24h or 7d)
 
 ${bold('Storage')}
   storage                          Namespaces and buckets your functions use
@@ -68,7 +78,7 @@ function parseArgs(argv) {
   const positional = [];
   const flags = {};
   const aliases = { f: 'follow', y: 'yes', p: 'port', h: 'help', v: 'version', n: 'name' };
-  const valued = new Set(['port', 'since', 'name', 'prefix', 'ttl', 'file', 'out', 'type', 'system', 'max-tokens', 'month', 'path']);
+  const valued = new Set(['port', 'since', 'name', 'prefix', 'ttl', 'file', 'out', 'type', 'system', 'max-tokens', 'month', 'path', 'range', 'message']);
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--') {
@@ -253,7 +263,7 @@ async function deploy(_, flags) {
   }
   console.log(dim(`Uploading ${files.length} file${files.length === 1 ? '' : 's'} (${formatBytes(projectSize(files))}, ${formatBytes(zip.length)} zipped)…`));
   const started = Date.now();
-  const { function: fn } = await api('PUT', `/functions/${name}`, { body: { code: zip.toString('base64'), main: config.main, vars: config.vars || {}, kv: config.kv, buckets: config.buckets, ai: config.ai, access: config.access, security: config.security, assets: config.assets } });
+  const { function: fn } = await api('PUT', `/functions/${name}`, { body: { code: zip.toString('base64'), main: config.main, vars: config.vars || {}, kv: config.kv, buckets: config.buckets, ai: config.ai, access: config.access, security: config.security, assets: config.assets, crons: config.crons, message: typeof flags.message === 'string' ? flags.message : undefined } });
   ok(`Deployed ${bold(name)} ${dim(`in ${((Date.now() - started) / 1000).toFixed(1)}s`)}`);
   console.log(`  ${cyan(fn.url)}`);
   if (fn.access) {
@@ -271,6 +281,8 @@ async function deploy(_, flags) {
     ].filter(Boolean);
     if (parts.length) console.log(`  ${dim(`Security: ${parts.join(' · ')}`)}`);
   }
+  if (fn.crons?.length) console.log(`  ${dim(`Crons (UTC): ${fn.crons.join(' · ')}`)}`);
+  if (fn.suspended) warn(`${name} is suspended. Run ${bold(`lyrcloud resume ${name}`)} to start answering again.`);
   if (fn.deploys === 1) {
     console.log(dim('\n  New addresses take about a minute to start answering.'));
     console.log(dim(`  .lyr addresses open on devices set up for Lyr DNS: ${LYR_SETUP_URL}`));
@@ -532,7 +544,123 @@ async function cacheCommand([action, ...rest], flags) {
   else ok(`Purged ${out.count} cached response${out.count === 1 ? '' : 's'} under ${bold(out.prefix)} on ${name}.`);
 }
 
-const COMMANDS = { login, logout, whoami, init, dev, deploy, list, ls: list, logs, tail: logs, delete: remove, rm: remove, storage, kv: kvCommand, bucket: bucketCommand, buckets: bucketCommand, ai: aiCommand, access: accessCommand, security: securityCommand, cache: cacheCommand };
+// ---------------------------------------------------------------- apps
+
+const statusColor = (status) => (status === 'live' ? green(status) : status === 'suspended' ? yellow(status) : status === 'failed' ? red(status) : status);
+
+async function status(args, flags) {
+  const name = nameFor(args, flags);
+  const { function: fn, limits } = await api('GET', `/functions/${name}`);
+  const rows = [
+    ['Status', statusColor(fn.status)],
+    ['Address', cyan(fn.url)],
+    ['Release', `v${fn.deploys}${fn.updatedAt ? dim(` · ${relativeTime(fn.updatedAt)}`) : ''}`],
+    ['Code', formatBytes(fn.codeBytes)],
+    ['Entry', fn.main || dim('static site')],
+    ['Variables', fn.vars.length ? fn.vars.join(', ') : dim('none')],
+    ['Secrets', `${fn.secrets}${dim(` of ${limits.secrets}`)}`],
+    ['Bindings', fn.bindings.length ? fn.bindings.map((b) => `${b.binding} (${b.type})`).join(', ') : dim('none')],
+    ['Crons (UTC)', fn.crons.length ? fn.crons.join(' · ') : dim(`none · up to ${limits.crons.perFunction}`)],
+    ['Access', fn.access ? (fn.access.allow.join(', ') || 'only you') : dim('public')],
+  ];
+  if (fn.lastError) rows.push(['Last error', red(fn.lastError)]);
+  const width = Math.max(...rows.map(([k]) => k.length));
+  console.log(bold(fn.name));
+  for (const [key, value] of rows) console.log(`  ${dim(key.padEnd(width))}  ${value}`);
+}
+
+async function readStdin() {
+  const chunks = [];
+  for await (const chunk of process.stdin) chunks.push(chunk);
+  return Buffer.concat(chunks).toString('utf8').replace(/\r?\n$/, '');
+}
+
+async function secretsCommand([action, ...rest], flags) {
+  if (!action || action === 'list' || action === 'ls') {
+    const name = nameFor(rest, flags);
+    const { secrets } = await api('GET', `/functions/${name}/secrets`);
+    if (!secrets.length) {
+      console.log(`${name} has no secrets. Add one with ${bold('lyrcloud secrets set KEY')}.`);
+      return;
+    }
+    table(secrets.map((s) => [s.name, s.digest || '', relativeTime(s.updatedAt)]), ['NAME', 'DIGEST', 'UPDATED']);
+    return;
+  }
+  if (action === 'set') {
+    const key = need(rest[0], 'secrets set <KEY> [value] [--name n]');
+    const name = nameFor([], flags);
+    let value = rest[1];
+    if (value === undefined) {
+      if (process.stdin.isTTY) value = await ask(`Value for ${key}: `);
+      else value = await readStdin();
+    }
+    const out = await api('PUT', `/functions/${name}/secrets/${enc(key)}`, { body: { value } });
+    ok(`Set ${bold(key)} on ${name} ${dim(`(digest ${out.secret.digest})`)}. Running copies pick it up within seconds.`);
+    if (out.function?.needsRedeploy) warn(`${name} was deployed before secrets existed. Run ${bold('lyrcloud deploy')} once so it can read them.`);
+    return;
+  }
+  if (action === 'unset' || action === 'delete' || action === 'rm') {
+    const key = need(rest[0], 'secrets unset <KEY> [--name n]');
+    const name = nameFor([], flags);
+    await api('DELETE', `/functions/${name}/secrets/${enc(key)}`);
+    ok(`Removed ${bold(key)} from ${name}.`);
+    return;
+  }
+  throw new UsageError('Usage: lyrcloud secrets list|set|unset');
+}
+
+async function releasesCommand(args, flags) {
+  const name = nameFor(args, flags);
+  const { releases } = await api('GET', `/functions/${name}/releases`);
+  if (!releases.length) {
+    console.log(`No releases kept for ${name} yet. They start with the next deploy.`);
+    return;
+  }
+  table(releases.map((r) => [`${r.current ? green('●') : ' '} v${r.version}`, relativeTime(r.at), r.by || '', formatBytes(r.codeBytes), r.note || '']), ['RELEASE', 'WHEN', 'BY', 'CODE', 'NOTE']);
+  console.log(dim(`\nRoll back with ${bold('lyrcloud rollback <version>')}.`));
+}
+
+async function rollbackCommand(args, flags) {
+  const name = nameFor([], flags);
+  const version = args[0] ? Number(String(args[0]).replace(/^v/, '')) : undefined;
+  if (args[0] && !Number.isInteger(version)) throw new UsageError('Usage: lyrcloud rollback [version] [--name n]');
+  const out = await api('POST', `/functions/${name}/rollback`, { body: version ? { version } : {} });
+  ok(`Rolled ${bold(name)} back. It is now release v${out.release}.`);
+}
+
+async function suspendCommand(args, flags) {
+  const name = nameFor(args, flags);
+  await api('POST', `/functions/${name}/suspend`);
+  ok(`Suspended ${bold(name)}. It answers 503 and its crons are paused until ${bold(`lyrcloud resume ${name}`)}.`);
+}
+
+async function resumeCommand(args, flags) {
+  const name = nameFor(args, flags);
+  await api('POST', `/functions/${name}/resume`);
+  ok(`Resumed ${bold(name)}.`);
+}
+
+const SPARKS = '▁▂▃▄▅▆▇█';
+const spark = (values) => {
+  const max = Math.max(1, ...values.map((v) => v || 0));
+  return values.map((v) => SPARKS[Math.min(7, Math.round(((v || 0) / max) * 7))]).join('');
+};
+
+async function metricsCommand(args, flags) {
+  const name = nameFor(args, flags);
+  const range = typeof flags.range === 'string' ? flags.range : '24h';
+  const m = await api('GET', `/functions/${name}/metrics`, { query: { range } });
+  const p50 = m.series.p50.filter((v) => v !== null);
+  const p95 = m.series.p95.filter((v) => v !== null);
+  const avg = (list) => (list.length ? Math.round(list.reduce((a, b) => a + b, 0) / list.length) : null);
+  console.log(`${bold(name)} ${dim(`· last ${range}`)}`);
+  console.log(`  ${dim('Requests')}  ${String(m.totals.requests).padStart(8)}  ${cyan(spark(m.series.requests))}`);
+  console.log(`  ${dim('Errors  ')}  ${String(m.totals.errors).padStart(8)}  ${m.totals.errors ? red(spark(m.series.errors)) : dim(spark(m.series.errors))}`);
+  console.log(`  ${dim('Duration')}  ${p50.length ? `p50 ${avg(p50)} ms · p95 ${avg(p95)} ms` : dim('no requests')}`);
+  console.log(dim('  Cached responses are served by the router and don’t count here.'));
+}
+
+const COMMANDS = { login, logout, whoami, init, dev, deploy, list, ls: list, logs, tail: logs, delete: remove, rm: remove, storage, kv: kvCommand, bucket: bucketCommand, buckets: bucketCommand, ai: aiCommand, access: accessCommand, security: securityCommand, cache: cacheCommand, status, info: status, secrets: secretsCommand, secret: secretsCommand, releases: releasesCommand, rollback: rollbackCommand, suspend: suspendCommand, resume: resumeCommand, metrics: metricsCommand };
 
 // ---------------------------------------------------------------- main
 

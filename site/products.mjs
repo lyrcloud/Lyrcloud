@@ -68,23 +68,28 @@ export default {
     icon: '{}',
     name: 'Edge Functions',
     group: 'Developer platform',
-    tagline: 'Write a fetch handler. Live in seconds.',
-    summary: 'Deploy JavaScript fetch handlers from the lyrcloud CLI. Each function runs in its own isolated sandbox and goes live at https://<name>.dev.lyr.',
+    tagline: 'Apps, APIs and cron jobs. Live in seconds.',
+    summary: 'Deploy JavaScript apps from the lyrcloud CLI, with encrypted secrets, cron triggers, one-click rollbacks and metrics. Each function runs in its own isolated sandbox and goes live at https://<name>.dev.lyr.',
     features: [
-      ['Deploys in seconds', '<code>lyrcloud deploy</code> uploads your project and it’s live in about five seconds.'],
-      ['Standard Web APIs', 'Request, Response, URL and fetch: the same code runs in <code>lyrcloud dev</code>, the playground and production.'],
+      ['Deploys in seconds', '<code>lyrcloud deploy</code> uploads your project and it’s live in about five seconds. Every deploy is a release you can roll back to.'],
+      ['Encrypted secrets', '<code>lyrcloud secrets set API_KEY</code> stores it encrypted, shows it to nobody, and hands it to your code as <code>env.API_KEY</code> within seconds.'],
+      ['Cron triggers', 'Add <code>"crons": ["*/15 * * * *"]</code> and export <code>scheduled()</code>: jobs run on time with no server to keep up.'],
+      ['One-click rollback', 'The last 10 releases are kept. Put one back from the dashboard or with <code>lyrcloud rollback</code>.'],
+      ['Suspend and resume', 'Pause an app and its crons without deleting code, data or secrets.'],
+      ['Metrics and live logs', 'Requests, error rate and p95 time in the dashboard; <code>lyrcloud logs -f</code> streams your <code>console.log</code>.'],
+      ['Standard Web APIs', 'Request, Response, URL and fetch: the same code runs in <code>lyrcloud dev</code> and in production.'],
       ['Isolated by design', 'Every function runs in its own sandbox with no access to any other customer’s code or data.'],
-      ['Variables', 'Put settings under <code>vars</code> in <code>lyrcloud.json</code> and read them from <code>env</code>.'],
-      ['Live logs', 'Anything you <code>console.log</code> shows up in <code>lyrcloud logs -f</code>.'],
-      ['Local dev', '<code>lyrcloud dev</code> runs the production runtime on your machine and reloads on every save.'],
+      ['Pay for what runs', 'No idle servers: you pay nothing while nobody calls your app. Included in every plan.'],
     ],
     code: `export default {
-  async fetch(request, env, ctx) {
-    const url = new URL(request.url);
-    if (url.pathname === '/api/time') {
-      return Response.json({ now: new Date() });
-    }
-    return new Response(\`Hi from \${url.hostname}\`);
+  async fetch(request, env) {
+    const res = await fetch('https://api.example.com/orders', {
+      headers: { authorization: \`Bearer \${env.API_KEY}\` }, // a secret
+    });
+    return Response.json(await res.json());
+  },
+  async scheduled(controller, env) {   // "crons": ["0 * * * *"]
+    console.log('hourly job', controller.cron);
   },
 };`,
   },
