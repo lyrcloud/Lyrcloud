@@ -2158,3 +2158,65 @@ a.stat:hover {
 .affiliate-grid {
   margin-bottom: 20px;
 }
+
+/* ---------------------------------------------------------------- edge functions console */
+
+.fx-crumb { margin: 0 0 6px; font-size: 13px; color: var(--muted); }
+.fx-tabs { margin: 4px 0 18px; }
+.fx-error { border-color: var(--danger-ink); }
+.fx-tag {
+  display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; margin: 1px 2px 1px 0;
+  border: 1px solid var(--line); border-radius: 999px; font-size: 12px; color: var(--ink-soft); white-space: nowrap;
+}
+.fx-table td { vertical-align: middle; }
+.fx-cmd {
+  display: inline-flex; align-items: center; gap: 10px; max-width: 100%; padding: 8px 12px;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--surface-input); color: var(--text);
+  font: inherit; cursor: pointer; text-align: left; transition: border-color 0.15s, background 0.15s;
+}
+.fx-cmd:hover { border-color: var(--brand); background: var(--hover); }
+.fx-cmd code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: none; padding: 0; }
+.fx-cmd span { color: var(--muted); }
+.fx-steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin-top: 18px; text-align: left; }
+.fx-steps > div { display: grid; gap: 8px; align-content: start; }
+.fx-steps > div > span {
+  display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 50%;
+  background: linear-gradient(135deg, var(--brand), var(--accent, var(--brand-strong))); color: #fff; font-weight: 700; font-size: 13px;
+}
+.fx-steps p { margin: 0; font-weight: 600; }
+.fx-hero p { max-width: 640px; margin-left: auto; margin-right: auto; }
+.fx-features { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; margin-top: 16px; }
+.fx-feature { margin: 0; }
+.fx-feature > span { font-size: 22px; }
+.fx-feature h3 { margin: 8px 0 4px; font-size: 15px; }
+.fx-feature p { margin: 0; color: var(--muted); font-size: 14px; }
+.fx-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; margin-top: 12px; }
+.fx-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
+.fx-cols > .panel { margin: 0; }
+.fx-dl { margin: 0; display: grid; gap: 0; }
+.fx-kv { display: grid; grid-template-columns: 130px 1fr; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); }
+.fx-kv:first-child { border-top: 0; }
+.fx-kv dt { color: var(--muted); font-size: 13px; }
+.fx-kv dd { margin: 0; overflow-wrap: anywhere; }
+.fx-crons { list-style: none; margin: 0; padding: 0; }
+.fx-crons li { display: flex; justify-content: space-between; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); }
+.fx-crons li:first-child { border-top: 0; }
+.fx-timeline { list-style: none; margin: 0; padding: 0; position: relative; }
+.fx-timeline li { position: relative; display: grid; grid-template-columns: 22px 1fr auto; gap: 12px; align-items: start; padding: 12px 0; }
+.fx-timeline li::before { content: ''; position: absolute; left: 6px; top: 0; bottom: 0; width: 2px; background: var(--line); }
+.fx-timeline li:first-child::before { top: 18px; }
+.fx-timeline li:last-child::before { bottom: calc(100% - 18px); }
+.fx-dot { position: relative; z-index: 1; width: 14px; height: 14px; margin-top: 3px; border-radius: 50%; background: var(--panel, #fff); border: 2px solid var(--line); }
+.fx-timeline li.current .fx-dot { border-color: var(--success); background: var(--success); box-shadow: 0 0 0 4px color-mix(in srgb, var(--success) 20%, transparent); }
+.fx-rel { display: grid; gap: 3px; }
+.fx-secret-form { display: grid; grid-template-columns: minmax(180px, 1fr) minmax(220px, 2fr) auto; gap: 12px; align-items: end; }
+.fx-logs {
+  max-height: 480px; overflow: auto; margin: 0; padding: 14px; border-radius: 10px; border: 1px solid var(--line);
+  background: var(--surface-input); font: 12.5px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; word-break: break-word;
+}
+@media (max-width: 720px) {
+  .fx-secret-form { grid-template-columns: 1fr; }
+  .fx-kv { grid-template-columns: 1fr; gap: 2px; }
+  .fx-timeline li { grid-template-columns: 22px 1fr; }
+  .fx-timeline li > .btn { grid-column: 2; justify-self: start; }
+}

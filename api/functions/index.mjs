@@ -8,6 +8,16 @@
 //   GET    /functions/{name}           one function
 //   GET    /functions/{name}/logs      ?since=15m&next=token  recent log lines
 //   DELETE /functions/{name}           take it down and free the name
+//
+// App platform (apps.mjs):
+//   GET    /functions/{name}/secrets          secret names (values are never shown again)
+//   PUT    /functions/{name}/secrets/{KEY}    { value } set a secret; running copies pick it up in seconds
+//   DELETE /functions/{name}/secrets/{KEY}    remove a secret
+//   GET    /functions/{name}/releases         the last 10 deploys, newest first
+//   POST   /functions/{name}/rollback         { version } deploy an earlier release's code and settings again
+//   POST   /functions/{name}/suspend          stop answering (and pause cron triggers) until resumed
+//   POST   /functions/{name}/resume
+//   GET    /functions/{name}/metrics          ?range=1h|24h|7d  requests, errors and duration
 //   GET    /admin/functions            every function (staff)
 //
 // Storage (also reached from deployed functions through env bindings and platform.mjs):
@@ -32,7 +42,7 @@
 //   GET  /functions/{name}/security-log ?since=7d  blocked and logged requests (owner)
 //
 // A daily EventBridge rule sends { task: 'renew-certificate' } to keep the *.dev.lyr certificate fresh.
-import { generateKeyPairSync } from 'node:crypto';
+import { createHmac, generateKeyPairSync } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { ACMClient, ImportCertificateCommand } from '@aws-sdk/client-acm';
 import {
@@ -45,7 +55,16 @@ import {
   GetDomainNameCommand,
 } from '@aws-sdk/client-apigatewayv2';
 import { CloudWatchLogsClient, CreateLogGroupCommand, DeleteLogGroupCommand, FilterLogEventsCommand, PutRetentionPolicyCommand } from '@aws-sdk/client-cloudwatch-logs';
+import { CloudWatchClient, GetMetricDataCommand } from '@aws-sdk/client-cloudwatch';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
+import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import {
+  CreateScheduleCommand,
+  DeleteScheduleCommand,
+  ListSchedulesCommand,
+  SchedulerClient,
+  UpdateScheduleCommand,
+} from '@aws-sdk/client-scheduler';
 import {
   CreateFunctionCommand,
   DeleteFunctionCommand,
@@ -77,6 +96,23 @@ import {
 } from './rules.mjs';
 import { cleanAccess, isAllowed, newNonce, sign, TICKET_SECONDS, verify as verifyAccess } from './access.mjs';
 import { aiLimitsFor, listModels, usageOf } from './ai.mjs';
+import {
+  appStatus,
+  cleanCrons,
+  cronLimitsFor,
+  MAX_SECRETS,
+  releaseObjectKey,
+  releasesPk,
+  releaseSk,
+  RELEASES_KEPT,
+  scheduledEvent,
+  scheduleName,
+  schedulePrefix,
+  sealSecret,
+  secretNameError,
+  secretsPk,
+  secretValueError,
+} from './apps.mjs';
 import { cleanSecurity } from './security.mjs';
 import { performAny, platformSecret } from './platform.mjs';
 import { cleanBindings, perform, signToken, StorageError } from './storage.mjs';
@@ -95,6 +131,7 @@ const SUPER_ADMIN_EMAIL = env.SUPER_ADMIN_EMAIL || 'lyrclouds@gmail.com';
 const FUNCTION_MEMORY = Number(env.FUNCTION_MEMORY_MB || 256);
 const FUNCTION_TIMEOUT = Number(env.FUNCTION_TIMEOUT_SECONDS || 25); // under API Gateway's 30 s, room for AI calls
 const FUNCTION_RUNTIME = 'nodejs24.x'; // existing functions move onto it at their next deploy
+const RUNTIME_VERSION = 2; // 2: secrets and scheduled(); stored on each function at deploy
 
 export const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}), { marshallOptions: { removeUndefinedValues: true } });
 export const lambda = new LambdaClient({});
@@ -102,6 +139,9 @@ export const apigw = new ApiGatewayV2Client({});
 export const acm = new ACMClient({});
 export const logs = new CloudWatchLogsClient({});
 export const secrets = new SecretsManagerClient({});
+export const s3 = new S3Client({});
+export const scheduler = new SchedulerClient({});
+export const cloudwatch = new CloudWatchClient({});
 export const timing = { sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)) };
 
 let runtimeSource;
@@ -116,6 +156,9 @@ const fnKey = (name) => ({ pk: `fn#${name}`, sk: 'fn' });
 const CERT_KEY = { pk: 'system', sk: 'certificate' };
 const LYR_KEY = { pk: `lyr#${DOMAIN}`, sk: 'lyr' };
 const DATA_TABLE = env.DATA_TABLE_NAME;
+const OBJECTS_BUCKET = env.OBJECTS_BUCKET; // also keeps each function's last releases under __releases/
+const SCHEDULE_GROUP = env.SCHEDULE_GROUP;
+const SCHEDULER_ROLE_ARN = env.SCHEDULER_ROLE_ARN;
 const ACCESS_LOG_DAYS = 90;
 const getItem = async (key, table = TABLE) => (await ddb.send(new GetCommand({ TableName: table, Key: key }))).Item;
 const isConditionFailure = (err) => err?.name === 'ConditionalCheckFailedException';
@@ -152,8 +195,13 @@ export class UserError extends Error {
 const publicFunction = (item) => ({
   name: item.name,
   url: `https://${hostFor(item.name, DOMAIN)}`,
-  status: item.status,
+  status: appStatus(item),
+  suspended: item.suspended === true,
   main: item.main || null,
+  crons: (item.crons || []).map((entry) => entry.cron),
+  secrets: item.secretCount || 0,
+  // Deployed before secrets existed: its runtime can't read them until the next deploy.
+  needsRedeploy: (item.runtime || 1) < RUNTIME_VERSION,
   vars: Object.keys(item.vars || {}),
   bindings: item.bindings || [],
   access: item.access ? { allow: item.access.allow, paths: item.access.paths } : null,
@@ -257,19 +305,26 @@ async function waitUntilReady(functionName) {
   throw new UserError(504, 'The function is taking longer than usual to start. Run deploy again in a minute.');
 }
 
-async function putLambda(name, zip, main, vars, bindings, ownerId, assets = null) {
-  const FunctionName = lambdaName(name);
-  const Environment = {
+// The Lambda environment for a function's settings. LYR_SECRETS counts secret changes: when it isn't
+// "0" the runtime fetches the secrets on a cold start, and a new value replaces running copies.
+async function environmentFor({ name, main, vars, bindings, ownerId, assets, secretsVersion }) {
+  return {
     Variables: {
       LYR_MAIN: main || '',
       LYR_ASSETS: assets ? JSON.stringify(assets) : '',
-      LYR_VARS: JSON.stringify(vars),
-      LYR_BINDINGS: JSON.stringify(bindings),
+      LYR_VARS: JSON.stringify(vars || {}),
+      LYR_BINDINGS: JSON.stringify(bindings || []),
       LYR_PLATFORM: PLATFORM_FUNCTION || '',
       LYR_TOKEN: signToken(await platformSecret(), { fn: name, owner: ownerId }),
+      LYR_SECRETS: String(secretsVersion || 0),
       NODE_OPTIONS: '--enable-source-maps',
     },
   };
+}
+
+async function putLambda(name, zip, main, vars, bindings, ownerId, assets = null, secretsVersion = 0) {
+  const FunctionName = lambdaName(name);
+  const Environment = await environmentFor({ name, main, vars, bindings, ownerId, assets, secretsVersion });
   let exists = true;
   try {
     await lambda.send(new GetFunctionConfigurationCommand({ FunctionName }));
@@ -399,6 +454,14 @@ export async function cleanupDomains() {
 async function deploy(event, name, who) {
   const body = parseJson(event);
   if (!body) return error(400, 'Invalid JSON body.');
+  const checked = checkUpload(body, who);
+  if (checked.problem) return error(checked.status || 400, checked.problem);
+  return release(name, who, checked.settings, checked.code, { note: typeof body.message === 'string' ? body.message.slice(0, 200) : null });
+}
+
+// An upload's settings and code, checked: { settings, code } or { problem, status? }.
+function checkUpload(body, who) {
+  const error = (status, problem) => ({ status, problem });
   const [assets, assetsProblem] = cleanAssets(body.assets);
   if (assetsProblem) return error(400, assetsProblem);
   // "main": null deploys a static-only project (assets and no code).
@@ -414,8 +477,11 @@ async function deploy(event, name, who) {
   if (accessProblem) return error(400, accessProblem);
   const [security, securityProblem] = cleanSecurity(body.security);
   if (securityProblem) return error(400, securityProblem);
-  if (typeof body.code !== 'string' || !body.code) return error(400, 'Send the code as a base64 zip in "code".');
-  const code = Buffer.from(body.code, 'base64');
+  const [crons, cronsProblem] = cleanCrons(body.crons, who.plan);
+  if (cronsProblem) return error(400, cronsProblem);
+  if (crons.length && !SCHEDULE_GROUP) return error(503, 'Cron triggers aren’t switched on yet. Remove "crons" from lyrcloud.json and deploy again.');
+  const code = typeof body.code === 'string' && body.code ? Buffer.from(body.code, 'base64') : Buffer.isBuffer(body.code) ? body.code : null;
+  if (!code) return error(400, 'Send the code as a base64 zip in "code".');
   if (code.length > MAX_CODE_BYTES) return error(413, `Functions can be at most ${MAX_CODE_BYTES / 1024 / 1024} MB zipped.`);
   let entries;
   try {
@@ -426,7 +492,12 @@ async function deploy(event, name, who) {
   }
   const archiveProblem = archiveError(entries, main, assets?.dir);
   if (archiveProblem) return error(400, archiveProblem);
+  return { settings: { main, vars, bindings, access, security, assets, crons }, code };
+}
 
+// Puts `code` live with `settings` as the function's next release, and keeps a copy for rollback.
+async function release(name, who, settings, code, { note = null, rollbackOf = null } = {}) {
+  const { main, vars, bindings, access, security, assets, crons } = settings;
   let item = await getItem(fnKey(name));
   if (item && item.ownerId !== who.userId) return error(409, `${hostFor(name, DOMAIN)} is taken. Choose another name in lyrcloud.json.`);
   if (item?.disabled && !isStaff(who.role)) return error(403, 'This function has been disabled by Lyrcloud. Contact support.');
@@ -445,19 +516,224 @@ async function deploy(event, name, who) {
 
   const zip = addZipEntry(code, RUNTIME_ENTRY, runtime());
   try {
-    await putLambda(name, zip, main, vars, bindings, who.userId, assets);
+    await putLambda(name, zip, main, vars, bindings, who.userId, assets, item.secretsVersion || 0);
     const target = await ensureDomain(name);
     await setLyrRecord(hostFor(name, DOMAIN), target);
+    await syncSchedules(name, crons, item.suspended === true);
   } catch (err) {
     const message = err instanceof UserError ? err.message : 'The deploy failed on Lyrcloud’s side. Please try again.';
     await ddb.send(new PutCommand({ TableName: TABLE, Item: { ...item, status: item.deploys ? item.status : 'failed', lastError: message, updatedAt: now() } }));
     if (err instanceof UserError) return error(err.statusCode, err.message);
     throw err;
   }
-  const saved = { ...item, status: 'live', main, vars, bindings, access: access || undefined, security: security || undefined, assets: assets || undefined, codeBytes: code.length, deploys: (item.deploys || 0) + 1, updatedAt: now(), lastError: undefined };
+  const version = (item.deploys || 0) + 1;
+  const saved = {
+    ...item, status: 'live', main, vars, bindings, access: access || undefined, security: security || undefined, assets: assets || undefined,
+    crons: crons?.length ? crons : undefined, codeBytes: code.length, deploys: version, updatedAt: now(), lastError: undefined,
+    runtime: RUNTIME_VERSION,
+  };
   delete saved.lastError;
   await ddb.send(new PutCommand({ TableName: TABLE, Item: saved }));
+  await keepRelease(saved, code, { version, by: who.email, note, rollbackOf }).catch((err) => console.error('Couldn’t keep release', name, version, err));
+  return json(200, { function: publicFunction(saved), release: version });
+}
+
+// ---------------------------------------------------------------- releases
+
+async function keepRelease(item, code, { version, by, note, rollbackOf }) {
+  if (!OBJECTS_BUCKET || !DATA_TABLE) return;
+  const { name, ownerId } = item;
+  await s3.send(new PutObjectCommand({ Bucket: OBJECTS_BUCKET, Key: releaseObjectKey(ownerId, name, version), Body: code, ContentType: 'application/zip' }));
+  await ddb.send(new PutCommand({
+    TableName: DATA_TABLE,
+    Item: {
+      pk: releasesPk(ownerId, name), sk: releaseSk(version), version, at: now(), by: by || null, note: note || null, rollbackOf: rollbackOf || null,
+      codeBytes: code.length,
+      settings: { main: item.main ?? null, vars: item.vars || {}, bindings: item.bindings || [], access: item.access || null, security: item.security || null, assets: item.assets || null, crons: item.crons || [] },
+    },
+  }));
+  // Only the newest few are kept.
+  const all = await releasesOf(item);
+  for (const old of all.slice(RELEASES_KEPT)) await dropRelease(item, old.version);
+}
+
+async function dropRelease(item, version) {
+  await s3.send(new DeleteObjectCommand({ Bucket: OBJECTS_BUCKET, Key: releaseObjectKey(item.ownerId, item.name, version) }));
+  await ddb.send(new DeleteCommand({ TableName: DATA_TABLE, Key: { pk: releasesPk(item.ownerId, item.name), sk: releaseSk(version) } }));
+}
+
+async function releasesOf(item) {
+  if (!DATA_TABLE) return [];
+  const { Items = [] } = await ddb.send(new QueryCommand({
+    TableName: DATA_TABLE, KeyConditionExpression: 'pk = :pk', ExpressionAttributeValues: { ':pk': releasesPk(item.ownerId, item.name) }, ScanIndexForward: false,
+  }));
+  return Items.sort((a, b) => b.version - a.version);
+}
+
+const publicRelease = (row, current) => ({
+  version: row.version, at: row.at, by: row.by, note: row.note, rollbackOf: row.rollbackOf, codeBytes: row.codeBytes,
+  main: row.settings?.main ?? null, crons: (row.settings?.crons || []).map((c) => c.cron), current: row.version === current,
+});
+
+async function rollback(event, item, who) {
+  const body = parseJson(event) || {};
+  const all = await releasesOf(item);
+  const version = body.version === undefined ? all.find((row) => row.version < (item.deploys || 0))?.version : Number(body.version);
+  const row = all.find((r) => r.version === version);
+  if (!row) return error(404, version ? `Release ${version} isn’t kept any more. Lyrcloud keeps the last ${RELEASES_KEPT}.` : 'There’s no earlier release to roll back to.');
+  if (row.version === item.deploys) return error(400, `Release ${version} is already live.`);
+  const object = await s3.send(new GetObjectCommand({ Bucket: OBJECTS_BUCKET, Key: releaseObjectKey(item.ownerId, item.name, version) }));
+  const code = Buffer.from(await object.Body.transformToByteArray());
+  const settings = { ...row.settings, crons: [] };
+  // Crons are checked against today's plan, which may have changed since.
+  const [crons, problem] = cleanCrons((row.settings?.crons || []).map((c) => c.cron), who.plan);
+  if (problem) return error(400, `Release ${version} can’t come back as it was: ${problem}`);
+  settings.crons = crons;
+  return release(item.name, who, settings, code, { note: `Rollback to release ${version}`, rollbackOf: version });
+}
+
+// ---------------------------------------------------------------- cron triggers
+
+async function schedulesOf(name) {
+  const found = [];
+  let NextToken;
+  do {
+    const page = await scheduler.send(new ListSchedulesCommand({ GroupName: SCHEDULE_GROUP, NamePrefix: schedulePrefix(name), NextToken }));
+    found.push(...(page.Schedules || []).map((s) => s.Name));
+    NextToken = page.NextToken;
+  } while (NextToken);
+  return found;
+}
+
+// Makes the function's schedules match `crons`; paused ones stay but don't fire.
+async function syncSchedules(name, crons = [], paused = false) {
+  if (!SCHEDULE_GROUP) return;
+  const existing = new Set(await schedulesOf(name));
+  const target = `arn:aws:lambda:${env.AWS_REGION}:${EXEC_ROLE_ARN.split(':')[4]}:function:${lambdaName(name)}`;
+  for (const [index, entry] of crons.entries()) {
+    const Name = scheduleName(name, index);
+    const input = {
+      Name, GroupName: SCHEDULE_GROUP, ScheduleExpression: entry.expression, ScheduleExpressionTimezone: 'UTC',
+      FlexibleTimeWindow: { Mode: 'OFF' }, State: paused ? 'DISABLED' : 'ENABLED',
+      Target: { Arn: target, RoleArn: SCHEDULER_ROLE_ARN, Input: JSON.stringify(scheduledEvent(entry.cron)), RetryPolicy: { MaximumRetryAttempts: 0 } },
+      Description: `Lyrcloud cron ${entry.cron}`,
+    };
+    await patiently(() => scheduler.send(existing.has(Name) ? new UpdateScheduleCommand(input) : new CreateScheduleCommand(input)));
+    existing.delete(Name);
+  }
+  for (const Name of existing) {
+    try {
+      await patiently(() => scheduler.send(new DeleteScheduleCommand({ Name, GroupName: SCHEDULE_GROUP })));
+    } catch (err) {
+      if (err.name !== 'ResourceNotFoundException') throw err;
+    }
+  }
+}
+
+// ---------------------------------------------------------------- secrets
+
+async function secretsList(item) {
+  const { Items = [] } = await ddb.send(new QueryCommand({
+    TableName: DATA_TABLE, KeyConditionExpression: 'pk = :pk', ExpressionAttributeValues: { ':pk': secretsPk(item.ownerId, item.name) },
+  }));
+  return Items.map((row) => ({ name: row.sk, updatedAt: row.updatedAt, digest: row.digest })).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+// After a change, running copies are replaced (a new LYR_SECRETS value) so the next request sees it.
+async function secretsChanged(item, count) {
+  const saved = { ...item, secretsVersion: (item.secretsVersion || 0) + 1, secretCount: count, updatedAt: now() };
+  await ddb.send(new PutCommand({ TableName: TABLE, Item: saved }));
+  if (item.status === 'live') {
+    const FunctionName = lambdaName(item.name);
+    await waitUntilReady(FunctionName);
+    const Environment = await environmentFor({ ...saved, ownerId: item.ownerId });
+    await patiently(() => lambda.send(new UpdateFunctionConfigurationCommand({ FunctionName, Environment })));
+  }
+  return saved;
+}
+
+async function secretRoutes(event, method, item, key, who) {
+  if (item.ownerId !== who.userId && who.role !== 'superadmin') return error(403, 'Only the owner can see or change this function’s secrets.');
+  if (!DATA_TABLE) return error(503, 'Secrets aren’t switched on.');
+  if (!key && method === 'GET') return json(200, { secrets: await secretsList(item) });
+  if (!key) return error(404, 'not_found');
+  const problem = secretNameError(key);
+  if (problem) return error(400, problem);
+  const pk = secretsPk(item.ownerId, item.name);
+  if (method === 'PUT') {
+    const body = parseJson(event);
+    if (!body) return error(400, 'Invalid JSON body.');
+    const valueProblem = secretValueError(body.value);
+    if (valueProblem) return error(400, valueProblem);
+    const list = await secretsList(item);
+    if (!list.some((s) => s.name === key) && list.length >= MAX_SECRETS) return error(403, `A function can have at most ${MAX_SECRETS} secrets.`);
+    const secret = await platformSecret();
+    // A short fingerprint so people can tell which value is set, without revealing it.
+    const digest = createHmac('sha256', secret).update(`${pk}/${key}/${body.value}`).digest('hex').slice(0, 8);
+    await ddb.send(new PutCommand({ TableName: DATA_TABLE, Item: { pk, sk: key, value: sealSecret(secret, { owner: item.ownerId, fn: item.name, name: key }, body.value), digest, updatedAt: now(), by: who.email || null } }));
+    const saved = await secretsChanged(item, list.some((s) => s.name === key) ? list.length : list.length + 1);
+    return json(200, { secret: { name: key, digest }, function: publicFunction(saved) });
+  }
+  if (method === 'DELETE') {
+    const list = await secretsList(item);
+    if (!list.some((s) => s.name === key)) return error(404, `${item.name} has no secret called ${key}.`);
+    await ddb.send(new DeleteCommand({ TableName: DATA_TABLE, Key: { pk, sk: key } }));
+    const saved = await secretsChanged(item, list.length - 1);
+    return json(200, { deleted: key, function: publicFunction(saved) });
+  }
+  return error(404, 'not_found');
+}
+
+async function dropSecretsAndReleases(item) {
+  if (!DATA_TABLE) return;
+  for (const s of await secretsList(item)) await ddb.send(new DeleteCommand({ TableName: DATA_TABLE, Key: { pk: secretsPk(item.ownerId, item.name), sk: s.name } }));
+  if (OBJECTS_BUCKET) for (const r of await releasesOf(item)) await dropRelease(item, r.version);
+}
+
+// ---------------------------------------------------------------- suspend and resume
+
+async function setSuspended(item, suspended) {
+  const saved = { ...item, suspended: suspended || undefined, updatedAt: now() };
+  if (!suspended) delete saved.suspended;
+  await ddb.send(new PutCommand({ TableName: TABLE, Item: saved }));
+  await syncSchedules(item.name, item.crons || [], suspended);
   return json(200, { function: publicFunction(saved) });
+}
+
+// ---------------------------------------------------------------- metrics
+
+const METRIC_RANGES = { '1h': { ms: 3_600_000, period: 60 }, '24h': { ms: 86_400_000, period: 900 }, '7d': { ms: 7 * 86_400_000, period: 3600 } };
+
+async function readMetrics(event, item) {
+  const range = METRIC_RANGES[event.queryStringParameters?.range || '24h'] ? event.queryStringParameters?.range || '24h' : null;
+  if (!range) return error(400, 'Use range=1h, 24h or 7d.');
+  const { ms, period } = METRIC_RANGES[range];
+  const end = new Date(Math.ceil(Date.now() / (period * 1000)) * period * 1000);
+  const start = new Date(end.getTime() - ms);
+  const metric = (Id, MetricName, Stat) => ({
+    Id, ReturnData: true,
+    MetricStat: { Metric: { Namespace: 'AWS/Lambda', MetricName, Dimensions: [{ Name: 'FunctionName', Value: lambdaName(item.name) }] }, Period: period, Stat },
+  });
+  const res = await cloudwatch.send(new GetMetricDataCommand({
+    StartTime: start, EndTime: end, ScanBy: 'TimestampAscending',
+    MetricDataQueries: [metric('requests', 'Invocations', 'Sum'), metric('errors', 'Errors', 'Sum'), metric('p50', 'Duration', 'p50'), metric('p95', 'Duration', 'p95')],
+  }));
+  // Every period gets a point (stamped with its start), so charts have no gaps where nothing ran.
+  const times = [];
+  for (let t = start.getTime(); t < end.getTime(); t += period * 1000) times.push(t);
+  const series = {};
+  for (const result of res.MetricDataResults || []) {
+    const byTime = new Map((result.Timestamps || []).map((stamp, i) => [new Date(stamp).getTime(), result.Values[i]]));
+    series[result.Id] = times.map((t) => {
+      const v = byTime.get(t);
+      return v === undefined ? (result.Id.startsWith('p') ? null : 0) : Math.round(v * 100) / 100;
+    });
+  }
+  const sum = (list = []) => list.reduce((a, b) => a + (b || 0), 0);
+  return json(200, {
+    range, period, times: times.map((t) => new Date(t).toISOString()), series,
+    totals: { requests: sum(series.requests), errors: sum(series.errors) },
+  });
 }
 
 async function readLogs(event, name) {
@@ -486,7 +762,7 @@ async function functionRoutes(event, method, path, who) {
     const items = (await functionsOf(who.userId)).sort((a, b) => a.name.localeCompare(b.name));
     return json(200, { functions: items.map(publicFunction), limit: limitFor(who.plan), plan: who.plan, domain: DOMAIN });
   }
-  const match = path.match(/^\/functions\/([^/]+)(\/logs|\/access-log|\/security-log|\/purge)?$/);
+  const match = path.match(/^\/functions\/([^/]+)(\/logs|\/access-log|\/security-log|\/purge|\/releases|\/rollback|\/suspend|\/resume|\/metrics|\/secrets(?:\/[^/]+)?)?$/);
   if (!match) return error(404, 'not_found');
   const name = decodeURIComponent(match[1]).toLowerCase();
   const problem = functionNameError(name);
@@ -503,9 +779,28 @@ async function functionRoutes(event, method, path, who) {
     if (item.ownerId !== who.userId && who.role !== 'superadmin') return error(403, 'Only the owner can purge this function’s cache.');
     return purgeCache(event, item);
   }
-  if (!match[2] && method === 'GET') return json(200, { function: publicFunction(item) });
+  const owner = item.ownerId === who.userId || who.role === 'superadmin';
+  if (match[2]?.startsWith('/secrets')) return secretRoutes(event, method, item, match[2].slice('/secrets/'.length) ? decodeURIComponent(match[2].slice('/secrets/'.length)) : '', who);
+  if (match[2] === '/releases' && method === 'GET') {
+    return json(200, { releases: (await releasesOf(item)).map((row) => publicRelease(row, item.deploys)), kept: RELEASES_KEPT });
+  }
+  if (match[2] === '/metrics' && method === 'GET') return readMetrics(event, item);
+  if (['/rollback', '/suspend', '/resume'].includes(match[2]) && method === 'POST') {
+    if (!owner) return error(403, 'Only the owner can change this function.');
+    if (item.disabled && !isStaff(who.role)) return error(403, 'This function has been disabled by Lyrcloud. Contact support.');
+    if (match[2] === '/rollback') {
+      if (!OBJECTS_BUCKET) return error(503, 'Releases aren’t switched on.');
+      return rollback(event, item, who);
+    }
+    return setSuspended(item, match[2] === '/suspend');
+  }
+  if (!match[2] && method === 'GET') {
+    return json(200, { function: publicFunction(item), limits: { crons: cronLimitsFor(who.plan), releasesKept: RELEASES_KEPT, secrets: MAX_SECRETS } });
+  }
   if (!match[2] && method === 'DELETE') {
     if (item.ownerId !== who.userId && who.role !== 'superadmin') return error(403, 'Only the owner can delete this function.');
+    await syncSchedules(name, [], true);
+    await dropSecretsAndReleases(item);
     await removeFunctionResources(name);
     await ddb.send(new DeleteCommand({ TableName: TABLE, Key: fnKey(name) }));
     return json(200, { deleted: name });

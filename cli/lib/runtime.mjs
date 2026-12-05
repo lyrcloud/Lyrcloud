@@ -217,8 +217,9 @@ export class AI {
 }
 
 // Builds `env`: the variables plus one binding object per entry in `bindings` ([{ binding, type, name }]).
-export function makeEnv(vars, bindings, call) {
-  const env = { ...vars };
+// Secrets (set with `lyrcloud secrets set`) come after the variables, so a secret wins over a var of the same name.
+export function makeEnv(vars, bindings, call, secrets = {}) {
+  const env = { ...vars, ...secrets };
   for (const { binding, type, name } of bindings || []) {
     env[binding] = type === 'kv' ? new KVNamespace(name, call) : type === 'ai' ? new AI(call) : new Bucket(name, call);
   }
@@ -239,8 +240,16 @@ async function platformCall(request) {
   return out.result;
 }
 
+// Built once per cold start. When the function has secrets (LYR_SECRETS isn't "0") they are fetched
+// from the platform first; a failure is retried on the next request rather than kept.
 let env;
-const envOf = () => (env ??= makeEnv(JSON.parse(process.env.LYR_VARS || '{}'), JSON.parse(process.env.LYR_BINDINGS || '[]'), platformCall));
+async function envOf() {
+  if (env) return env;
+  const wantsSecrets = process.env.LYR_SECRETS && process.env.LYR_SECRETS !== '0';
+  const secrets = wantsSecrets ? await platformCall({ op: 'secrets.get' }) : {};
+  env = makeEnv(JSON.parse(process.env.LYR_VARS || '{}'), JSON.parse(process.env.LYR_BINDINGS || '[]'), platformCall, secrets);
+  return env;
+}
 
 export function toRequest(event) {
   const headers = new Headers();
@@ -306,7 +315,7 @@ export async function run(mod, event, envOverride) {
   };
   let response;
   try {
-    response = await fetch.call(app, toRequest(event), envOverride || envOf(), ctx);
+    response = await fetch.call(app, toRequest(event), envOverride || (await envOf()), ctx);
   } catch (err) {
     console.error('Uncaught error in fetch:', err);
     response = null;
@@ -322,6 +331,28 @@ export async function run(mod, event, envOverride) {
   return result;
 }
 
+// A cron trigger (lyrcloud.json "crons"): calls the entry file's scheduled(controller, env, ctx).
+export async function runScheduled(mod, event, envOverride) {
+  const app = mod?.default ?? mod;
+  const scheduled = app?.scheduled;
+  if (typeof scheduled !== 'function') {
+    console.error(`Cron ${event.cron} fired, but your entry file has no scheduled handler. Export default { scheduled(controller, env, ctx) { ... } }.`);
+    return { ok: false };
+  }
+  const pending = [];
+  const ctx = { waitUntil(promise) { pending.push(Promise.resolve(promise).catch((err) => console.error('waitUntil task failed:', err))); } };
+  const controller = Object.freeze({ type: 'scheduled', cron: event.cron, scheduledTime: Date.now(), noRetry() {} });
+  try {
+    await scheduled.call(app, controller, envOverride || (await envOf()), ctx);
+  } catch (err) {
+    console.error(`Uncaught error in scheduled (${event.cron}):`, err);
+    await Promise.all(pending);
+    return { ok: false };
+  }
+  await Promise.all(pending);
+  return { ok: true };
+}
+
 export const handler = async (event) => {
   let mod;
   try {
@@ -331,5 +362,6 @@ export const handler = async (event) => {
     console.error('Couldn’t load your entry file:', err);
     return plain(500, 'This function couldn’t start. Its owner can see why with `lyrcloud logs`.');
   }
+  if (event?.lyrcloud === 'scheduled') return runScheduled(mod, event);
   return run(mod, event);
 };

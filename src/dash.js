@@ -1,7 +1,7 @@
 // Lyrcloud dashboard — a dependency-free, hash-routed single-page app.
 // Sign-in is real (Cognito, see src/auth.js). Sites (DNS, CDN and HTTPS), domains, projects, cloud
-// clusters and the admin console use the Lyrcloud APIs. The Edge Functions editor here is still a local
-// preview kept in localStorage; real functions are deployed with the lyrcloud CLI.
+// clusters and the admin console use the Lyrcloud APIs. Edge Functions are deployed with the lyrcloud CLI
+// and managed here (src/functions-console.js: status, metrics, releases, secrets, crons, logs).
 import { authFetch, CLOUD_API_BASE, DOMAINS_API_BASE, FUNCTIONS_API_BASE, PROJECTS_API_BASE, redirectToLogin, SITES_DOMAIN, VPN_API_BASE } from './auth.js';
 import { worldMapSvg } from './cloud-map.js';
 import { clusterEstimate, defaultNodeType, nodeTypesFor, serviceEstimate, SERVICE_SIZES } from './cloud-pricing.js';
@@ -10,6 +10,7 @@ import { avatarHtml, cacheProfile, imageFileToAvatar } from './avatar.js';
 import { logo } from './logo.js';
 import { endSession, getSession } from './session.js';
 import { claimReferral } from './referral.js';
+import { createFunctionsConsole } from './functions-console.js';
 
 const STORE_KEY = 'lyrcloud.dash.v1';
 const app = document.getElementById('app');
@@ -514,7 +515,7 @@ const views = {
           : ''
       }
       <div class="grid-3">
-        <a class="panel quick" href="#/workers"><span aria-hidden="true">{}</span><h3>Edge Functions</h3><p>${state.workers.length} created · deploy with <code>lyrcloud deploy</code></p></a>
+        <a class="panel quick" href="#/workers"><span aria-hidden="true">{}</span><h3>Edge Functions</h3><p>${functionsConsole.state.list ? `${functionsConsole.state.list.length} deployed` : 'Apps, APIs and cron jobs'} · secrets, rollbacks, metrics</p></a>
         <a class="panel quick" href="/developers/#quickstart"><span aria-hidden="true">⌘</span><h3>Install the CLI</h3><p>Deploy from your terminal with <code>lyrcloud deploy</code></p></a>
         <a class="panel quick" href="#/plans"><span aria-hidden="true">${icons.plans}</span><h3>${state.plan === 'launch' ? 'Upgrade plan' : 'Your plan'}</h3><p>${esc(planName(state.plan))} · ${state.plan === 'launch' ? 'unlock the managed WAF and image optimization' : 'change plan or apply it to your sites'}</p></a>
       </div>`;
@@ -541,61 +542,11 @@ const views = {
   },
 
   workers() {
-    return `
-      ${pageHead('Edge Functions', 'Serverless code that runs within milliseconds of every user.', '<button class="btn primary" data-action="new-worker">+ Create function</button>')}
-      ${
-        state.workers.length
-          ? `<section class="panel"><table class="table">
-              <thead><tr><th>Name</th><th>Routes</th><th>Last saved</th></tr></thead>
-              <tbody>${state.workers
-                .map(
-                  (worker) => `<tr>
-                    <td><a class="link" href="#/workers/${worker.id}">${esc(worker.name)}</a><div class="muted mono">${esc(worker.name)}.${esc(session.email.split('@')[0].replace(/[^a-z0-9-]/g, '') || 'team')}.lyrcloud.dev</div></td>
-                    <td>${worker.routes.length ? worker.routes.map((routePattern) => `<code>${esc(routePattern)}</code>`).join('<br>') : '<span class="muted">—</span>'}</td>
-                    <td>${worker.deployedAt ? formatDate(worker.deployedAt) : '<span class="muted">Draft</span>'}</td>
-                  </tr>`,
-                )
-                .join('')}</tbody></table></section>`
-          : `<section class="panel empty">
-              <span class="empty-icon" aria-hidden="true">{}</span>
-              <h2>Deploy your first function</h2>
-              <p>Start from a template and edit it right here — preview runs in an isolated worker in your browser.</p>
-              <div class="row center"><button class="btn primary" data-action="new-worker">Create function</button></div>
-            </section>`
-      }`;
+    return functionsConsole.listView();
   },
 
   worker(route) {
-    const worker = findWorker(route.worker);
-    if (!worker) return views.missing();
-    return `
-      ${pageHead(esc(worker.name), worker.deployedAt ? `Saved ${formatDate(worker.deployedAt)} · preview only, not yet on the network` : 'Draft — not saved yet', `
-        <button class="btn danger" data-action="delete-worker" data-id="${worker.id}">Delete</button>
-        <button class="btn primary" data-action="deploy-worker" data-id="${worker.id}">Save</button>`)}
-      <div class="editor-grid">
-        <section class="panel editor-panel">
-          <div class="panel-head"><h2>index.js</h2><span class="muted">JavaScript module</span></div>
-          <textarea class="code-editor" id="worker-code" spellcheck="false" aria-label="Function code">${esc(worker.code)}</textarea>
-        </section>
-        <section class="panel preview-panel">
-          <div class="panel-head"><h2>Preview</h2></div>
-          <form class="row" data-form="preview-worker">
-            <select name="method" aria-label="Method"><option>GET</option><option>POST</option></select>
-            <input name="path" value="/" aria-label="Path" />
-            <button class="btn" type="submit">Send</button>
-          </form>
-          <pre class="preview-output" id="preview-output">Send a request to run your function.</pre>
-        </section>
-      </div>
-      <section class="panel">
-        <div class="panel-head"><h2>Routes</h2></div>
-        ${
-          worker.routes.length
-            ? `<ul class="route-list">${worker.routes.map((pattern, index) => `<li><code>${esc(pattern)}</code><button class="btn small" data-action="remove-route" data-id="${worker.id}" data-index="${index}">Remove</button></li>`).join('')}</ul>`
-            : '<p class="muted">No routes. The function is reachable on its lyrcloud.dev subdomain only.</p>'
-        }
-        <p class="muted">To serve a deployed function on your own domain, open the site’s <b>CDN & HTTPS</b> page and choose <b>An Edge Function</b>.</p>
-      </section>`;
+    return functionsConsole.detailView(route);
   },
 
   settings() {
@@ -610,7 +561,6 @@ const views = {
         ${settingRow('Member since', 'When your Lyrcloud account was created.', '<span id="profile-created" class="muted">Loading…</span>')}
         ${settingRow('Plan', 'Your account plan, used for new websites.', `<a class="btn" href="#/plans">${esc(planName(state.plan))} · Change plan</a>`)}
         ${settingRow('Sign out', 'End your session in this browser.', '<button class="btn" data-action="sign-out">Sign out</button>')}
-        ${settingRow('Reset preview data', 'Delete all websites and functions stored in this browser.', '<button class="btn danger" data-action="reset">Reset</button>')}
       </section>`;
   },
 
@@ -4061,6 +4011,10 @@ function parseRoute() {
 }
 
 let currentRoute;
+const functionsConsole = createFunctionsConsole({
+  api, base: FUNCTIONS_API_BASE, esc, pageHead, render: () => render(), toast, go: (hash) => go(hash), confirmed, formatDate, formatBytes, areaChart,
+  route: () => currentRoute || parseRoute(),
+});
 function render() {
   currentRoute = parseRoute();
   const content = views[currentRoute.view](currentRoute);
@@ -4077,6 +4031,7 @@ function render() {
   if (PROJECTS_ENABLED && currentRoute.view === 'workspace') workspaceAfterRender(currentRoute);
   if (isDomainView(currentRoute.view)) domainsAfterRender(currentRoute);
   sitesAfterRender(currentRoute);
+  functionsConsole.afterRender(currentRoute);
   if (isCloudView(currentRoute.view)) cloudAfterRender(currentRoute);
   if (currentRoute.view === 'marketplace') marketplaceAfterRender(currentRoute);
   if (isAdminView() && profile && isStaff(profile.role)) {
@@ -4892,6 +4847,8 @@ Object.assign(changeActions, cloudChangeActions);
 Object.assign(formActions, cloudFormActions);
 Object.assign(clickActions, affiliateClickActions);
 Object.assign(clickActions, vpnClickActions);
+Object.assign(clickActions, functionsConsole.clickActions);
+Object.assign(formActions, functionsConsole.formActions);
 Object.assign(changeActions, affiliateChangeActions);
 Object.assign(formActions, affiliateFormActions);
 

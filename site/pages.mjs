@@ -39,7 +39,7 @@ const plans = [
     price: '$0',
     period: '/month',
     blurb: 'For prototypes, personal sites, and early product launches.',
-    items: ['Global CDN', 'Managed TLS', 'Unmetered DDoS protection', '100k edge function requests/day', 'Community support'],
+    items: ['Global CDN', 'Managed TLS', 'Unmetered DDoS protection', '5 edge functions with secrets and rollback', '2 cron triggers per function (every 5 min)', 'Community support'],
     cta: ['/sign-up/?plan=launch', 'Start for free'],
   },
   {
@@ -47,7 +47,7 @@ const plans = [
     price: '$29',
     period: '/month',
     blurb: 'For growing businesses that need deeper observability and controls.',
-    items: ['Everything in Launch', 'Managed WAF rulesets', 'Image optimization', '10M edge function requests/month', 'Priority support'],
+    items: ['Everything in Launch', 'Managed WAF rulesets', 'Image optimization', '50 edge functions, 10 cron triggers each (every minute)', 'Priority support'],
     cta: ['/sign-up/?plan=scale', 'Choose Scale'],
     highlighted: true,
   },
@@ -88,7 +88,7 @@ const home = {
     <main>
       <section id="top" class="hero section-grid">
         <div class="hero-copy">
-          <a class="eyebrow announce" href="/developers/"><span class="announce-tag">New</span> Edge Functions and the <code>lyrcloud</code> CLI <span aria-hidden="true">→</span></a>
+          <a class="eyebrow announce" href="/developers/#apps"><span class="announce-tag">New</span> Secrets, cron jobs and one-click rollbacks for Edge Functions <span aria-hidden="true">→</span></a>
           <h1>Build, secure, and scale on <span class="text-gradient">one cloud</span>.</h1>
           <p class="hero-lede">Lyrcloud brings application delivery, edge compute, Zero Trust access, and AI workflow hosting into a single, elegant control plane for modern teams.</p>
           <div class="cta-row">
@@ -362,6 +362,11 @@ const cliCommands = [
   ['lyrcloud list', 'List your functions, their status and addresses.'],
   ['lyrcloud logs [name] [-f]', 'Show recent logs; <code>-f</code> keeps following, <code>--since 2h</code> looks further back.'],
   ['lyrcloud delete [name]', 'Take a function offline and free its name.'],
+  ['lyrcloud status [name]', 'Status, release, crons, secrets and bindings of one function.'],
+  ['lyrcloud secrets list|set|unset', 'Encrypted values your code reads from <code>env</code>; changes go live in seconds.'],
+  ['lyrcloud releases / rollback [v]', 'The last 10 deploys, and one command to put an earlier one back.'],
+  ['lyrcloud suspend / resume', 'Pause a function and its cron triggers without deleting anything.'],
+  ['lyrcloud metrics [--range 24h]', 'Requests, errors and p50/p95 duration for 1h, 24h or 7d.'],
   ['lyrcloud whoami / logout', 'Show who you’re signed in as, or sign out on this computer.'],
   ['lyrcloud kv list|get|put|delete <ns>', 'Read and write a KV namespace your functions use.'],
   ['lyrcloud bucket list|put|get|delete <bucket>', 'Upload, download and list files in a bucket.'],
@@ -504,6 +509,33 @@ const { data } = await env.AI.embed(['first text', 'second text']);`)}</code></p
           <pre class="snippet"><code>${escape(`lyrcloud cache purge                  # everything
 lyrcloud cache purge --path /pricing
 lyrcloud cache purge --prefix /blog`)}</code></pre>
+        </div>
+      </section>
+
+      <section id="apps" class="section">
+        <div class="section-heading compact">
+          <span class="eyebrow">App platform</span>
+          <h2>Secrets, cron jobs and rollbacks</h2>
+          <p>Keep API keys out of your code with encrypted secrets, run jobs on a schedule with <code class="inline">scheduled()</code>, and put any of your last 10 deploys back in one command. Manage it all in the <a href="/dash/#/workers">dashboard</a> too.</p>
+        </div>
+        <div class="section-grid">
+          <pre class="snippet"><code>${escape(`export default {
+  fetch: (req, env) => fetch(env.UPSTREAM, {
+    headers: { authorization: 'Bearer ' + env.API_KEY },
+  }),
+  async scheduled(controller, env) {
+    await env.CACHE.put('last-run', controller.cron);
+  },
+};
+
+// lyrcloud.json
+"crons": ["*/15 * * * *", "0 9 * * 1-5"]`)}</code></pre>
+          <pre class="snippet"><code>${escape(`lyrcloud secrets set API_KEY     # never shown again
+lyrcloud deploy --message "new pricing"
+lyrcloud releases
+lyrcloud rollback                # back to the previous release
+lyrcloud suspend                 # pause app + crons
+lyrcloud metrics --range 7d`)}</code></pre>
         </div>
       </section>
 

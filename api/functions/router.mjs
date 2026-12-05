@@ -48,11 +48,12 @@ async function settingsOf(name) {
   const hit = policies.get(name);
   if (hit && hit.at > clock.now() - 30_000) return hit.settings;
   const { Item } = await ddb.send(new GetCommand({
-    TableName: env.FUNCTIONS_TABLE, Key: { pk: `fn#${name}`, sk: 'fn' }, ProjectionExpression: '#a, #s, ownerId, deploys, cacheVersion', ExpressionAttributeNames: { '#a': 'access', '#s': 'security' },
+    TableName: env.FUNCTIONS_TABLE, Key: { pk: `fn#${name}`, sk: 'fn' }, ProjectionExpression: '#a, #s, ownerId, deploys, cacheVersion, suspended', ExpressionAttributeNames: { '#a': 'access', '#s': 'security' },
   }));
   const settings = {
     access: Item?.access || null, security: Item?.security || null, ownerId: Item?.ownerId || null,
     cacheVersion: `${Item?.deploys || 0}.${Item?.cacheVersion || 0}`,
+    suspended: Item?.suspended === true,
   };
   policies.set(name, { settings, at: clock.now() });
   return settings;
@@ -249,6 +250,7 @@ export const handler = async (incoming) => {
   if (path === '/__lyrcloud/challenge') return acceptChallenge(event, name);
 
   const settings = await settingsOf(name);
+  if (settings.suspended) return page(503, 'Paused', 'This app has been paused by its owner. Try again later.');
   const refused = await screen(forwarded, name, settings, headers);
   if (refused) return refused;
   const finish = (result) => (settings.security?.headers ? withSecureHeaders(result) : result);
