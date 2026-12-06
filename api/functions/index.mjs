@@ -50,6 +50,14 @@
 //   POST   /queues/{name}/replay         send the dead letters again
 //   DELETE /queues/{name}/dead           drop the dead letters
 //
+// Vector search (vectors.mjs, vector-service.mjs on S3 Vectors; also env.VECTORS in functions):
+//   GET    /vectors                      your indexes and this month's writes and queries
+//   PUT    /vectors/{name}               { dimensions?, metric?, model? } create an index
+//   GET|DELETE /vectors/{name}           one index / delete it and its vectors
+//   POST   /vectors/{name}/upsert        { vectors: [{ id, values | text, metadata? }] }
+//   POST   /vectors/{name}/query         { vector | text, topK?, filter?, returnMetadata? }
+//   POST   /vectors/{name}/get|delete    { ids }
+//
 // Email sending (email.mjs, email-service.mjs; also env.EMAIL.send() in functions):
 //   GET    /email                        sending domains, this month's and today's emails, any pause
 //   PUT    /email/domains/{domain}       add a sending domain -> the DNS records that prove it
@@ -147,7 +155,7 @@ import { cleanConsumers } from './queues.mjs';
 import { engine as dbEngine } from './db-lazy.mjs';
 import { labelError, MAX_TOKENS, newToken, parseToken, secretMatches, tokenKey, tokenMayCall, tokensPk } from './tokens.mjs';
 import { cleanSecurity } from './security.mjs';
-import { performAny, platformSecret } from './platform.mjs';
+import { performAny, platformSecret, vectors } from './platform.mjs';
 import { cleanBindings, perform, signToken, StorageError } from './storage.mjs';
 import { addZipEntry, listZip, ZipError } from './zip.mjs';
 
@@ -518,7 +526,7 @@ function checkUpload(body, who) {
   if (mainProblem) return error(400, mainProblem);
   const [vars, varsProblem] = cleanVars(body.vars);
   if (varsProblem) return error(400, varsProblem);
-  const [bindings, bindingsProblem] = cleanBindings({ kv: body.kv, buckets: body.buckets, ai: body.ai, databases: body.databases, queues: body.queues, email: body.email }, vars);
+  const [bindings, bindingsProblem] = cleanBindings({ kv: body.kv, buckets: body.buckets, ai: body.ai, databases: body.databases, queues: body.queues, email: body.email, vectors: body.vectors }, vars);
   if (bindingsProblem) return error(400, bindingsProblem);
   const [consumers, consumersProblem] = cleanConsumers(body.queues);
   if (consumersProblem) return error(400, consumersProblem);
@@ -1172,6 +1180,7 @@ export const handler = async (event) => {
     if (path === '/databases' || path.startsWith('/databases/')) return await databases.routes(event, method, path, who);
     if (path === '/queues' || path.startsWith('/queues/')) return await queues.routes(event, method, path, who, { json, error, parseJson });
     if (path === '/email' || path.startsWith('/email/')) return await email.routes(event, method, path, who, { json, error, parseJson });
+    if (path === '/vectors' || path.startsWith('/vectors/')) return await vectors.routes(event, method, path, who, { json, error, parseJson });
     if (path === '/access/grant' && method === 'POST') return await grantAccess(event, who);
     return error(404, 'not_found');
   } catch (err) {

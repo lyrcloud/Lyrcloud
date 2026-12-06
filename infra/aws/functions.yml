@@ -162,6 +162,12 @@ Resources:
               - Effect: Allow
                 Action: dsql:DbConnectAdmin
                 Resource: !Sub 'arn:aws:dsql:${AWS::Region}:${AWS::AccountId}:cluster/*'
+              # Vector search: env.VECTORS on the owner's indexes (names are hashed per owner).
+              - Effect: Allow
+                Action: [s3vectors:PutVectors, s3vectors:QueryVectors, s3vectors:GetVectors, s3vectors:DeleteVectors, s3vectors:GetIndex]
+                Resource:
+                  - !Sub 'arn:aws:s3vectors:${AWS::Region}:${AWS::AccountId}:bucket/lyrcloud-vectors-${AWS::AccountId}'
+                  - !Sub 'arn:aws:s3vectors:${AWS::Region}:${AWS::AccountId}:bucket/lyrcloud-vectors-${AWS::AccountId}/index/*'
               # Email: env.EMAIL.send() from verified domains (the code checks the sender owns the domain).
               - Effect: Allow
                 Action: ses:SendEmail
@@ -210,6 +216,7 @@ Resources:
           PLATFORM_FUNCTION_ARN: !Sub 'arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:lyrcloud-functions-platform'
           CREDIT_TABLE_NAME: !Ref CreditTableName
           EMAIL_CONFIG_SET: !Ref EmailConfigSet
+          VECTOR_BUCKET: !Sub 'lyrcloud-vectors-${AWS::AccountId}'
       Code:
         S3Bucket: !Ref ArtifactsBucketName
         S3Key: !Ref LambdaCodeS3Key
@@ -349,6 +356,12 @@ Resources:
                 Condition:
                   ForAllValues:StringLike:
                     dynamodb:LeadingKeys: ['credit#*']
+              # Vector search: indexes in Lyrcloud's vector bucket.
+              - Effect: Allow
+                Action: [s3vectors:CreateIndex, s3vectors:DeleteIndex, s3vectors:GetIndex, s3vectors:PutVectors, s3vectors:QueryVectors, s3vectors:GetVectors, s3vectors:DeleteVectors]
+                Resource:
+                  - !Sub 'arn:aws:s3vectors:${AWS::Region}:${AWS::AccountId}:bucket/lyrcloud-vectors-${AWS::AccountId}'
+                  - !Sub 'arn:aws:s3vectors:${AWS::Region}:${AWS::AccountId}:bucket/lyrcloud-vectors-${AWS::AccountId}/index/*'
               # Email sending: sending domains as SES identities, and their DKIM records on Lyrcloud DNS zones.
               - Effect: Allow
                 Action: [ses:CreateEmailIdentity, ses:GetEmailIdentity, ses:TagResource, ses:SendEmail]
@@ -373,6 +386,14 @@ Resources:
               - Effect: Allow
                 Action: cloudwatch:GetMetricData
                 Resource: '*'
+
+  # ---------------------------------------------------------------- vector search
+
+  # One vector bucket; each customer index is an S3 index in it (see api/functions/vectors.mjs).
+  VectorBucket:
+    Type: AWS::S3Vectors::VectorBucket
+    Properties:
+      VectorBucketName: !Sub 'lyrcloud-vectors-${AWS::AccountId}'
 
   # ---------------------------------------------------------------- email sending
 
@@ -479,6 +500,7 @@ Resources:
           SCHEDULE_GROUP: !Ref ScheduleGroup
           SCHEDULER_ROLE_ARN: !GetAtt SchedulerRole.Arn
           EMAIL_CONFIG_SET: !Ref EmailConfigSet
+          VECTOR_BUCKET: !Sub 'lyrcloud-vectors-${AWS::AccountId}'
       Code:
         S3Bucket: !Ref ArtifactsBucketName
         S3Key: !Ref LambdaCodeS3Key
@@ -604,6 +626,21 @@ Resources:
   EmailDeleteRoute:
     Type: AWS::ApiGatewayV2::Route
     Properties: { ApiId: !Ref ControlApi, RouteKey: 'DELETE /email/{proxy+}', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
+  VectorListRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref ControlApi, RouteKey: 'GET /vectors', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
+  VectorGetRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref ControlApi, RouteKey: 'GET /vectors/{proxy+}', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
+  VectorPutRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref ControlApi, RouteKey: 'PUT /vectors/{proxy+}', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
+  VectorPostRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref ControlApi, RouteKey: 'POST /vectors/{proxy+}', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
+  VectorDeleteRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref ControlApi, RouteKey: 'DELETE /vectors/{proxy+}', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
   AdminRoute:
     Type: AWS::ApiGatewayV2::Route
     Properties: { ApiId: !Ref ControlApi, RouteKey: 'GET /admin/{proxy+}', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }

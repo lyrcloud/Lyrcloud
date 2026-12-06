@@ -39,7 +39,7 @@ const plans = [
     price: '$0',
     period: '/month',
     blurb: 'For prototypes, personal sites, and early product launches.',
-    items: ['Global CDN', 'Managed TLS', 'Unmetered DDoS protection', '5 edge functions with secrets and rollback', '2 cron triggers per function (every 5 min)', '1 serverless SQL database (0.5 GB)', '5 queues, 100k messages a month', 'Email from your domain: 3,000 a month', 'Community support'],
+    items: ['Global CDN', 'Managed TLS', 'Unmetered DDoS protection', '5 edge functions with secrets and rollback', '2 cron triggers per function (every 5 min)', '1 serverless SQL database (0.5 GB)', '5 queues, 100k messages a month', 'Email from your domain: 3,000 a month', '2 vector indexes, 200k writes + queries a month', 'Community support'],
     cta: ['/sign-up/?plan=launch', 'Start for free'],
   },
   {
@@ -47,7 +47,7 @@ const plans = [
     price: '$29',
     period: '/month',
     blurb: 'For growing businesses that need deeper observability and controls.',
-    items: ['Everything in Launch', 'Managed WAF rulesets', 'Image optimization', '50 edge functions, 10 cron triggers each (every minute)', '5 SQL databases, 5 GB, 3M DPU a month', '50 queues, 5M messages a month', '50,000 emails a month', 'Priority support'],
+    items: ['Everything in Launch', 'Managed WAF rulesets', 'Image optimization', '50 edge functions, 10 cron triggers each (every minute)', '5 SQL databases, 5 GB, 3M DPU a month', '50 queues, 5M messages a month', '50,000 emails a month', '20 vector indexes, 5M writes + queries a month', 'Priority support'],
     cta: ['/sign-up/?plan=scale', 'Choose Scale'],
     highlighted: true,
   },
@@ -55,7 +55,7 @@ const plans = [
     name: 'Enterprise',
     price: 'Custom',
     blurb: 'For mission-critical platforms with compliance and dedicated success needs.',
-    items: ['Everything in Scale', '250 queues, 50M messages a month', '500,000 emails a month', 'Private edge networking', '100% uptime SLA', 'Bot management', 'Dedicated onboarding'],
+    items: ['Everything in Scale', '250 queues, 50M messages a month', '500,000 emails a month', '100 vector indexes, 50M writes + queries a month', 'Private edge networking', '100% uptime SLA', 'Bot management', 'Dedicated onboarding'],
     cta: ['/contact/', 'Contact sales'],
   },
 ];
@@ -88,7 +88,7 @@ const home = {
     <main>
       <section id="top" class="hero section-grid">
         <div class="hero-copy">
-          <a class="eyebrow announce" href="/products/email/"><span class="announce-tag">New</span> Send email from your domain, plus queues and serverless Postgres <span aria-hidden="true">→</span></a>
+          <a class="eyebrow announce" href="/products/vectors/"><span class="announce-tag">New</span> Vector search for semantic search and RAG, plus email, queues and Postgres <span aria-hidden="true">→</span></a>
           <h1>Build, secure, and scale on <span class="text-gradient">one cloud</span>.</h1>
           <p class="hero-lede">Lyrcloud brings application delivery, edge compute, Zero Trust access, and AI workflow hosting into a single, elegant control plane for modern teams.</p>
           <div class="cta-row">
@@ -370,6 +370,7 @@ const cliCommands = [
   ['lyrcloud db list|create|query|connect|delete', 'Serverless Postgres databases: create one, run SQL, or get a psql connection.'],
   ['lyrcloud queues list|send|dead|replay|purge', 'Queues for background jobs: send a test message, see failed messages and send them again.'],
   ['lyrcloud email add|status|send', 'Send email from your own domain: add it, check its DNS records, send a message.'],
+  ['lyrcloud vectors list|create|add|import|query|remove|delete', 'Vector indexes for semantic search and RAG: add text or vectors and search by meaning.'],
   ['lyrcloud tokens list|create|revoke', 'Deploy tokens for CI: set one as <code>LYRCLOUD_TOKEN</code> and <code>lyrcloud deploy</code> runs without a sign-in.'],
   ['lyrcloud whoami / logout', 'Show who you’re signed in as, or sign out on this computer.'],
   ['lyrcloud kv list|get|put|delete <ns>', 'Read and write a KV namespace your functions use.'],
@@ -622,6 +623,25 @@ await env.EMAIL.send({
         </div>
       </section>
 
+      <section id="vectors" class="section">
+        <div class="section-heading compact">
+          <span class="eyebrow">Vectors</span>
+          <h2>Search by meaning, answer from your content</h2>
+          <p>Create an index with an embedding model and send plain text: Lyrcloud embeds it and keeps the text with each match. Or bring your own vectors up to 4,096 dimensions. Filter on metadata, then pass the matches to <code class="inline">env.AI</code> for RAG. Manage indexes in the <a href="/dash/#/vectors">dashboard</a>.</p>
+        </div>
+        <div class="section-grid">
+          <pre class="snippet"><code>${escape(`lyrcloud vectors create docs --model titan-embed-v2
+lyrcloud vectors add docs faq-1 "Refunds take five business days."
+lyrcloud vectors import docs --file faq.jsonl
+lyrcloud vectors query docs "how long is a refund?" --top-k 3`)}</code></pre>
+          <pre class="snippet"><code>${escape(`// lyrcloud.json: "vectors": { "DOCS": "docs" }, "ai": "AI"
+await env.DOCS.upsert([{ id: 'faq-1', text: 'Refunds take 5 days', metadata: { lang: 'en' } }]);
+const { matches } = await env.DOCS.query(question, { topK: 3, filter: { lang: 'en' } });
+const context = matches.map((m) => m.metadata.text).join('\\n');
+const { response } = await env.AI.run('nova-lite', { system: context, prompt: question });`)}</code></pre>
+        </div>
+      </section>
+
       <section id="ci" class="section">
         <div class="section-heading compact">
           <span class="eyebrow">CI/CD</span>
@@ -773,6 +793,7 @@ const comparison = [
   ['Image optimization', '—', '✓', '✓'],
   ['Bot management', '—', 'Basic', 'Advanced'],
   ['Zero Trust seats', '5', '50', 'Unlimited'],
+  ['Vector indexes (writes + queries a month)', '2 (200k)', '20 (5M)', '100 (50M)'],
   ['Managed cloud clusters (AWS, Google Cloud, Azure)', '1 serverless', '3', '20'],
   ['Managed container services', '2', '10', '50'],
   ['Kubernetes clusters (EKS, GKE, AKS)', '—', '$49 / month each', '$49 / month each'],

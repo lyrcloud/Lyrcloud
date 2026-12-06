@@ -4,6 +4,7 @@
 // env bindings, see platform.mjs) and the CLI's /storage routes (index.mjs) go through here.
 import { dbNameError } from './databases.mjs';
 import { queueNameError } from './queues.mjs';
+import { indexNameError } from './vectors.mjs';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { DeleteObjectCommand, DeleteObjectsCommand, GetObjectCommand, HeadObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
@@ -40,7 +41,7 @@ const BINDING_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 
 // lyrcloud.json "kv": { BINDING: "namespace" } and "buckets": { BINDING: "bucket" } ->
 // [{ binding, type, name }], or a problem. `vars` names can't be reused.
-export function cleanBindings({ kv, buckets, ai, databases, queues, email } = {}, vars = {}) {
+export function cleanBindings({ kv, buckets, ai, databases, queues, email, vectors } = {}, vars = {}) {
   const out = [];
   // "ai": "AI" puts the AI Gateway on env.AI.
   if (ai !== undefined && ai !== null) {
@@ -87,6 +88,17 @@ export function cleanBindings({ kv, buckets, ai, databases, queues, email } = {}
       const problem = queueNameError(name);
       if (problem) return [null, `${binding}: ${problem}`];
       out.push({ binding, type: 'queue', name });
+    }
+  }
+  // "vectors": { "VECTORS": "docs" } puts a Lyrcloud vector index on env.VECTORS.
+  if (vectors !== undefined && vectors !== null) {
+    if (typeof vectors !== 'object' || Array.isArray(vectors)) return [null, '"vectors" must map binding names to index names, such as { "VECTORS": "docs" }.'];
+    for (const [binding, name] of Object.entries(vectors)) {
+      if (!BINDING_RE.test(binding)) return [null, `“${binding}” isn’t a valid binding name. Use letters, digits and underscores.`];
+      if (binding in vars || out.some((item) => item.binding === binding)) return [null, `${binding} is used twice. Each binding and variable needs its own name.`];
+      const problem = indexNameError(name);
+      if (problem) return [null, `${binding}: ${problem}`];
+      out.push({ binding, type: 'vectors', name });
     }
   }
   if (out.length > 20) return [null, 'Functions can have at most 20 storage bindings.'];

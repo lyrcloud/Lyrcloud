@@ -58,6 +58,15 @@ ${bold('Queues')} ${dim('(background jobs)')}
   queues purge <name> [--yes]      Drop the dead letters
   queues delete <name> [--yes]     Delete a queue no function consumes
 
+${bold('Vectors')} ${dim('(semantic search and RAG)')}
+  vectors list                     Your indexes and this month's writes and queries
+  vectors create <name> --model titan-embed-v2   An index that embeds text for you (or --dimensions n)
+  vectors add <name> <id> <text|json-array> [--metadata '{}']   Store one item
+  vectors import <name> --file items.jsonl   Store many ({ id, text | values, metadata } per line)
+  vectors query <name> <text|json-array> [--top-k 5] [--filter '{}']   Search
+  vectors remove <name> <id…>      Remove items by id
+  vectors delete <name> [--yes]    Delete an index and everything in it
+
 ${bold('Email')} ${dim('(send from your domain)')}
   email list                       Sending domains, this month's emails and any pause
   email add <domain>               Add a sending domain and print the DNS records that prove it
@@ -107,7 +116,7 @@ function parseArgs(argv) {
   const positional = [];
   const flags = {};
   const aliases = { f: 'follow', y: 'yes', p: 'port', h: 'help', v: 'version', n: 'name' };
-  const valued = new Set(['port', 'since', 'name', 'prefix', 'ttl', 'file', 'out', 'type', 'system', 'max-tokens', 'month', 'path', 'range', 'message', 'label', 'delay', 'from', 'to', 'subject', 'text', 'html', 'cc', 'reply-to']);
+  const valued = new Set(['port', 'since', 'name', 'prefix', 'ttl', 'file', 'out', 'type', 'system', 'max-tokens', 'month', 'path', 'range', 'message', 'label', 'delay', 'from', 'to', 'subject', 'text', 'html', 'cc', 'reply-to', 'dimensions', 'metric', 'model', 'top-k', 'filter', 'metadata', 'id']);
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--') {
@@ -292,7 +301,7 @@ async function deploy(_, flags) {
   }
   console.log(dim(`Uploading ${files.length} file${files.length === 1 ? '' : 's'} (${formatBytes(projectSize(files))}, ${formatBytes(zip.length)} zipped)…`));
   const started = Date.now();
-  const { function: fn } = await api('PUT', `/functions/${name}`, { body: { code: zip.toString('base64'), main: config.main, vars: config.vars || {}, kv: config.kv, buckets: config.buckets, ai: config.ai, databases: config.databases, queues: config.queues, email: config.email, access: config.access, security: config.security, assets: config.assets, crons: config.crons, message: typeof flags.message === 'string' ? flags.message : undefined } });
+  const { function: fn } = await api('PUT', `/functions/${name}`, { body: { code: zip.toString('base64'), main: config.main, vars: config.vars || {}, kv: config.kv, buckets: config.buckets, ai: config.ai, databases: config.databases, queues: config.queues, email: config.email, vectors: config.vectors, access: config.access, security: config.security, assets: config.assets, crons: config.crons, message: typeof flags.message === 'string' ? flags.message : undefined } });
   ok(`Deployed ${bold(name)} ${dim(`in ${((Date.now() - started) / 1000).toFixed(1)}s`)}`);
   console.log(`  ${cyan(fn.url)}`);
   if (fn.access) {
@@ -922,7 +931,113 @@ async function emailCommand([action, domain], flags) {
   throw new UsageError('Usage: lyrcloud email list|add|status|remove|send');
 }
 
-const COMMANDS = { login, logout, whoami, init, dev, deploy, list, ls: list, logs, tail: logs, delete: remove, rm: remove, storage, kv: kvCommand, bucket: bucketCommand, buckets: bucketCommand, ai: aiCommand, access: accessCommand, security: securityCommand, cache: cacheCommand, status, info: status, secrets: secretsCommand, secret: secretsCommand, releases: releasesCommand, rollback: rollbackCommand, suspend: suspendCommand, resume: resumeCommand, metrics: metricsCommand, tokens: tokensCommand, token: tokensCommand, db: dbCommand, database: dbCommand, databases: dbCommand, queues: queuesCommand, queue: queuesCommand, email: emailCommand, mail: emailCommand };
+async function vectorsCommand([action, name, ...rest], flags) {
+  if (!action || action === 'list' || action === 'ls') {
+    const { indexes, usage, plan } = await api('GET', '/vectors');
+    if (indexes.length) {
+      table(indexes.map((i) => [i.name, String(i.dimensions), i.metric, i.model || dim('your vectors'), relativeTime(i.createdAt)]), ['NAME', 'DIMENSIONS', 'METRIC', 'EMBEDS WITH', 'CREATED']);
+    } else {
+      console.log(`No vector indexes yet. Make one with ${bold('lyrcloud vectors create docs --model titan-embed-v2')}.`);
+    }
+    const l = usage.limits;
+    console.log(dim(`\n${indexes.length} of ${l.indexes} indexes on the ${plan} plan · ${usage.month}: ${compactNumber(usage.writes)} of ${compactNumber(l.writes)} writes, ${compactNumber(usage.queries)} of ${compactNumber(l.queries)} queries`));
+    return;
+  }
+  need(name, `vectors ${action} <name>`);
+  const path = `/vectors/${enc(name)}`;
+  const vectorOrText = (text) => {
+    if (text.trim().startsWith('[')) {
+      try {
+        return JSON.parse(text);
+      } catch {
+        throw new UsageError('That looks like a vector but isn’t valid JSON. Use [0.1, 0.2, …].');
+      }
+    }
+    return text;
+  };
+  const jsonFlag = (flag) => {
+    if (typeof flags[flag] !== 'string') return undefined;
+    try {
+      return JSON.parse(flags[flag]);
+    } catch {
+      throw new UsageError(`--${flag} must be JSON, such as '{"lang":"en"}'.`);
+    }
+  };
+  if (action === 'create' || action === 'new') {
+    const body = { metric: typeof flags.metric === 'string' ? flags.metric : undefined, model: typeof flags.model === 'string' ? flags.model : undefined, dimensions: flags.dimensions ? Number(flags.dimensions) : undefined };
+    if (!body.model && !body.dimensions) throw new UsageError('Usage: lyrcloud vectors create <name> --model titan-embed-v2 (stores text) or --dimensions 768 (your own vectors)');
+    const { index } = await api('PUT', path, { body });
+    ok(`Made ${bold(index.name)}: ${index.dimensions} dimensions, ${index.metric}${index.model ? `, embeds text with ${index.model}` : ''}. Bind it with ${bold(`"vectors": { "VECTORS": "${index.name}" }`)}.`);
+    return;
+  }
+  if (action === 'add' || action === 'upsert') {
+    const [id, ...words] = rest;
+    if (!id || !words.length) throw new UsageError('Usage: lyrcloud vectors add <name> <id> <text or [numbers]> [--metadata \'{"k":"v"}\']');
+    const value = vectorOrText(words.join(' '));
+    const item = { id, metadata: jsonFlag('metadata'), ...(Array.isArray(value) ? { values: value } : { text: value }) };
+    await api('POST', `${path}/upsert`, { body: { vectors: [item] } });
+    ok(`Stored ${bold(id)} in ${name}.`);
+    return;
+  }
+  if (action === 'import') {
+    if (typeof flags.file !== 'string') throw new UsageError('Usage: lyrcloud vectors import <name> --file items.jsonl (one { "id", "text" | "values", "metadata" } per line)');
+    const items = readFileSync(flags.file, 'utf8').split('\n').filter((line) => line.trim()).map((line, i) => {
+      try {
+        return JSON.parse(line);
+      } catch {
+        throw new UsageError(`Line ${i + 1} of ${flags.file} isn’t valid JSON.`);
+      }
+    });
+    let done = 0;
+    for (let i = 0; i < items.length; i += 100) {
+      await api('POST', `${path}/upsert`, { body: { vectors: items.slice(i, i + 100) } });
+      done += Math.min(100, items.length - i);
+      process.stdout.write(dim(`\r${done} of ${items.length}`));
+    }
+    process.stdout.write('\n');
+    ok(`Stored ${items.length} item${items.length === 1 ? '' : 's'} in ${name}.`);
+    return;
+  }
+  if (action === 'query' || action === 'search') {
+    const text = rest.join(' ');
+    if (!text) throw new UsageError('Usage: lyrcloud vectors query <name> <text or [numbers]> [--top-k 5] [--filter \'{"k":"v"}\']');
+    const out = await api('POST', `${path}/query`, { body: { vector: vectorOrText(text), topK: flags['top-k'] ? Number(flags['top-k']) : 5, filter: jsonFlag('filter') } });
+    if (!out.matches.length) {
+      console.log('No matches.');
+      return;
+    }
+    const preview = (m) => {
+      const meta = { ...(m.metadata || {}) };
+      const t = meta.text;
+      delete meta.text;
+      return [t ? String(t).replace(/\s+/g, ' ').slice(0, 60) : '', Object.keys(meta).length ? JSON.stringify(meta).slice(0, 50) : ''].filter(Boolean).join(dim(' · '));
+    };
+    table(out.matches.map((m) => [m.score.toFixed(4), m.id, preview(m)]), ['SCORE', 'ID', 'CONTENT']);
+    return;
+  }
+  if (action === 'remove' || action === 'forget') {
+    if (!rest.length) throw new UsageError('Usage: lyrcloud vectors remove <name> <id> [id…]');
+    await api('POST', `${path}/delete`, { body: { ids: rest } });
+    ok(`Removed ${rest.length} item${rest.length === 1 ? '' : 's'} from ${name}.`);
+    return;
+  }
+  if (action === 'delete' || action === 'rm') {
+    if (!flags.yes) {
+      if (!process.stdin.isTTY) throw new UsageError(`Add --yes to delete ${name} without a prompt.`);
+      const answer = await ask(`Delete the index ${bold(name)} and everything in it? Type the name to confirm: `);
+      if (answer !== name) {
+        console.log('Nothing deleted.');
+        return;
+      }
+    }
+    await api('DELETE', path);
+    ok(`Deleted ${bold(name)}.`);
+    return;
+  }
+  throw new UsageError('Usage: lyrcloud vectors list|create|add|import|query|remove|delete');
+}
+
+const COMMANDS = { login, logout, whoami, init, dev, deploy, list, ls: list, logs, tail: logs, delete: remove, rm: remove, storage, kv: kvCommand, bucket: bucketCommand, buckets: bucketCommand, ai: aiCommand, access: accessCommand, security: securityCommand, cache: cacheCommand, status, info: status, secrets: secretsCommand, secret: secretsCommand, releases: releasesCommand, rollback: rollbackCommand, suspend: suspendCommand, resume: resumeCommand, metrics: metricsCommand, tokens: tokensCommand, token: tokensCommand, db: dbCommand, database: dbCommand, databases: dbCommand, queues: queuesCommand, queue: queuesCommand, email: emailCommand, mail: emailCommand, vectors: vectorsCommand, vector: vectorsCommand };
 
 // ---------------------------------------------------------------- main
 

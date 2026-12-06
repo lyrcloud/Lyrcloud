@@ -325,13 +325,48 @@ export class Email {
   }
 }
 
+// env.VECTORS: a Lyrcloud vector index (lyrcloud.json "vectors"). With an embedding model on the index,
+// send text instead of numbers.
+//   await env.VECTORS.upsert([{ id: 'doc1', values: [0.1, ...], metadata: { title: 'Hi' } }])
+//   await env.VECTORS.upsert([{ id: 'doc1', text: 'Lyrcloud is…', metadata: { url: '/about' } }])
+//   const { matches } = await env.VECTORS.query('what is lyrcloud?', { topK: 5, filter: { lang: 'en' } })
+//   -> [{ id, score, metadata }]
+export class VectorIndex {
+  #call;
+  #name;
+  constructor(name, call) {
+    this.#name = name;
+    this.#call = call;
+  }
+  upsert(vectors) {
+    return this.#call({ op: 'vectors.upsert', store: this.#name, vectors: [...vectors] });
+  }
+  insert(vectors) {
+    return this.upsert(vectors);
+  }
+  query(vector, options = {}) {
+    const v = typeof vector === 'string' ? vector : Array.from(vector);
+    return this.#call({ op: 'vectors.query', store: this.#name, vector: v, options });
+  }
+  getByIds(ids) {
+    return this.#call({ op: 'vectors.get', store: this.#name, ids: [...ids] });
+  }
+  deleteByIds(ids) {
+    return this.#call({ op: 'vectors.delete', store: this.#name, ids: [...ids] });
+  }
+  describe() {
+    return this.#call({ op: 'vectors.describe', store: this.#name });
+  }
+}
+
 // Builds `env`: the variables plus one binding object per entry in `bindings` ([{ binding, type, name }]).
 // Secrets (set with `lyrcloud secrets set`) come after the variables, so a secret wins over a var of the same name.
 export function makeEnv(vars, bindings, call, secrets = {}) {
   const env = { ...vars, ...secrets };
   for (const { binding, type, name } of bindings || []) {
     env[binding] = type === 'kv' ? new KVNamespace(name, call) : type === 'ai' ? new AI(call) : type === 'db' ? new Database(name, call)
-      : type === 'queue' ? new Queue(name, call) : type === 'email' ? new Email(call) : new Bucket(name, call);
+      : type === 'queue' ? new Queue(name, call) : type === 'email' ? new Email(call)
+      : type === 'vectors' ? new VectorIndex(name, call) : new Bucket(name, call);
   }
   return Object.freeze(env);
 }

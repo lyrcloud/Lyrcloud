@@ -8,6 +8,8 @@ import { openSecret, secretsPk } from './apps.mjs';
 import { dbKey, dbNameError, queryError } from './databases.mjs';
 import { engine, isQueryError } from './db-lazy.mjs';
 import { listModels, planOf, runChat, runEmbed } from './ai.mjs';
+import { createVectorService } from './vector-service.mjs';
+import { vectorEngine } from './vector-lazy.mjs';
 import { LambdaClient } from '@aws-sdk/client-lambda';
 import { SchedulerClient } from '@aws-sdk/client-scheduler';
 import { createQueueService } from './queue-service.mjs';
@@ -21,8 +23,17 @@ export async function performAny(owner, request) {
   if (request.op === 'ai.run') return runChat(owner, request.model || undefined, request.input, request.options || {});
   if (request.op === 'ai.embed') return runEmbed(owner, request.model || undefined, request.input, request.options || {});
   if (request.op === 'ai.models') return listModels(await planOf(owner));
+  if (String(request.op).startsWith('vectors.')) return vectors.perform(owner, request);
   return perform(owner, request);
 }
+
+// Vector search: env.VECTORS in functions and the API's /vectors routes.
+export const vectors = createVectorService({
+  ddb: storageDdb, engine: vectorEngine,
+  get dataTable() { return process.env.DATA_TABLE_NAME; },
+  planOf: (owner) => planOf(owner),
+  embed: (owner, model, texts, options) => runEmbed(owner, model, texts, options),
+});
 
 export const secrets = new SecretsManagerClient({});
 let secret;

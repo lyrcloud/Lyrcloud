@@ -14,6 +14,7 @@ import { createFunctionsConsole } from './functions-console.js';
 import { createDatabasesConsole } from './databases-console.js';
 import { createQueuesConsole } from './queues-console.js';
 import { createEmailConsole } from './email-console.js';
+import { createVectorsConsole } from './vectors-console.js';
 
 const STORE_KEY = 'lyrcloud.dash.v1';
 const app = document.getElementById('app');
@@ -220,7 +221,7 @@ function bindCharts() {
 
 const icons = {
   home: '⌂', sites: '◎', workers: '{}', projects: '⇪', workspace: '⌨', settings: '⚙', overview: '▤', analytics: '📈',
-  databases: '⛁', queues: '⇶', email: '✉', dns: '☍', ssl: '🔒', security: '🛡', caching: '⚡', add: '+', users: '👥', plans: '★', domains: '🌐', cloud: '☁', partners: '🤝',
+  databases: '⛁', queues: '⇶', email: '✉', vectors: '⌖', dns: '☍', ssl: '🔒', security: '🛡', caching: '⚡', add: '+', users: '👥', plans: '★', domains: '🌐', cloud: '☁', partners: '🤝',
 };
 
 const ROLE_LABELS = { superadmin: 'Super admin', admin: 'Admin', user: 'User' };
@@ -252,6 +253,7 @@ function sidebar(route) {
     ['#/databases', 'Databases', icons.databases, route.view === 'databases' || route.view === 'database'],
     ['#/queues', 'Queues', icons.queues, route.view === 'queues' || route.view === 'queue'],
     ['#/email', 'Email', icons.email, route.view === 'email'],
+    ['#/vectors', 'Vectors', icons.vectors, route.view === 'vectors'],
     ['#/settings', 'Account settings', icons.settings, route.view === 'settings'],
   ];
   accountLinks.splice(3, 0, ['#/plans', 'Plans', icons.plans, route.view === 'plans']);
@@ -573,6 +575,9 @@ const views = {
 
   email() {
     return emailConsole.view();
+  },
+  vectors() {
+    return vectorsConsole.view();
   },
 
   settings() {
@@ -4055,6 +4060,10 @@ const emailConsole = createEmailConsole({
   api, base: FUNCTIONS_API_BASE, esc, pageHead, render: () => render(), toast, confirmed, formatDate,
   route: () => currentRoute || parseRoute(),
 });
+const vectorsConsole = createVectorsConsole({
+  api, base: FUNCTIONS_API_BASE, esc, pageHead, render: () => render(), toast, confirmed, formatDate,
+  route: () => currentRoute || parseRoute(),
+});
 function render() {
   currentRoute = parseRoute();
   const content = views[currentRoute.view](currentRoute);
@@ -4075,6 +4084,7 @@ function render() {
   databasesConsole.afterRender(currentRoute);
   queuesConsole.afterRender(currentRoute);
   emailConsole.afterRender(currentRoute);
+  vectorsConsole.afterRender(currentRoute);
   if (isCloudView(currentRoute.view)) cloudAfterRender(currentRoute);
   if (currentRoute.view === 'marketplace') marketplaceAfterRender(currentRoute);
   if (isAdminView() && profile && isStaff(profile.role)) {
@@ -4898,6 +4908,8 @@ Object.assign(clickActions, queuesConsole.clickActions);
 Object.assign(formActions, queuesConsole.formActions);
 Object.assign(clickActions, emailConsole.clickActions);
 Object.assign(formActions, emailConsole.formActions);
+Object.assign(clickActions, vectorsConsole.clickActions);
+Object.assign(formActions, vectorsConsole.formActions);
 Object.assign(changeActions, affiliateChangeActions);
 Object.assign(formActions, affiliateFormActions);
 

@@ -36,6 +36,15 @@ const call = (request) => {
   if (request.op === 'db.query') return api('POST', `/databases/${encodeURIComponent(request.store)}/query`, { body: { sql: request.sql, params: request.params } });
   // Email is really sent (there's no local mail server), through the API as you.
   if (request.op === 'email.send') return api('POST', '/email/send', { body: request.message });
+  // Vector indexes are the real ones on Lyrcloud, through the API as you.
+  if (String(request.op).startsWith('vectors.')) {
+    const path = `/vectors/${encodeURIComponent(request.store)}`;
+    if (request.op === 'vectors.upsert') return api('POST', `${path}/upsert`, { body: { vectors: request.vectors } });
+    if (request.op === 'vectors.query') return api('POST', `${path}/query`, { body: { ...request.options, vector: request.vector } });
+    if (request.op === 'vectors.get') return api('POST', `${path}/get`, { body: { ids: request.ids } }).then((out) => out.vectors);
+    if (request.op === 'vectors.delete') return api('POST', `${path}/delete`, { body: { ids: request.ids } });
+    if (request.op === 'vectors.describe') return api('GET', path).then((out) => out.index);
+  }
   if (request.op === 'queue.send') return sendLocal(request);
   if (request.op === 'queue.retry') return retryLocal(request);
   return local(request);

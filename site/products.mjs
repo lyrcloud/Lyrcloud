@@ -191,6 +191,39 @@ export default {
 // $ lyrcloud email send --from hi@example.com --to you@gmail.com --subject Hi --text Hello`,
   },
   {
+    slug: 'vectors',
+    icon: '⌖',
+    name: 'Vector Search',
+    group: 'Developer platform',
+    tagline: 'Search by meaning and build RAG on your own content.',
+    summary: 'Store documents, products or FAQs and find the closest matches by meaning, not keywords. Indexes with a model turn text into embeddings for you, so semantic search and AI answers grounded in your own data take a few lines of code. There are no servers to size and nothing idle to pay for.',
+    features: [
+      ['Text in, text out', 'Create an index with the <code>titan-embed-v2</code> model and send plain text. Lyrcloud embeds it and keeps the text with each match.'],
+      ['Or bring your own vectors', 'Any embedding up to 4,096 dimensions, with cosine or euclidean distance.'],
+      ['Filters on metadata', 'Attach strings, numbers, booleans and lists, then filter with <code>$eq</code>, <code>$in</code>, <code>$gte</code>, <code>$and</code> and more.'],
+      ['Built for RAG', 'Bind <code>env.VECTORS</code> next to <code>env.AI</code>: query for context, then answer with any model on the AI Gateway.'],
+      ['Durable and cheap at rest', 'Vectors live on object storage built for billions of entries, so a big index costs little to keep.'],
+      ['Included in every plan', 'Launch: 2 indexes, 200,000 writes and 200,000 queries a month. Scale: 20 indexes, 5M each. Enterprise: 100 indexes, 50M each.'],
+    ],
+    code: `// lyrcloud.json: "vectors": { "DOCS": "docs" }, "ai": "AI"
+export default {
+  async fetch(request, env) {
+    const question = new URL(request.url).searchParams.get('q');
+    const { matches } = await env.DOCS.query(question, { topK: 3 });
+    const context = matches.map((m) => m.metadata.text).join('\\n');
+    const { response } = await env.AI.run('nova-lite', {
+      system: \`Answer only from this:\\n\${context}\`,
+      prompt: question,
+    });
+    return Response.json({ answer: response });
+  },
+};
+
+// $ lyrcloud vectors create docs --model titan-embed-v2
+// $ lyrcloud vectors add docs faq-1 "Refunds take five business days."
+// $ lyrcloud vectors query docs "how long is a refund?"`,
+  },
+  {
     slug: 'zero-trust',
     icon: '🛡',
     name: 'Zero Trust Access',

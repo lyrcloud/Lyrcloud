@@ -53,7 +53,7 @@ Values can be up to 256 KB and files up to 4 MB. `lyrcloud dev` keeps the data i
 Add `"ai": "AI"` to `lyrcloud.json`:
 
 ```js
-const { response, usage } = await env.AI.run('claude-haiku-4.5', { prompt: 'Hi', max_tokens: 200 });
+const { response, usage } = await env.AI.run('nova-lite', { prompt: 'Hi', max_tokens: 200 });
 await env.AI.run('claude-sonnet-4.6', { system, messages }, { cache: 3600, fallback: 'nova-lite' });
 const { data } = await env.AI.embed(['text one', 'text two'], { dimensions: 256 });
 ```
@@ -165,6 +165,27 @@ Returning from `queue()` acknowledges every message; throwing retries the ones n
 
 Launch includes 5 queues and 100k messages a month, Scale 50 and 5M, Enterprise 250 and 50M.
 
+## Vector search
+
+Semantic search and RAG: store text (or your own vectors) and find the closest matches. Indexes created with a model embed text for you through the AI Gateway.
+
+```sh
+lyrcloud vectors create docs --model titan-embed-v2
+lyrcloud vectors add docs faq-1 "Refunds are processed within 5 days" --metadata '{"lang":"en"}'
+lyrcloud vectors query docs "how long do refunds take?"
+```
+
+Add `"vectors": { "VECTORS": "docs" }` to lyrcloud.json:
+
+```js
+await env.VECTORS.upsert([{ id: 'faq-1', text: 'Refunds are processed within 5 days', metadata: { lang: 'en' } }]);
+const { matches } = await env.VECTORS.query(question, { topK: 3, filter: { lang: 'en' } });
+const context = matches.map((m) => m.metadata.text).join('\n');
+const { response } = await env.AI.run('nova-lite', { system: `Answer from this:\n${context}`, prompt: question });
+```
+
+Bring your own vectors with `--dimensions 768` instead of `--model`, then upsert `{ id, values: [...] }` and query with an array. Launch includes 2 indexes and 200k writes and 200k queries a month, Scale 20 and 5M, Enterprise 100 and 50M. Embedding text counts toward your AI Gateway allowance.
+
 ## Email
 
 Send email from your own domain: receipts, sign-in links, notifications.
@@ -227,6 +248,7 @@ A token can deploy, roll back, and read status, releases and logs of its functio
   "databases": { "DB": "shop-db" },
   "queues": { "producers": { "JOBS": "jobs" }, "consumers": ["jobs"] },
   "email": "EMAIL",
+  "vectors": { "VECTORS": "docs" },
   "exclude": ["fixtures"]
 }
 ```
@@ -252,6 +274,7 @@ A token can deploy, roll back, and read status, releases and logs of its functio
 | `lyrcloud metrics [--range 24h]` | Requests, errors, p50 and p95 duration |
 | `lyrcloud db list\|create\|query\|connect\|delete` | Serverless Postgres databases |
 | `lyrcloud queues list\|create\|send\|dead\|replay\|purge\|delete` | Queues for background jobs |
+| `lyrcloud vectors list\|create\|add\|import\|query\|delete` | Vector indexes for semantic search and RAG |
 | `lyrcloud email list\|add\|status\|remove\|send` | Send email from your own domains |
 | `lyrcloud tokens list\|create\|revoke` | Deploy tokens for CI (`LYRCLOUD_TOKEN`) |
 

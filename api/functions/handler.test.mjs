@@ -813,3 +813,35 @@ test('email: bounces and complaints pause sending', async () => {
   assert.ok(parse(await call('GET', '/email')).paused.reason);
   assert.equal(parse(await call('DELETE', '/email/pause', { body: { userId: 'u1' } })).status, 403, 'only staff lift a pause');
 });
+
+// ---------------------------------------------------------------- vector search
+
+const { vectorEngine } = await import('./vector-lazy.mjs');
+let vstore; // awsName -> Map(id -> vector)
+Object.assign(vectorEngine, {
+  createIndex: async (name) => { vstore.set(name, new Map()); },
+  deleteIndex: async (name) => { vstore.delete(name); },
+  put: async (name, vectors) => { for (const v of vectors) vstore.get(name).set(v.id, v); },
+  query: async (name, values, { topK }) => [...vstore.get(name).values()].slice(0, topK).map((v) => ({ id: v.id, distance: 0.1, metadata: v.metadata })),
+  get: async (name, ids) => ids.map((id) => vstore.get(name).get(id)).filter(Boolean),
+  remove: async (name, ids) => { for (const id of ids) vstore.get(name).delete(id); },
+});
+beforeEach(() => { vstore = new Map(); });
+
+test('vectors: create through the API, use from a function, isolated per owner', async () => {
+  assert.equal(parse(await call('PUT', '/vectors/docs', { body: { dimensions: 3, metric: 'cosine' } })).index.dimensions, 3);
+  assert.equal(parse(await call('PUT', '/vectors/docs', { body: { dimensions: 3 } })).status, 200);
+  assert.equal(parse(await call('PUT', '/vectors/docs', { body: { dimensions: 4 } })).status, 409);
+  assert.equal(parse(await call('POST', '/vectors/docs/upsert', { body: { vectors: [{ id: 'a', values: [1, 0, 0], metadata: { t: 'x' } }] } })).count, 1);
+  await call('PUT', '/functions/shop', { body: { code: code(), vectors: { VECTORS: 'docs' } } });
+  assert.deepEqual(JSON.parse(lambdas.get('lyrfn-shop').env.LYR_BINDINGS), [{ binding: 'VECTORS', type: 'vectors', name: 'docs' }]);
+  const res = await platform('shop', { op: 'vectors.query', store: 'docs', vector: [1, 0, 0], options: { topK: 3 } });
+  assert.deepEqual(res.result, { matches: [{ id: 'a', score: 0.9, metadata: { t: 'x' } }], count: 1 });
+  assert.equal(parse(await call('POST', '/vectors/docs/query', { user: 'u2', body: { vector: [1, 0, 0] } })).status, 404);
+  const list = parse(await call('GET', '/vectors'));
+  assert.deepEqual(list.indexes.map((i) => i.name), ['docs']);
+  assert.equal(list.usage.writes, 1);
+  assert.equal(list.usage.queries, 1);
+  assert.equal(parse(await call('DELETE', '/vectors/docs')).status, 200);
+  assert.equal(vstore.size, 0);
+});
