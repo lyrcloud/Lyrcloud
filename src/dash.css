@@ -2225,3 +2225,20 @@ a.stat:hover {
 .fx-token-new p { margin: 0; }
 .fx-token-new .fx-cmd code { white-space: normal; word-break: break-all; }
 .fx-token-new summary { cursor: pointer; color: var(--link, var(--brand)); }
+
+/* ---------------------------------------------------------------- databases console */
+
+.db-meter small, .stat strong small { font-size: 13px; font-weight: 500; color: var(--muted); }
+.db-bar { height: 6px; margin-top: 10px; border-radius: 999px; background: var(--track, var(--line)); overflow: hidden; }
+.db-bar i { display: block; height: 100%; border-radius: 999px; background: var(--brand); transition: width 0.3s; }
+.db-bar i.warn { background: var(--warn-ink, #d97706); }
+.db-bar i.over { background: var(--danger-ink, #dc2626); }
+.db-owed { color: var(--danger-ink); }
+.db-create { display: grid; grid-template-columns: minmax(220px, 360px) auto; gap: 12px; align-items: end; justify-content: center; margin: 16px auto 8px; }
+section.panel > .db-create { justify-content: start; margin: 0 0 8px; }
+.db-sql { min-height: 180px; width: 100%; }
+.db-results { max-height: 480px; overflow: auto; }
+.db-results td { white-space: nowrap; max-width: 420px; overflow: hidden; text-overflow: ellipsis; }
+.db-stmt { margin: 16px 0 4px; font-size: 13px; color: var(--muted); font-weight: 500; }
+.db-error { white-space: pre-wrap; }
+@media (max-width: 720px) { .db-create { grid-template-columns: 1fr; } }

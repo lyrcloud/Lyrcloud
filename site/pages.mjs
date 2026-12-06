@@ -39,7 +39,7 @@ const plans = [
     price: '$0',
     period: '/month',
     blurb: 'For prototypes, personal sites, and early product launches.',
-    items: ['Global CDN', 'Managed TLS', 'Unmetered DDoS protection', '5 edge functions with secrets and rollback', '2 cron triggers per function (every 5 min)', 'Community support'],
+    items: ['Global CDN', 'Managed TLS', 'Unmetered DDoS protection', '5 edge functions with secrets and rollback', '2 cron triggers per function (every 5 min)', '1 serverless SQL database (0.5 GB)', 'Community support'],
     cta: ['/sign-up/?plan=launch', 'Start for free'],
   },
   {
@@ -47,7 +47,7 @@ const plans = [
     price: '$29',
     period: '/month',
     blurb: 'For growing businesses that need deeper observability and controls.',
-    items: ['Everything in Launch', 'Managed WAF rulesets', 'Image optimization', '50 edge functions, 10 cron triggers each (every minute)', 'Priority support'],
+    items: ['Everything in Launch', 'Managed WAF rulesets', 'Image optimization', '50 edge functions, 10 cron triggers each (every minute)', '5 SQL databases, 5 GB, 3M DPU a month', 'Priority support'],
     cta: ['/sign-up/?plan=scale', 'Choose Scale'],
     highlighted: true,
   },
@@ -88,7 +88,7 @@ const home = {
     <main>
       <section id="top" class="hero section-grid">
         <div class="hero-copy">
-          <a class="eyebrow announce" href="/developers/#apps"><span class="announce-tag">New</span> Secrets, cron jobs and one-click rollbacks for Edge Functions <span aria-hidden="true">→</span></a>
+          <a class="eyebrow announce" href="/products/databases/"><span class="announce-tag">New</span> Serverless Postgres databases, cron jobs and CI deploys <span aria-hidden="true">→</span></a>
           <h1>Build, secure, and scale on <span class="text-gradient">one cloud</span>.</h1>
           <p class="hero-lede">Lyrcloud brings application delivery, edge compute, Zero Trust access, and AI workflow hosting into a single, elegant control plane for modern teams.</p>
           <div class="cta-row">
@@ -367,6 +367,7 @@ const cliCommands = [
   ['lyrcloud releases / rollback [v]', 'The last 10 deploys, and one command to put an earlier one back.'],
   ['lyrcloud suspend / resume', 'Pause a function and its cron triggers without deleting anything.'],
   ['lyrcloud metrics [--range 24h]', 'Requests, errors and p50/p95 duration for 1h, 24h or 7d.'],
+  ['lyrcloud db list|create|query|connect|delete', 'Serverless Postgres databases: create one, run SQL, or get a psql connection.'],
   ['lyrcloud tokens list|create|revoke', 'Deploy tokens for CI: set one as <code>LYRCLOUD_TOKEN</code> and <code>lyrcloud deploy</code> runs without a sign-in.'],
   ['lyrcloud whoami / logout', 'Show who you’re signed in as, or sign out on this computer.'],
   ['lyrcloud kv list|get|put|delete <ns>', 'Read and write a KV namespace your functions use.'],
@@ -537,6 +538,28 @@ lyrcloud releases
 lyrcloud rollback                # back to the previous release
 lyrcloud suspend                 # pause app + crons
 lyrcloud metrics --range 7d`)}</code></pre>
+        </div>
+      </section>
+
+      <section id="databases" class="section">
+        <div class="section-heading compact">
+          <span class="eyebrow">Databases</span>
+          <h2>Serverless Postgres</h2>
+          <p>Create a database in a minute, bind it to your function, and query <code class="inline">env.DB</code>. It scales on its own, costs nothing while idle, and works with psql and any Postgres library. Manage it in the <a href="/dash/#/databases">dashboard</a>.</p>
+        </div>
+        <div class="section-grid">
+          <pre class="snippet"><code>${escape(`lyrcloud db create shop-db
+lyrcloud db query shop-db "CREATE TABLE products (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  name text, price numeric)"
+lyrcloud db connect shop-db      # psql details`)}</code></pre>
+          <pre class="snippet"><code>${escape(`// lyrcloud.json: "databases": { "DB": "shop-db" }
+const { results } = await env.DB
+  .prepare('SELECT * FROM products WHERE price < $1')
+  .bind(50).all();
+const one = await env.DB.prepare('SELECT ...').first();
+await env.DB.prepare('INSERT INTO products (name, price) VALUES ($1, $2)')
+  .bind('Mug', 12).run();`)}</code></pre>
         </div>
       </section>
 

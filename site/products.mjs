@@ -95,6 +95,36 @@ export default {
 };`,
   },
   {
+    slug: 'databases',
+    icon: '⛁',
+    name: 'SQL Databases',
+    group: 'Developer platform',
+    tagline: 'Serverless Postgres that costs nothing while idle.',
+    summary: 'Postgres-compatible SQL databases that start in a minute, scale on their own and are billed only for the work they do. Query them from Edge Functions, psql or any Postgres library.',
+    features: [
+      ['Scales to zero', 'No instance sizes, no servers to patch, no idle bill. Each database grows with your traffic and costs nothing while nobody uses it.'],
+      ['Postgres-compatible', 'Standard SQL with psql and the Postgres drivers you already use. Built on Amazon Aurora DSQL.'],
+      ['Built into Edge Functions', 'Add <code>"databases": { "DB": "my-db" }</code> to lyrcloud.json and query <code>env.DB</code>: no passwords to store.'],
+      ['SQL console', 'Run queries and browse results in the dashboard, or with <code>lyrcloud db query</code>.'],
+      ['Safe connections', 'psql passwords are signed tokens that expire within an hour, so nothing long-lived can leak.'],
+      ['Isolated and durable', 'Every database is its own cluster, encrypted and replicated across three availability zones.'],
+      ['Included in every plan', 'Launch: 1 database, 0.5 GB and 250k DPU a month. Scale: 5 databases, 5 GB and 3M DPU. Past that, $14 per million DPU and $0.60 per GB-month from Lyrcloud credit.'],
+    ],
+    code: `// lyrcloud.json: "databases": { "DB": "shop-db" }
+export default {
+  async fetch(request, env) {
+    const { results } = await env.DB
+      .prepare('SELECT id, name, price FROM products WHERE price < $1')
+      .bind(50)
+      .all();
+    return Response.json(results);
+  },
+};
+
+// $ lyrcloud db create shop-db
+// $ lyrcloud db query shop-db "select count(*) from products"`,
+  },
+  {
     slug: 'zero-trust',
     icon: '🛡',
     name: 'Zero Trust Access',

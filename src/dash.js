@@ -11,6 +11,7 @@ import { logo } from './logo.js';
 import { endSession, getSession } from './session.js';
 import { claimReferral } from './referral.js';
 import { createFunctionsConsole } from './functions-console.js';
+import { createDatabasesConsole } from './databases-console.js';
 
 const STORE_KEY = 'lyrcloud.dash.v1';
 const app = document.getElementById('app');
@@ -217,7 +218,7 @@ function bindCharts() {
 
 const icons = {
   home: '⌂', sites: '◎', workers: '{}', projects: '⇪', workspace: '⌨', settings: '⚙', overview: '▤', analytics: '📈',
-  dns: '☍', ssl: '🔒', security: '🛡', caching: '⚡', add: '+', users: '👥', plans: '★', domains: '🌐', cloud: '☁', partners: '🤝',
+  databases: '⛁', dns: '☍', ssl: '🔒', security: '🛡', caching: '⚡', add: '+', users: '👥', plans: '★', domains: '🌐', cloud: '☁', partners: '🤝',
 };
 
 const ROLE_LABELS = { superadmin: 'Super admin', admin: 'Admin', user: 'User' };
@@ -246,6 +247,7 @@ function sidebar(route) {
     ...(PROJECTS_ENABLED ? [['#/projects', 'Projects', icons.projects, route.view.startsWith('project')]] : []),
     ['#/workspace', 'Workspace', icons.workspace, route.view === 'workspace'],
     ['#/workers', 'Edge Functions', icons.workers, route.view.startsWith('worker')],
+    ['#/databases', 'Databases', icons.databases, route.view === 'databases' || route.view === 'database'],
     ['#/settings', 'Account settings', icons.settings, route.view === 'settings'],
   ];
   accountLinks.splice(3, 0, ['#/plans', 'Plans', icons.plans, route.view === 'plans']);
@@ -547,6 +549,14 @@ const views = {
 
   worker(route) {
     return functionsConsole.detailView(route);
+  },
+
+  databases() {
+    return databasesConsole.listView();
+  },
+
+  database(route) {
+    return databasesConsole.detailView(route);
   },
 
   settings() {
@@ -3999,6 +4009,7 @@ function parseRoute() {
   const params = new URLSearchParams(query);
   if (parts[0] === 'zones' && parts[1]) return { view: 'zone', zone: parts[1], tab: parts[2] || 'overview', params };
   if (parts[0] === 'workers' && parts[1]) return { view: 'worker', worker: parts[1], params };
+  if (parts[0] === 'databases' && parts[1]) return { view: 'database', db: parts[1], params };
   if (parts[0] === 'projects' && parts[1]) return { view: 'project', projectId: parts[1], params };
   if (parts[0] === 'domains' && parts[1] === 'buy') return { view: 'domain-buy', params };
   if (parts[0] === 'domains' && parts[1] === 'lyr' && parts[2]) return { view: 'domain-lyr', lyr: parts[2].toLowerCase(), params };
@@ -4014,6 +4025,10 @@ let currentRoute;
 const functionsConsole = createFunctionsConsole({
   api, base: FUNCTIONS_API_BASE, esc, pageHead, render: () => render(), toast, go: (hash) => go(hash), confirmed, formatDate, formatBytes, areaChart,
   route: () => currentRoute || parseRoute(),
+});
+const databasesConsole = createDatabasesConsole({
+  api, base: FUNCTIONS_API_BASE, cloudApi: (...args) => cloudApi(...args), esc, pageHead, render: () => render(), toast, go: (hash) => go(hash), confirmed,
+  formatDate, formatBytes, route: () => currentRoute || parseRoute(),
 });
 function render() {
   currentRoute = parseRoute();
@@ -4032,6 +4047,7 @@ function render() {
   if (isDomainView(currentRoute.view)) domainsAfterRender(currentRoute);
   sitesAfterRender(currentRoute);
   functionsConsole.afterRender(currentRoute);
+  databasesConsole.afterRender(currentRoute);
   if (isCloudView(currentRoute.view)) cloudAfterRender(currentRoute);
   if (currentRoute.view === 'marketplace') marketplaceAfterRender(currentRoute);
   if (isAdminView() && profile && isStaff(profile.role)) {
@@ -4849,6 +4865,8 @@ Object.assign(clickActions, affiliateClickActions);
 Object.assign(clickActions, vpnClickActions);
 Object.assign(clickActions, functionsConsole.clickActions);
 Object.assign(formActions, functionsConsole.formActions);
+Object.assign(clickActions, databasesConsole.clickActions);
+Object.assign(formActions, databasesConsole.formActions);
 Object.assign(changeActions, affiliateChangeActions);
 Object.assign(formActions, affiliateFormActions);
 

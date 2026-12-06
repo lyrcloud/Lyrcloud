@@ -216,12 +216,73 @@ export class AI {
   }
 }
 
+// env.DB: a Lyrcloud SQL database (Postgres-compatible, lyrcloud.json "databases").
+//   const { results } = await env.DB.prepare('SELECT * FROM users WHERE id = $1').bind(id).all();
+//   const user = await env.DB.prepare('SELECT * FROM users WHERE id = $1').bind(id).first();
+//   await env.DB.prepare('INSERT INTO users (id, name) VALUES ($1, $2)').bind(id, name).run();
+//   const { rows, columns } = await env.DB.query('SELECT now()');   // rows as objects
+class Statement {
+  #db;
+  #sql;
+  #params;
+  constructor(db, sql, params = []) {
+    this.#db = db;
+    this.#sql = sql;
+    this.#params = params;
+  }
+  bind(...params) {
+    return new Statement(this.#db, this.#sql, params);
+  }
+  async all() {
+    const out = await this.#db.query(this.#sql, this.#params);
+    return { results: out.rows, success: true, meta: { rowCount: out.rowCount, command: out.command, duration: out.ms, truncated: out.truncated } };
+  }
+  async first(column) {
+    const { results } = await this.all();
+    if (!results.length) return null;
+    return column === undefined ? results[0] : results[0][column];
+  }
+  async run() {
+    const out = await this.#db.query(this.#sql, this.#params);
+    return { success: true, meta: { changes: out.rowCount, command: out.command, duration: out.ms } };
+  }
+  async raw() {
+    const out = await this.#db.call(this.#sql, this.#params);
+    return out.rows;
+  }
+}
+
+class Database {
+  #name;
+  #call;
+  constructor(name, call) {
+    this.#name = name;
+    this.#call = call;
+  }
+  call(sql, params = []) {
+    return this.#call({ op: 'db.query', store: this.#name, sql, params });
+  }
+  prepare(sql) {
+    return new Statement(this, sql);
+  }
+  // Rows as objects keyed by column name.
+  async query(sql, params = []) {
+    const out = await this.call(sql, params);
+    const rows = out.rows.map((row) => Object.fromEntries(out.columns.map((col, i) => [col, row[i]])));
+    return { ...out, rows };
+  }
+  async exec(sql) {
+    const out = await this.call(sql, []);
+    return { count: out.rowCount, duration: out.ms };
+  }
+}
+
 // Builds `env`: the variables plus one binding object per entry in `bindings` ([{ binding, type, name }]).
 // Secrets (set with `lyrcloud secrets set`) come after the variables, so a secret wins over a var of the same name.
 export function makeEnv(vars, bindings, call, secrets = {}) {
   const env = { ...vars, ...secrets };
   for (const { binding, type, name } of bindings || []) {
-    env[binding] = type === 'kv' ? new KVNamespace(name, call) : type === 'ai' ? new AI(call) : new Bucket(name, call);
+    env[binding] = type === 'kv' ? new KVNamespace(name, call) : type === 'ai' ? new AI(call) : type === 'db' ? new Database(name, call) : new Bucket(name, call);
   }
   return Object.freeze(env);
 }

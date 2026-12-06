@@ -3,13 +3,16 @@
 // and names the function's owner, so a function only ever reaches its own owner's storage.
 import { GetSecretValueCommand, SecretsManagerClient } from '@aws-sdk/client-secrets-manager';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
-import { DynamoDBDocumentClient, QueryCommand } from '@aws-sdk/lib-dynamodb';
+import { DynamoDBDocumentClient, GetCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
 import { openSecret, secretsPk } from './apps.mjs';
+import { dbKey, dbNameError, queryError } from './databases.mjs';
+import { engine, isQueryError } from './db-lazy.mjs';
 import { listModels, planOf, runChat, runEmbed } from './ai.mjs';
 import { perform, readToken, StorageError } from './storage.mjs';
 
 // Storage and AI operations for one owner; shared with the API's /storage and /ai routes.
 export async function performAny(owner, request) {
+  if (request.op === 'db.query') return queryDatabase(owner, request);
   if (request.op === 'ai.run') return runChat(owner, request.model || undefined, request.input, request.options || {});
   if (request.op === 'ai.embed') return runEmbed(owner, request.model || undefined, request.input, request.options || {});
   if (request.op === 'ai.models') return listModels(await planOf(owner));
@@ -25,6 +28,24 @@ export async function platformSecret() {
 }
 
 export const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
+
+// One SQL statement on one of the owner's databases (env.DB, the API's /query and `lyrcloud db query`).
+export async function queryDatabase(owner, { store, sql, params }) {
+  const nameProblem = dbNameError(store);
+  if (nameProblem) throw new StorageError(400, nameProblem);
+  const problem = queryError(sql, params);
+  if (problem) throw new StorageError(400, problem);
+  const { Item: db } = await ddb.send(new GetCommand({ TableName: process.env.DATA_TABLE_NAME, Key: dbKey(owner, store) }));
+  if (!db) throw new StorageError(404, `You have no database called ${store}. Create it with lyrcloud db create ${store}.`);
+  if (db.paused) throw new StorageError(402, `${store} is paused because your Lyrcloud credit ran out. Add credit to start it again.`);
+  if (db.status !== 'active') throw new StorageError(409, `${store} is still being set up. Try again in a minute.`);
+  try {
+    return await engine.query(db.endpoint, sql, params || []);
+  } catch (err) {
+    if (isQueryError(err)) throw new StorageError(400, err.message);
+    throw err;
+  }
+}
 
 // The function's own secrets, opened: { NAME: value }. Only the function named in the token gets them.
 export async function secretsFor(who) {

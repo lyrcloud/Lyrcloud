@@ -141,5 +141,6 @@ export function bindingsOf(config) {
   if (typeof config.ai === 'string') out.push({ binding: config.ai, type: 'ai', name: 'ai' });
   for (const [binding, name] of Object.entries(config.kv || {})) out.push({ binding, type: 'kv', name });
   for (const [binding, name] of Object.entries(config.buckets || {})) out.push({ binding, type: 'bucket', name });
+  for (const [binding, name] of Object.entries(config.databases || {})) out.push({ binding, type: 'db', name });
   return out;
 }

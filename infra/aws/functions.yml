@@ -35,6 +35,14 @@ Parameters:
     Default: 'false'
     AllowedValues: ['true', 'false']
     Description: Let the AI Gateway call Claude on Bedrock. Off keeps Claude charges at zero; Nova and Titan stay on.
+  CreditTableName:
+    Type: String
+    Default: lyrcloud-cloud
+    Description: Prepaid Lyrcloud credit (credit#<userId>), kept by the cloud API; database use past a plan's quota is taken from it.
+  DbGlobalCap:
+    Type: Number
+    Default: 18
+    Description: Most customer databases (DSQL clusters) at once; AWS allows 20 per region by default.
   AllowedOrigins:
     Type: CommaDelimitedList
     Default: 'https://www.lyrcloud.com,http://localhost:5173'
@@ -150,6 +158,10 @@ Resources:
               - Effect: Allow
                 Action: secretsmanager:GetSecretValue
                 Resource: !Ref PlatformSecret
+              # env.DB: queries on the owner's database clusters (the API checks ownership first).
+              - Effect: Allow
+                Action: dsql:DbConnectAdmin
+                Resource: !Sub 'arn:aws:dsql:${AWS::Region}:${AWS::AccountId}:cluster/*'
 
   # Called by deployed functions' env bindings.
   PlatformFunction:
@@ -292,6 +304,21 @@ Resources:
                 Resource: !GetAtt SchedulerRole.Arn
                 Condition:
                   StringEquals: { 'iam:PassedToService': scheduler.amazonaws.com }
+              # SQL databases: one Aurora DSQL cluster per customer database.
+              - Effect: Allow
+                Action: [dsql:CreateCluster, dsql:GetCluster, dsql:DeleteCluster, dsql:TagResource, dsql:DbConnectAdmin]
+                Resource: !Sub 'arn:aws:dsql:${AWS::Region}:${AWS::AccountId}:cluster/*'
+              - Effect: Allow
+                Action: iam:CreateServiceLinkedRole
+                Resource: '*'
+                Condition:
+                  StringEquals: { 'iam:AWSServiceName': dsql.amazonaws.com }
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:UpdateItem]
+                Resource: !Sub 'arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${CreditTableName}'
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['credit#*']
               # Metrics in the dashboard (AWS/Lambda requests, errors, duration).
               - Effect: Allow
                 Action: cloudwatch:GetMetricData
@@ -349,6 +376,8 @@ Resources:
           PLATFORM_SECRET_NAME: !Ref PlatformSecret
           PLATFORM_FUNCTION: !Ref PlatformFunction
           AI_CLAUDE_ENABLED: !Ref AiClaudeEnabled
+          CREDIT_TABLE_NAME: !Ref CreditTableName
+          DB_GLOBAL_CAP: !Ref DbGlobalCap
           SCHEDULE_GROUP: !Ref ScheduleGroup
           SCHEDULER_ROLE_ARN: !GetAtt SchedulerRole.Arn
       Code:
@@ -431,6 +460,21 @@ Resources:
   CiPostRoute:
     Type: AWS::ApiGatewayV2::Route
     Properties: { ApiId: !Ref ControlApi, RouteKey: 'POST /ci/{proxy+}', Target: !Sub 'integrations/${ControlIntegration}' }
+  DbListRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref ControlApi, RouteKey: 'GET /databases', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
+  DbGetRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref ControlApi, RouteKey: 'GET /databases/{proxy+}', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
+  DbPutRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref ControlApi, RouteKey: 'PUT /databases/{proxy+}', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
+  DbPostRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref ControlApi, RouteKey: 'POST /databases/{proxy+}', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
+  DbDeleteRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref ControlApi, RouteKey: 'DELETE /databases/{proxy+}', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
   AdminRoute:
     Type: AWS::ApiGatewayV2::Route
     Properties: { ApiId: !Ref ControlApi, RouteKey: 'GET /admin/{proxy+}', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
@@ -462,6 +506,22 @@ Resources:
         - Arn: !GetAtt ApiFunction.Arn
           Id: renew-certificate
           Input: '{"task":"renew-certificate"}'
+  # Meters database use every hour and bills overage from credit.
+  DatabaseMeter:
+    Type: AWS::Events::Rule
+    Properties:
+      ScheduleExpression: rate(1 hour)
+      Targets:
+        - Arn: !GetAtt ApiFunction.Arn
+          Id: db-meter
+          Input: '{"task":"db-meter"}'
+  DatabaseMeterPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref ApiFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt DatabaseMeter.Arn
   CertificateRenewalPermission:
     Type: AWS::Lambda::Permission
     Properties:

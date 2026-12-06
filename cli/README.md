@@ -113,6 +113,26 @@ Launch allows 2 per function, every 5 minutes at most; Scale and Enterprise allo
 
 Every deploy is a release (`lyrcloud deploy --message "…"` labels it). `lyrcloud releases` lists the last 10, `lyrcloud rollback [version]` puts one back. `lyrcloud suspend` stops a function answering (503) and pauses its crons until `lyrcloud resume`. `lyrcloud status` and `lyrcloud metrics` show how it's doing.
 
+## Databases
+
+Serverless Postgres (Aurora DSQL): nothing to run, nothing to pay while idle.
+
+```sh
+lyrcloud db create shop-db
+lyrcloud db query shop-db "select now()"
+lyrcloud db connect shop-db        # host, user and a 1-hour password for psql
+```
+
+Bind it in lyrcloud.json with `"databases": { "DB": "shop-db" }`:
+
+```js
+const { results } = await env.DB.prepare('SELECT * FROM products WHERE price < $1').bind(50).all();
+const product = await env.DB.prepare('SELECT * FROM products WHERE id = $1').bind(id).first();
+await env.DB.prepare('INSERT INTO products (name, price) VALUES ($1, $2)').bind('Mug', 12).run();
+```
+
+`lyrcloud dev` uses the real database. Launch includes 1 database (0.5 GB, 250k DPU a month), Scale 5 (5 GB, 3M DPU); past that, usage comes from Lyrcloud credit.
+
 ## Deploying from CI
 
 Make a deploy token for one function and keep it as a CI secret:
@@ -172,6 +192,7 @@ A token can deploy, roll back, and read status, releases and logs of its functio
 | `lyrcloud releases` / `rollback [v]` | The last 10 deploys / put one back |
 | `lyrcloud suspend` / `resume` | Pause a function and its crons / start again |
 | `lyrcloud metrics [--range 24h]` | Requests, errors, p50 and p95 duration |
+| `lyrcloud db list\|create\|query\|connect\|delete` | Serverless Postgres databases |
 | `lyrcloud tokens list\|create\|revoke` | Deploy tokens for CI (`LYRCLOUD_TOKEN`) |
 
 ## .lyr addresses

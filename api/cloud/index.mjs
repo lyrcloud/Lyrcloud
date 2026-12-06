@@ -1100,7 +1100,7 @@ async function stopApp(item, base, reason) {
 //   POST /cloud/credit          { cents, back? } → { payUrl }; back 'workspace' returns to the workspace page
 //   POST /cloud/credit/check    settles paid purchases → { credit }
 // The older /cloud/hosting/credit paths answer the same.
-const CREDIT_BACK = { workspace: '#/workspace', cloud: '#/cloud' };
+const CREDIT_BACK = { workspace: '#/workspace', cloud: '#/cloud', databases: '#/databases' };
 async function creditRoutes(event, method, path, who) {
   if (path === '/cloud/credit' && method === 'GET') {
     const keys = await getLyrpay().catch(() => null);

@@ -41,6 +41,14 @@ ${bold('Apps')}
   suspend [name] / resume [name]   Pause a function (and its crons) and start it again
   metrics [name] [--range 24h]     Requests, errors and duration (1h, 24h or 7d)
 
+${bold('Databases')} ${dim('(serverless Postgres)')}
+  db list                          Your databases, plan quota and this month's use
+  db create <name>                 Make a database (ready in about a minute)
+  db query <name> "<sql>" [--file f.sql]   Run SQL and print the rows
+  db connect <name>                Connection details and a psql command (password lasts 1 hour)
+  db resume                        Pay what's owed from credit and start paused databases
+  db delete <name> [--yes]         Delete a database and all its data
+
 ${bold('CI')}
   tokens list [name]               Deploy tokens for a function
   tokens create [--label l] [--name n]   Make a token for CI (shown once); set it as LYRCLOUD_TOKEN
@@ -268,7 +276,7 @@ async function deploy(_, flags) {
   }
   console.log(dim(`Uploading ${files.length} file${files.length === 1 ? '' : 's'} (${formatBytes(projectSize(files))}, ${formatBytes(zip.length)} zipped)…`));
   const started = Date.now();
-  const { function: fn } = await api('PUT', `/functions/${name}`, { body: { code: zip.toString('base64'), main: config.main, vars: config.vars || {}, kv: config.kv, buckets: config.buckets, ai: config.ai, access: config.access, security: config.security, assets: config.assets, crons: config.crons, message: typeof flags.message === 'string' ? flags.message : undefined } });
+  const { function: fn } = await api('PUT', `/functions/${name}`, { body: { code: zip.toString('base64'), main: config.main, vars: config.vars || {}, kv: config.kv, buckets: config.buckets, ai: config.ai, databases: config.databases, access: config.access, security: config.security, assets: config.assets, crons: config.crons, message: typeof flags.message === 'string' ? flags.message : undefined } });
   ok(`Deployed ${bold(name)} ${dim(`in ${((Date.now() - started) / 1000).toFixed(1)}s`)}`);
   console.log(`  ${cyan(fn.url)}`);
   if (fn.access) {
@@ -697,7 +705,81 @@ async function tokensCommand([action, ...rest], flags) {
   throw new UsageError('Usage: lyrcloud tokens list|create|revoke');
 }
 
-const COMMANDS = { login, logout, whoami, init, dev, deploy, list, ls: list, logs, tail: logs, delete: remove, rm: remove, storage, kv: kvCommand, bucket: bucketCommand, buckets: bucketCommand, ai: aiCommand, access: accessCommand, security: securityCommand, cache: cacheCommand, status, info: status, secrets: secretsCommand, secret: secretsCommand, releases: releasesCommand, rollback: rollbackCommand, suspend: suspendCommand, resume: resumeCommand, metrics: metricsCommand, tokens: tokensCommand, token: tokensCommand };
+const money = (cents) => `$${(cents / 100).toFixed(2)}`;
+const compactNumber = (n) => new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 }).format(n);
+
+async function dbCommand([action, name, ...rest], flags) {
+  if (!action || action === 'list' || action === 'ls') {
+    const { databases, usage, credit, plan } = await api('GET', '/databases');
+    if (databases.length) {
+      table(databases.map((d) => [d.name, d.status === 'active' ? green(d.status) : d.status === 'paused' ? red(d.status) : yellow(d.status), d.storageBytes === null ? dim('—') : formatBytes(d.storageBytes), relativeTime(d.createdAt)]), ['NAME', 'STATUS', 'SIZE', 'CREATED']);
+    } else {
+      console.log(`No databases yet. Make one with ${bold('lyrcloud db create my-db')}.`);
+    }
+    const q = usage.quota;
+    console.log(dim(`\n${databases.length} of ${q.databases} on the ${plan} plan · ${usage.month}: ${compactNumber(usage.dpu)} of ${compactNumber(q.dpu)} DPU, ${(usage.storageGbHours / 730).toFixed(2)} of ${q.storageGb} GB-months`));
+    if (usage.owedCents) console.log(red(`Owed: ${money(usage.owedCents)}. Add credit, then run lyrcloud db resume.`));
+    console.log(dim(`Credit: ${money(credit)} · past the quota: ${money(usage.prices.centsPerMillionDpu)} per million DPU, ${money(usage.prices.centsPerGbMonth)} per GB-month`));
+    return;
+  }
+  if (action === 'resume') {
+    const out = await api('POST', '/databases/resume');
+    ok(`Databases running again. Credit left: ${money(out.credit)}.`);
+    return;
+  }
+  need(name, `db ${action} <name>`);
+  if (action === 'create' || action === 'new') {
+    await api('PUT', `/databases/${enc(name)}`);
+    process.stdout.write(dim(`Creating ${name}…`));
+    for (let i = 0; i < 60; i += 1) {
+      const { database } = await api('GET', `/databases/${enc(name)}`);
+      if (database.status === 'active') {
+        process.stdout.write('\n');
+        ok(`${bold(name)} is ready. Bind it with ${bold(`"databases": { "DB": "${name}" }`)} in ${CONFIG_FILE}, or try ${bold(`lyrcloud db query ${name} "select now()"`)}.`);
+        return;
+      }
+      if (database.status === 'failed') throw new UsageError(`${name} couldn’t be created. Delete it and try again.`);
+      process.stdout.write(dim('.'));
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+    }
+    console.log(`\n${name} is still starting. Check with lyrcloud db list.`);
+    return;
+  }
+  if (action === 'query' || action === 'sql') {
+    const sql = typeof flags.file === 'string' ? readFileSync(flags.file, 'utf8') : rest.join(' ');
+    if (!sql.trim()) throw new UsageError('Usage: lyrcloud db query <name> "<sql>" (or --file query.sql)');
+    const out = await api('POST', `/databases/${enc(name)}/query`, { body: { sql } });
+    if (out.columns.length) {
+      const show = (v) => (v === null ? dim('NULL') : typeof v === 'object' ? JSON.stringify(v) : String(v));
+      table(out.rows.map((row) => row.map(show)), out.columns.map((c) => c.toUpperCase()));
+    }
+    console.log(dim(`${out.command || 'OK'} · ${out.rowCount ?? out.rows.length} row${out.rowCount === 1 ? '' : 's'} · ${out.ms} ms${out.truncated ? ' · first 1000 rows shown' : ''}`));
+    return;
+  }
+  if (action === 'connect') {
+    const c = await api('POST', `/databases/${enc(name)}/connect`, { body: {} });
+    console.log(`${dim('Host    ')} ${c.host}\n${dim('Port    ')} ${c.port}\n${dim('User    ')} ${c.user}\n${dim('Database')} ${c.database}\n${dim('SSL     ')} required\n${dim('Expires ')} ${new Date(c.expiresAt).toLocaleTimeString()}`);
+    console.log(`\n${dim('psql:')}\n  PGPASSWORD='${c.password}' psql "host=${c.host} user=${c.user} dbname=${c.database} sslmode=require"`);
+    console.log(dim('\nThe password is a token that stops working when it expires; run connect again for a new one.'));
+    return;
+  }
+  if (action === 'delete' || action === 'rm') {
+    if (!flags.yes) {
+      if (!process.stdin.isTTY) throw new UsageError(`Add --yes to delete ${name} without a prompt.`);
+      const answer = await ask(`Delete ${bold(name)} and ALL its data? Type the name to confirm: `);
+      if (answer !== name) {
+        console.log('Nothing deleted.');
+        return;
+      }
+    }
+    await api('DELETE', `/databases/${enc(name)}`);
+    ok(`Deleted ${bold(name)}.`);
+    return;
+  }
+  throw new UsageError('Usage: lyrcloud db list|create|query|connect|resume|delete');
+}
+
+const COMMANDS = { login, logout, whoami, init, dev, deploy, list, ls: list, logs, tail: logs, delete: remove, rm: remove, storage, kv: kvCommand, bucket: bucketCommand, buckets: bucketCommand, ai: aiCommand, access: accessCommand, security: securityCommand, cache: cacheCommand, status, info: status, secrets: secretsCommand, secret: secretsCommand, releases: releasesCommand, rollback: rollbackCommand, suspend: suspendCommand, resume: resumeCommand, metrics: metricsCommand, tokens: tokensCommand, token: tokensCommand, db: dbCommand, database: dbCommand, databases: dbCommand };
 
 // ---------------------------------------------------------------- main
 

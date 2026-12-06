@@ -13,7 +13,7 @@ Object.assign(process.env, {
   TABLE_NAME: 'functions', USERS_TABLE_NAME: 'users', DOMAINS_TABLE_NAME: 'domains', FUNCTIONS_DOMAIN: 'dev.lyr',
   EXEC_ROLE_ARN: 'arn:aws:iam::1:role/exec', INGRESS_API_ID: 'ingress', LYR_CA_SECRET_NAME: 'ca',
   PLATFORM_SECRET: 'test-secret', PLATFORM_FUNCTION: 'lyrcloud-functions-platform', DATA_TABLE_NAME: 'data',
-  OBJECTS_BUCKET: 'objects', SCHEDULE_GROUP: 'lyrcloud-functions', SCHEDULER_ROLE_ARN: 'arn:aws:iam::1:role/scheduler', AWS_REGION: 'us-east-1',
+  CREDIT_TABLE_NAME: 'credit', OBJECTS_BUCKET: 'objects', SCHEDULE_GROUP: 'lyrcloud-functions', SCHEDULER_ROLE_ARN: 'arn:aws:iam::1:role/scheduler', AWS_REGION: 'us-east-1',
 });
 const { S3Client } = await import('@aws-sdk/client-s3');
 const { SchedulerClient } = await import('@aws-sdk/client-scheduler');
@@ -87,6 +87,18 @@ DynamoDBDocumentClient.prototype.send = async function send(command) {
     return { Items: [...t.values()].filter((item) => item.ownerId === owner) };
   }
   if (name === 'ScanCommand') return { Items: [...t.values()].filter((item) => item.kind === 'function') };
+  if (name === 'UpdateCommand') {
+    const values = input.ExpressionAttributeValues;
+    const item = structuredClone(t.get(k(input.Key)) || { ...input.Key });
+    if (input.ConditionExpression === 'cents >= :c' && !((item.cents || 0) >= values[':c'])) throw awsError('ConditionalCheckFailedException');
+    const add = /ADD (.+?)(?: SET|$)/.exec(input.UpdateExpression)?.[1] || '';
+    for (const part of add.split(',').map((p) => p.trim()).filter(Boolean)) {
+      const [field, ref] = part.split(/\s+/);
+      item[field] = (item[field] || 0) + values[ref];
+    }
+    t.set(k(input.Key), item);
+    return { Attributes: structuredClone(item) };
+  }
   throw new Error(`unexpected ${name}`);
 };
 
@@ -455,4 +467,105 @@ test('deploy tokens deploy one function and nothing else', async () => {
   await call('DELETE', '/functions/shop');
   assert.equal([...table('data').keys()].some((key) => key.includes('dtoken')), false);
   assert.equal(parse(await ci('GET', '/ci/functions/shop', second.token)).status, 401);
+});
+
+// ---------------------------------------------------------------- SQL databases
+
+const { engine: dbEngine } = await import('./db-lazy.mjs');
+const { handler: platformHandler } = await import('./platform.mjs');
+let clusters;
+let queries;
+let usageNext;
+Object.assign(dbEngine, {
+  createCluster: async ({ name }) => { const id = `c${clusters.size + 1}`; clusters.set(id, 'CREATING'); return { identifier: id, arn: `arn:${id}`, status: 'CREATING', endpoint: `${id}.dsql.us-east-1.on.aws` }; },
+  clusterStatus: async (id) => clusters.get(id) || 'DELETED',
+  deleteCluster: async (id) => { clusters.delete(id); },
+  adminToken: async (endpoint, seconds) => `token-for-${endpoint}-${seconds}`,
+  query: async (endpoint, sql, params) => { queries.push({ endpoint, sql, params }); return { columns: ['n'], rows: [[1]], rowCount: 1, command: 'SELECT', truncated: false, ms: 3 }; },
+  usage: async (ids) => Object.fromEntries(ids.map((id) => [id, usageNext])),
+});
+beforeEach(() => {
+  clusters = new Map();
+  queries = [];
+  usageNext = { dpu: 0, storageBytes: 0 };
+});
+
+test('databases: create, wait until ready, query, connect, delete, within plan quota', async () => {
+  const made = parse(await call('PUT', '/databases/shop-db'));
+  assert.equal(made.status, 200, made.error);
+  assert.equal(made.database.status, 'creating');
+  assert.equal(parse(await call('PUT', '/databases/second')).status, 403, 'Launch includes one database');
+  assert.equal(parse(await call('POST', '/databases/shop-db/query', { body: { sql: 'select 1' } })).status, 409);
+
+  clusters.set('c1', 'ACTIVE');
+  const ready = parse(await call('GET', '/databases/shop-db'));
+  assert.equal(ready.database.status, 'active');
+  assert.equal(ready.database.host, 'c1.dsql.us-east-1.on.aws');
+
+  const out = parse(await call('POST', '/databases/shop-db/query', { body: { sql: 'select $1::int as n', params: [1] } }));
+  assert.equal(out.status, 200, out.error);
+  assert.deepEqual(out.rows, [[1]]);
+  assert.deepEqual(queries[0], { endpoint: 'c1.dsql.us-east-1.on.aws', sql: 'select $1::int as n', params: [1] });
+  assert.equal(parse(await call('POST', '/databases/shop-db/query', { body: { sql: '' } })).status, 400);
+  assert.equal(parse(await call('POST', '/databases/shop-db/query', { user: 'u2', body: { sql: 'select 1' } })).status, 404);
+
+  const conn = parse(await call('POST', '/databases/shop-db/connect', { body: { minutes: 30 } }));
+  assert.equal(conn.password, 'token-for-c1.dsql.us-east-1.on.aws-1800');
+  assert.match(conn.url, /^postgresql:\/\/admin:.+@c1\.dsql\.us-east-1\.on\.aws:5432\/postgres\?sslmode=require$/);
+
+  const list = parse(await call('GET', '/databases'));
+  assert.deepEqual(list.databases.map((d) => d.name), ['shop-db']);
+  assert.equal(list.usage.quota.databases, 1);
+
+  assert.equal(parse(await call('DELETE', '/databases/shop-db')).status, 200);
+  assert.equal(clusters.size, 0);
+  assert.deepEqual(parse(await call('GET', '/databases')).databases, []);
+  assert.equal([...table('data').keys()].some((key) => key.startsWith('dbindex')), false);
+});
+
+test('databases: env.DB reaches only its owner’s database', async () => {
+  await call('PUT', '/databases/app-db');
+  clusters.set('c1', 'ACTIVE');
+  await call('GET', '/databases/app-db');
+  const res = parse(await call('PUT', '/functions/shop', { body: { code: code(), databases: { DB: 'app-db' } } }));
+  assert.equal(res.status, 200, res.error);
+  assert.deepEqual(res.function.bindings, [{ binding: 'DB', type: 'db', name: 'app-db' }]);
+  const token = lambdas.get('lyrfn-shop').env.LYR_TOKEN;
+  const platformDdb = (await import('./platform.mjs')).ddb;
+  platformDdb.send = DynamoDBDocumentClient.prototype.send.bind(platformDdb);
+  const ok = await platformHandler({ token, op: 'db.query', store: 'app-db', sql: 'select 1' });
+  assert.equal(ok.ok, true);
+  const other = await platformHandler({ token, op: 'db.query', store: 'nope-db', sql: 'select 1' });
+  assert.deepEqual([other.ok, other.status], [false, 404]);
+  assert.equal(parse(await call('PUT', '/functions/shop', { body: { code: code(), databases: { DB: 'Bad Name' } } })).status, 400);
+});
+
+test('databases: the hourly meter bills overage from credit and pauses when it runs out', async () => {
+  await call('PUT', '/databases/big-db');
+  clusters.set('c1', 'ACTIVE');
+  const row = table('data').get(`db#u1|big-db`);
+  row.meteredTo = new Date(Date.now() - 3 * 3_600_000).toISOString();
+  usageNext = { dpu: 1_250_000, storageBytes: 0 }; // 1M DPU over Launch's 250k -> $14
+  const { databases } = await import('./index.mjs');
+  const first = await databases.meter({ planOf: async () => 'launch' });
+  assert.deepEqual(first, { owners: 1, paused: 1 });
+  const listed = parse(await call('GET', '/databases'));
+  assert.equal(listed.databases[0].status, 'paused');
+  assert.equal(listed.usage.owedCents, 1400);
+  assert.equal(parse(await call('POST', '/databases/big-db/query', { body: { sql: 'select 1' } })).status, 402);
+  assert.equal(parse(await call('POST', '/databases/resume')).status, 402);
+
+  // Credit added: resume charges what's owed and starts it again.
+  table('credit').set('credit#u1|credit', { pk: 'credit#u1', sk: 'credit', cents: 2000 });
+  const resumed = parse(await call('POST', '/databases/resume'));
+  assert.equal(resumed.status, 200, resumed.error);
+  assert.equal(resumed.credit, 600);
+  assert.equal(parse(await call('GET', '/databases')).databases[0].status, 'active');
+  assert.equal(parse(await call('GET', '/databases')).usage.owedCents, 0);
+
+  // Nothing more used: the next run charges nothing.
+  usageNext = { dpu: 0, storageBytes: 0 };
+  table('data').get(`db#u1|big-db`).meteredTo = new Date(Date.now() - 2 * 3_600_000).toISOString();
+  await databases.meter({ planOf: async () => 'launch' });
+  assert.equal(table('credit').get('credit#u1|credit').cents, 600);
 });

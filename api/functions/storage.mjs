@@ -2,6 +2,7 @@
 // Everything is scoped to an owner (a Lyrcloud account): KV items live under pk "kv#<owner>#<namespace>",
 // objects under "<owner>/<bucket>/<key>". Both the platform function (called by deployed functions'
 // env bindings, see platform.mjs) and the CLI's /storage routes (index.mjs) go through here.
+import { dbNameError } from './databases.mjs';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { DeleteObjectCommand, DeleteObjectsCommand, GetObjectCommand, HeadObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
@@ -38,7 +39,7 @@ const BINDING_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 
 // lyrcloud.json "kv": { BINDING: "namespace" } and "buckets": { BINDING: "bucket" } ->
 // [{ binding, type, name }], or a problem. `vars` names can't be reused.
-export function cleanBindings({ kv, buckets, ai } = {}, vars = {}) {
+export function cleanBindings({ kv, buckets, ai, databases } = {}, vars = {}) {
   const out = [];
   // "ai": "AI" puts the AI Gateway on env.AI.
   if (ai !== undefined && ai !== null) {
@@ -55,6 +56,17 @@ export function cleanBindings({ kv, buckets, ai } = {}, vars = {}) {
       const problem = storeNameError(name);
       if (problem) return [null, `${binding}: ${problem}`];
       out.push({ binding, type, name });
+    }
+  }
+  // "databases": { "DB": "mydb" } puts a Lyrcloud SQL database on env.DB.
+  if (databases !== undefined && databases !== null) {
+    if (typeof databases !== 'object' || Array.isArray(databases)) return [null, '"databases" must map binding names to database names, such as { "DB": "mydb" }.'];
+    for (const [binding, name] of Object.entries(databases)) {
+      if (!BINDING_RE.test(binding)) return [null, `“${binding}” isn’t a valid binding name. Use letters, digits and underscores.`];
+      if (binding in vars || out.some((item) => item.binding === binding)) return [null, `${binding} is used twice. Each binding and variable needs its own name.`];
+      const problem = dbNameError(name);
+      if (problem) return [null, `${binding}: ${problem}`];
+      out.push({ binding, type: 'db', name });
     }
   }
   if (out.length > 20) return [null, 'Functions can have at most 20 storage bindings.'];

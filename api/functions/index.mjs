@@ -120,6 +120,8 @@ import {
   secretsPk,
   secretValueError,
 } from './apps.mjs';
+import { createDbRoutes } from './db-routes.mjs';
+import { engine as dbEngine } from './db-lazy.mjs';
 import { labelError, MAX_TOKENS, newToken, parseToken, secretMatches, tokenKey, tokenMayCall, tokensPk } from './tokens.mjs';
 import { cleanSecurity } from './security.mjs';
 import { performAny, platformSecret } from './platform.mjs';
@@ -479,7 +481,7 @@ function checkUpload(body, who) {
   if (mainProblem) return error(400, mainProblem);
   const [vars, varsProblem] = cleanVars(body.vars);
   if (varsProblem) return error(400, varsProblem);
-  const [bindings, bindingsProblem] = cleanBindings({ kv: body.kv, buckets: body.buckets, ai: body.ai }, vars);
+  const [bindings, bindingsProblem] = cleanBindings({ kv: body.kv, buckets: body.buckets, ai: body.ai, databases: body.databases }, vars);
   if (bindingsProblem) return error(400, bindingsProblem);
   const [access, accessProblem] = cleanAccess(body.access);
   if (accessProblem) return error(400, accessProblem);
@@ -1077,9 +1079,22 @@ async function adminRoutes(method, path, who) {
   return error(404, 'not_found');
 }
 
+// ---------------------------------------------------------------- SQL databases (db-routes.mjs)
+
+export const databases = createDbRoutes({
+  ddb, json, error, parseJson, now, dataTable: DATA_TABLE, creditTable: env.CREDIT_TABLE_NAME, engine: dbEngine,
+  performAny: (owner, request) => performAny(owner, request), cap: Number(env.DB_GLOBAL_CAP) || undefined,
+});
+
+async function planOfOwner(userId) {
+  const profile = (await ddb.send(new GetCommand({ TableName: USERS_TABLE, Key: { userId } }))).Item || { userId };
+  return planFor(profile);
+}
+
 // ---------------------------------------------------------------- entry
 
 export const handler = async (event) => {
+  if (event.task === 'db-meter') return databases.meter({ planOf: planOfOwner });
   if (event.task === 'renew-certificate' || event.source === 'aws.events') {
     const cert = await ensureCertificate({ force: event.force === true });
     const domainsRemoved = DATA_TABLE ? await cleanupDomains() : 0;
@@ -1096,6 +1111,7 @@ export const handler = async (event) => {
     if (path === '/functions' || path.startsWith('/functions/')) return await functionRoutes(event, method, path, who);
     if (path === '/storage' || path.startsWith('/storage/')) return await storageRoutes(event, method, who);
     if (path.startsWith('/ai/')) return await aiRoutes(event, method, path, who);
+    if (path === '/databases' || path.startsWith('/databases/')) return await databases.routes(event, method, path, who);
     if (path === '/access/grant' && method === 'POST') return await grantAccess(event, who);
     return error(404, 'not_found');
   } catch (err) {
