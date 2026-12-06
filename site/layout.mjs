@@ -70,48 +70,72 @@ function header(active) {
     </header>`;
 }
 
+const FOOTER_PRODUCTS_SHOWN = 7;
+
 function footer() {
-  const column = (title, links, className = '') => `
-        <div${className ? ` class="${className}"` : ''}>
-          <h4>${title}</h4>
-          ${links.map(([href, label]) => `<a href="${href}">${label}</a>`).join('\n          ')}
-        </div>`;
+  const links = (list) => list.map(([href, label]) => `<li><a href="${href}">${label}</a></li>`).join('');
+  const column = (title, list) => `
+          <div class="footer-col">
+            <h4>${title}</h4>
+            <ul>${links(list)}</ul>
+          </div>`;
+  const productLinks = products.map((product) => [productHref(product), product.name]);
+  const shown = productLinks.slice(0, FOOTER_PRODUCTS_SHOWN);
+  const more = productLinks.slice(FOOTER_PRODUCTS_SHOWN);
 
   return `
     <footer class="footer">
-      <div class="footer-brand">
-        <div class="brand">${logo('footer')}</div>
-        <p>Domains, DNS, CDN and security on one global cloud.</p>
-        <form class="news-form" id="news-form" novalidate>
-          <input name="email" type="email" required placeholder="you@example.com" aria-label="Email for Lyrcloud product news" autocomplete="email" />
-          <input name="website" class="hp" tabindex="-1" autocomplete="off" aria-hidden="true" />
-          <button class="button primary" type="submit">Get news</button>
-        </form>
-        <p class="form-note" id="news-status" role="status"></p>
+      <div class="footer-top">
+        <div class="footer-brand">
+          <a class="brand" href="/" aria-label="Lyrcloud home">${logo('footer')}</a>
+          <p>Domains, DNS, CDN, security and an edge app platform on one global cloud.</p>
+          <form class="news-form" id="news-form" novalidate>
+            <label class="visually-hidden" for="news-email">Email for Lyrcloud product news</label>
+            <input id="news-email" name="email" type="email" required placeholder="you@example.com" autocomplete="email" />
+            <input name="website" class="hp" tabindex="-1" autocomplete="off" aria-hidden="true" />
+            <button class="button primary" type="submit">Get news</button>
+          </form>
+          <p class="form-note" id="news-status" role="status"></p>
+        </div>
+        <nav class="footer-columns" aria-label="Footer">
+          <div class="footer-col">
+            <h4>Products</h4>
+            <ul>${links(shown)}</ul>
+            ${more.length ? `<details class="footer-more">
+              <summary><span class="footer-more-open">See more</span><span class="footer-more-close">See less</span> <span class="footer-more-count">(${more.length})</span></summary>
+              <ul>${links(more)}</ul>
+            </details>
+            <a class="footer-all" href="/products/">All products →</a>` : ''}
+          </div>
+          ${column('Developers', [
+            ['/developers/', 'Developer hub'],
+            ['/developers/#quickstart', 'Quickstart'],
+            ['/developers/#cli', 'CLI reference'],
+            ['/dash/', 'Dashboard'],
+          ])}
+          ${column('Lyr platforms', [
+            ['https://lyrsoft.com/', 'Lyrsoft'],
+            ['https://lyrsoft.com/#plans', 'Lyrsoft plans'],
+            ['https://lyrpay.com/', 'Lyrpay wallet'],
+            ['https://lyrsoft.com/chat/', 'Lyr Chat'],
+          ])}
+          ${column('Company', [
+            ['/about/', 'About'],
+            ['/network/', 'Network'],
+            ['/pricing/', 'Pricing'],
+            ['/partners/', 'Affiliates & partners'],
+            ['/contact/', 'Contact sales'],
+          ])}
+        </nav>
       </div>
-      <div class="footer-columns">
-        ${column('Products', products.map((product) => [productHref(product), product.name]), 'footer-products')}
-        ${column('Developers', [
-          ['/developers/', 'Developer hub'],
-          ['/developers/#quickstart', 'Quickstart'],
-          ['/developers/#cli', 'CLI reference'],
-          ['/dash/', 'Dashboard'],
-        ])}
-        ${column('Lyr platforms', [
-          ['https://lyrsoft.com/', 'Lyrsoft · software & SaaS'],
-          ['https://lyrsoft.com/#plans', 'Lyrsoft plans'],
-          ['https://lyrpay.com/', 'Lyrpay wallet'],
-          ['https://lyrsoft.com/chat/', 'Lyr Chat'],
-        ])}
-        ${column('Company', [
-          ['/about/', 'About'],
-          ['/network/', 'Network'],
-          ['/pricing/', 'Pricing'],
-          ['/partners/', 'Affiliates & partners'],
-          ['/contact/', 'Contact sales'],
-        ])}
+      <div class="footer-bottom">
+        <p>© ${new Date().getFullYear()} Lyrcloud. One Lyr account for Lyrcloud, Lyrsoft and Lyrpay.</p>
+        <div class="footer-bottom-links">
+          <a href="/pricing/">Pricing</a>
+          <a href="/developers/">Docs</a>
+          <a href="/contact/">Contact</a>
+        </div>
       </div>
-      <p class="footer-legal">© ${new Date().getFullYear()} Lyrcloud. One Lyr account for Lyrcloud, Lyrsoft and Lyrpay.</p>
     </footer>`;
 }
 
