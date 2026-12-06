@@ -11,6 +11,8 @@ import { listModels, planOf, runChat, runEmbed } from './ai.mjs';
 import { LambdaClient } from '@aws-sdk/client-lambda';
 import { SchedulerClient } from '@aws-sdk/client-scheduler';
 import { createQueueService } from './queue-service.mjs';
+import { SESv2Client } from '@aws-sdk/client-sesv2';
+import { createEmailService } from './email-service.mjs';
 import { ddb as storageDdb, perform, readToken, StorageError } from './storage.mjs';
 
 // Storage and AI operations for one owner; shared with the API's /storage and /ai routes.
@@ -74,12 +76,22 @@ export const queues = createQueueService({
   secret: () => platformSecret(), planOf: (owner) => planOf(owner), functionName: (fn) => `lyrfn-${fn}`,
 });
 
+// Email: env.EMAIL.send() from verified sending domains.
+export const email = createEmailService({
+  ddb: storageDdb, ses: new SESv2Client({}),
+  get dataTable() { return process.env.DATA_TABLE_NAME; },
+  get creditTable() { return process.env.CREDIT_TABLE_NAME; },
+  get configSet() { return process.env.EMAIL_CONFIG_SET; },
+  planOf: (owner) => planOf(owner),
+});
+
 export const handler = async (event) => {
   if (event?.lyrcloud === 'queue-release') return queues.release(event);
   const who = readToken(await platformSecret(), event?.token);
   if (!who) return { ok: false, status: 401, error: 'This function’s storage token isn’t valid. Deploy it again.' };
   try {
     if (event.op === 'secrets.get') return { ok: true, result: await secretsFor(who) };
+    if (event.op === 'email.send') return { ok: true, result: await email.send(who.owner, event.message) };
     if (event.op === 'queue.send') return { ok: true, result: await queues.send(who.owner, event.store, event.messages) };
     if (event.op === 'queue.retry') return { ok: true, result: await queues.retry(who, event.store, event.items) };
     return { ok: true, result: await performAny(who.owner, event) };

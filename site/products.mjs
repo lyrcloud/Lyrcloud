@@ -159,6 +159,38 @@ export default {
 // $ lyrcloud queues replay emails`,
   },
   {
+    slug: 'email',
+    icon: '✉',
+    name: 'Email Sending',
+    group: 'Developer platform',
+    tagline: 'Send email from your own domain with one line of code.',
+    summary: 'Receipts, sign-in links and notifications from addresses at your domain, signed with DKIM so they reach the inbox. Send from Edge Functions, the API, the CLI or the dashboard, and pay only for what you send.',
+    features: [
+      ['Your domain, verified in minutes', 'Add a domain and Lyrcloud gives you three DNS records. On Lyrcloud DNS they are added for you.'],
+      ['One line in a function', 'Add <code>"email": "EMAIL"</code> to lyrcloud.json and call <code>env.EMAIL.send({ from, to, subject, html })</code>.'],
+      ['Lands in the inbox', 'Every message is DKIM-signed for your domain and sent over infrastructure with a strong reputation.'],
+      ['Reputation guard', 'Addresses that bounce or report spam are suppressed automatically, and sending pauses before a problem spreads.'],
+      ['Up to 50 recipients a message', 'To, Cc, Bcc and Reply-To, with text and HTML bodies.'],
+      ['Included in every plan', 'Launch: 2 domains, 3,000 emails a month. Scale: 10 domains, 50,000 a month. Enterprise: 50 domains, 500,000 a month. Past that, $1 per 1,000 from Lyrcloud credit.'],
+    ],
+    code: `// lyrcloud.json: "email": "EMAIL"
+export default {
+  async fetch(request, env) {
+    const { email } = await request.json();
+    await env.EMAIL.send({
+      from: 'Shop <orders@example.com>',
+      to: email,
+      subject: 'Your order is confirmed',
+      html: '<h1>Thanks!</h1><p>It ships tomorrow.</p>',
+    });
+    return new Response('ok');
+  },
+};
+
+// $ lyrcloud email add example.com
+// $ lyrcloud email send --from hi@example.com --to you@gmail.com --subject Hi --text Hello`,
+  },
+  {
     slug: 'zero-trust',
     icon: '🛡',
     name: 'Zero Trust Access',

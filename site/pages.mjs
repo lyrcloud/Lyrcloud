@@ -39,7 +39,7 @@ const plans = [
     price: '$0',
     period: '/month',
     blurb: 'For prototypes, personal sites, and early product launches.',
-    items: ['Global CDN', 'Managed TLS', 'Unmetered DDoS protection', '5 edge functions with secrets and rollback', '2 cron triggers per function (every 5 min)', '1 serverless SQL database (0.5 GB)', '5 queues, 100k messages a month', 'Community support'],
+    items: ['Global CDN', 'Managed TLS', 'Unmetered DDoS protection', '5 edge functions with secrets and rollback', '2 cron triggers per function (every 5 min)', '1 serverless SQL database (0.5 GB)', '5 queues, 100k messages a month', 'Email from your domain: 3,000 a month', 'Community support'],
     cta: ['/sign-up/?plan=launch', 'Start for free'],
   },
   {
@@ -47,7 +47,7 @@ const plans = [
     price: '$29',
     period: '/month',
     blurb: 'For growing businesses that need deeper observability and controls.',
-    items: ['Everything in Launch', 'Managed WAF rulesets', 'Image optimization', '50 edge functions, 10 cron triggers each (every minute)', '5 SQL databases, 5 GB, 3M DPU a month', '50 queues, 5M messages a month', 'Priority support'],
+    items: ['Everything in Launch', 'Managed WAF rulesets', 'Image optimization', '50 edge functions, 10 cron triggers each (every minute)', '5 SQL databases, 5 GB, 3M DPU a month', '50 queues, 5M messages a month', '50,000 emails a month', 'Priority support'],
     cta: ['/sign-up/?plan=scale', 'Choose Scale'],
     highlighted: true,
   },
@@ -55,7 +55,7 @@ const plans = [
     name: 'Enterprise',
     price: 'Custom',
     blurb: 'For mission-critical platforms with compliance and dedicated success needs.',
-    items: ['Everything in Scale', '250 queues, 50M messages a month', 'Private edge networking', '100% uptime SLA', 'Bot management', 'Dedicated onboarding'],
+    items: ['Everything in Scale', '250 queues, 50M messages a month', '500,000 emails a month', 'Private edge networking', '100% uptime SLA', 'Bot management', 'Dedicated onboarding'],
     cta: ['/contact/', 'Contact sales'],
   },
 ];
@@ -88,7 +88,7 @@ const home = {
     <main>
       <section id="top" class="hero section-grid">
         <div class="hero-copy">
-          <a class="eyebrow announce" href="/products/queues/"><span class="announce-tag">New</span> Queues for background jobs, plus serverless Postgres and CI deploys <span aria-hidden="true">→</span></a>
+          <a class="eyebrow announce" href="/products/email/"><span class="announce-tag">New</span> Send email from your domain, plus queues and serverless Postgres <span aria-hidden="true">→</span></a>
           <h1>Build, secure, and scale on <span class="text-gradient">one cloud</span>.</h1>
           <p class="hero-lede">Lyrcloud brings application delivery, edge compute, Zero Trust access, and AI workflow hosting into a single, elegant control plane for modern teams.</p>
           <div class="cta-row">
@@ -369,6 +369,7 @@ const cliCommands = [
   ['lyrcloud metrics [--range 24h]', 'Requests, errors and p50/p95 duration for 1h, 24h or 7d.'],
   ['lyrcloud db list|create|query|connect|delete', 'Serverless Postgres databases: create one, run SQL, or get a psql connection.'],
   ['lyrcloud queues list|send|dead|replay|purge', 'Queues for background jobs: send a test message, see failed messages and send them again.'],
+  ['lyrcloud email add|status|send', 'Send email from your own domain: add it, check its DNS records, send a message.'],
   ['lyrcloud tokens list|create|revoke', 'Deploy tokens for CI: set one as <code>LYRCLOUD_TOKEN</code> and <code>lyrcloud deploy</code> runs without a sign-in.'],
   ['lyrcloud whoami / logout', 'Show who you’re signed in as, or sign out on this computer.'],
   ['lyrcloud kv list|get|put|delete <ns>', 'Read and write a KV namespace your functions use.'],
@@ -595,6 +596,29 @@ await env.JOBS.sendBatch([{ body: 1 }, { body: 2 }]);`)}</code></pre>
 };
 // returning acks all; throwing retries the rest
 // lyrcloud queues dead jobs && lyrcloud queues replay jobs`)}</code></pre>
+        </div>
+      </section>
+
+      <section id="email" class="section">
+        <div class="section-heading compact">
+          <span class="eyebrow">Email</span>
+          <h2>Send email from your domain</h2>
+          <p>Add a domain, put three DNS records in place (automatic on Lyrcloud DNS), and send from any address at it. Bounces and spam reports are handled for you. Manage domains in the <a href="/dash/#/email">dashboard</a>.</p>
+        </div>
+        <div class="section-grid">
+          <pre class="snippet"><code>${escape(`lyrcloud email add example.com     # DKIM records to add
+lyrcloud email status example.com  # "verified" in minutes
+lyrcloud email send --from hi@example.com \\
+  --to you@gmail.com --subject Hi --text Hello`)}</code></pre>
+          <pre class="snippet"><code>${escape(`// lyrcloud.json: "email": "EMAIL"
+await env.EMAIL.send({
+  from: 'Shop <orders@example.com>',
+  to: ['ana@example.com'],
+  bcc: 'archive@example.com',
+  subject: 'Your receipt',
+  text: 'Thanks for your order.',
+  html: '<p>Thanks for your order.</p>',
+});`)}</code></pre>
         </div>
       </section>
 

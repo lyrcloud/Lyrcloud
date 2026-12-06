@@ -50,6 +50,14 @@
 //   POST   /queues/{name}/replay         send the dead letters again
 //   DELETE /queues/{name}/dead           drop the dead letters
 //
+// Email sending (email.mjs, email-service.mjs; also env.EMAIL.send() in functions):
+//   GET    /email                        sending domains, this month's and today's emails, any pause
+//   PUT    /email/domains/{domain}       add a sending domain -> the DNS records that prove it
+//   GET    /email/domains/{domain}       its status (checks SES again)
+//   DELETE /email/domains/{domain}       stop sending from it
+//   POST   /email/send                   { from, to, cc?, bcc?, replyTo?, subject, text?, html? }
+//   DELETE /email/pause                  { userId } staff: lift a bounce/complaint pause
+//
 // Lyrcloud Access (access.mjs):
 //   POST /access/grant              { to } from www.lyrcloud.com/access/: checks the signed-in visitor
 //                                   against the function's allow-list, logs it, returns the ticket URL
@@ -132,6 +140,9 @@ import {
 } from './apps.mjs';
 import { createDbRoutes } from './db-routes.mjs';
 import { createQueueService } from './queue-service.mjs';
+import { createEmailService } from './email-service.mjs';
+import { Route53Client } from '@aws-sdk/client-route-53';
+import { SESv2Client } from '@aws-sdk/client-sesv2';
 import { cleanConsumers } from './queues.mjs';
 import { engine as dbEngine } from './db-lazy.mjs';
 import { labelError, MAX_TOKENS, newToken, parseToken, secretMatches, tokenKey, tokenMayCall, tokensPk } from './tokens.mjs';
@@ -187,6 +198,13 @@ export const queues = createQueueService({
   ddb, lambda, scheduler, dataTable: DATA_TABLE, scheduleGroup: SCHEDULE_GROUP, schedulerRoleArn: SCHEDULER_ROLE_ARN,
   platformArn: EXEC_ROLE_ARN && PLATFORM_FUNCTION ? `arn:aws:lambda:${env.AWS_REGION}:${EXEC_ROLE_ARN.split(':')[4]}:function:${PLATFORM_FUNCTION}` : null,
   secret: () => platformSecret(), planOf: (owner) => planOfOwner(owner), functionName: (fn) => lambdaName(fn),
+});
+// Email sending (email-service.mjs): sending domains, /email routes, and SES bounce/complaint events.
+export const ses = new SESv2Client({});
+export const route53 = new Route53Client({});
+export const email = createEmailService({
+  ddb, ses, route53, dataTable: DATA_TABLE, domainsTable: DOMAINS_TABLE, creditTable: env.CREDIT_TABLE_NAME, configSet: env.EMAIL_CONFIG_SET,
+  planOf: (owner) => planOfOwner(owner), isStaff,
 });
 const getItem = async (key, table = TABLE) => (await ddb.send(new GetCommand({ TableName: table, Key: key }))).Item;
 const isConditionFailure = (err) => err?.name === 'ConditionalCheckFailedException';
@@ -500,7 +518,7 @@ function checkUpload(body, who) {
   if (mainProblem) return error(400, mainProblem);
   const [vars, varsProblem] = cleanVars(body.vars);
   if (varsProblem) return error(400, varsProblem);
-  const [bindings, bindingsProblem] = cleanBindings({ kv: body.kv, buckets: body.buckets, ai: body.ai, databases: body.databases, queues: body.queues }, vars);
+  const [bindings, bindingsProblem] = cleanBindings({ kv: body.kv, buckets: body.buckets, ai: body.ai, databases: body.databases, queues: body.queues, email: body.email }, vars);
   if (bindingsProblem) return error(400, bindingsProblem);
   const [consumers, consumersProblem] = cleanConsumers(body.queues);
   if (consumersProblem) return error(400, consumersProblem);
@@ -1134,6 +1152,7 @@ async function planOfOwner(userId) {
 
 export const handler = async (event) => {
   if (event.task === 'db-meter') return databases.meter({ planOf: planOfOwner });
+  if (event.source === 'aws.ses') return email.onEvent(event);
   if (event.task === 'renew-certificate' || event.source === 'aws.events') {
     const cert = await ensureCertificate({ force: event.force === true });
     const domainsRemoved = DATA_TABLE ? await cleanupDomains() : 0;
@@ -1152,6 +1171,7 @@ export const handler = async (event) => {
     if (path.startsWith('/ai/')) return await aiRoutes(event, method, path, who);
     if (path === '/databases' || path.startsWith('/databases/')) return await databases.routes(event, method, path, who);
     if (path === '/queues' || path.startsWith('/queues/')) return await queues.routes(event, method, path, who, { json, error, parseJson });
+    if (path === '/email' || path.startsWith('/email/')) return await email.routes(event, method, path, who, { json, error, parseJson });
     if (path === '/access/grant' && method === 'POST') return await grantAccess(event, who);
     return error(404, 'not_found');
   } catch (err) {

@@ -34,6 +34,8 @@ const call = (request) => {
     return api('POST', request.op === 'ai.run' ? '/ai/run' : '/ai/embed', { body: { model: request.model, input: request.input, options: request.options } });
   }
   if (request.op === 'db.query') return api('POST', `/databases/${encodeURIComponent(request.store)}/query`, { body: { sql: request.sql, params: request.params } });
+  // Email is really sent (there's no local mail server), through the API as you.
+  if (request.op === 'email.send') return api('POST', '/email/send', { body: request.message });
   if (request.op === 'queue.send') return sendLocal(request);
   if (request.op === 'queue.retry') return retryLocal(request);
   return local(request);

@@ -162,6 +162,18 @@ Resources:
               - Effect: Allow
                 Action: dsql:DbConnectAdmin
                 Resource: !Sub 'arn:aws:dsql:${AWS::Region}:${AWS::AccountId}:cluster/*'
+              # Email: env.EMAIL.send() from verified domains (the code checks the sender owns the domain).
+              - Effect: Allow
+                Action: ses:SendEmail
+                Resource:
+                  - !Sub 'arn:aws:ses:${AWS::Region}:${AWS::AccountId}:identity/*'
+                  - !Sub 'arn:aws:ses:${AWS::Region}:${AWS::AccountId}:configuration-set/${EmailConfigSet}'
+              - Effect: Allow
+                Action: dynamodb:UpdateItem
+                Resource: !Sub 'arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${CreditTableName}'
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['credit#*']
               # Queues: deliver to consumer functions, and schedule delayed batches (released back to this function).
               - Effect: Allow
                 Action: lambda:InvokeFunction
@@ -196,6 +208,8 @@ Resources:
           SCHEDULE_GROUP: !Ref ScheduleGroup
           SCHEDULER_ROLE_ARN: !GetAtt SchedulerRole.Arn
           PLATFORM_FUNCTION_ARN: !Sub 'arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:lyrcloud-functions-platform'
+          CREDIT_TABLE_NAME: !Ref CreditTableName
+          EMAIL_CONFIG_SET: !Ref EmailConfigSet
       Code:
         S3Bucket: !Ref ArtifactsBucketName
         S3Key: !Ref LambdaCodeS3Key
@@ -335,10 +349,75 @@ Resources:
                 Condition:
                   ForAllValues:StringLike:
                     dynamodb:LeadingKeys: ['credit#*']
+              # Email sending: sending domains as SES identities, and their DKIM records on Lyrcloud DNS zones.
+              - Effect: Allow
+                Action: [ses:CreateEmailIdentity, ses:GetEmailIdentity, ses:TagResource, ses:SendEmail]
+                Resource:
+                  - !Sub 'arn:aws:ses:${AWS::Region}:${AWS::AccountId}:identity/*'
+                  - !Sub 'arn:aws:ses:${AWS::Region}:${AWS::AccountId}:configuration-set/${EmailConfigSet}'
+              - Effect: Allow
+                Action: route53:ChangeResourceRecordSets
+                Resource: 'arn:aws:route53:::hostedzone/*'
+                Condition:
+                  ForAllValues:StringEquals:
+                    route53:ChangeResourceRecordSetsRecordTypes: [CNAME]
+                  ForAllValues:StringLike:
+                    route53:ChangeResourceRecordSetsNormalizedRecordNames: ['*._domainkey.*']
+              - Effect: Allow
+                Action: dynamodb:GetItem
+                Resource: !Sub 'arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${DomainsTableName}'
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['site#*']
               # Metrics in the dashboard (AWS/Lambda requests, errors, duration).
               - Effect: Allow
                 Action: cloudwatch:GetMetricData
                 Resource: '*'
+
+  # ---------------------------------------------------------------- email sending
+
+  # Every customer email goes through this configuration set, so bounces and complaints reach the API
+  # (through the default event bus), which pauses sending for accounts that hurt deliverability.
+  EmailConfigSet:
+    Type: AWS::SES::ConfigurationSet
+    Properties:
+      Name: lyrcloud-functions-email
+      SendingOptions: { SendingEnabled: true }
+      ReputationOptions: { ReputationMetricsEnabled: true }
+
+  EmailEventDestination:
+    Type: AWS::SES::ConfigurationSetEventDestination
+    Properties:
+      ConfigurationSetName: !Ref EmailConfigSet
+      EventDestination:
+        Name: bounces-and-complaints
+        Enabled: true
+        MatchingEventTypes: [bounce, complaint]
+        EventBridgeDestination:
+          EventBusArn: !Sub 'arn:aws:events:${AWS::Region}:${AWS::AccountId}:event-bus/default'
+
+  EmailEvents:
+    Type: AWS::Events::Rule
+    Properties:
+      Description: Lyrcloud email bounces and complaints, counted per account.
+      EventPattern:
+        source: [aws.ses]
+        detail-type: [Email Bounced, Email Complaint Received]
+        detail:
+          mail:
+            tags:
+              lyr_owner: [{ exists: true }]
+      Targets:
+        - Arn: !GetAtt ApiFunction.Arn
+          Id: api
+
+  EmailEventsPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref ApiFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt EmailEvents.Arn
 
   # ---------------------------------------------------------------- cron triggers
 
@@ -399,6 +478,7 @@ Resources:
           DB_GLOBAL_CAP: !Ref DbGlobalCap
           SCHEDULE_GROUP: !Ref ScheduleGroup
           SCHEDULER_ROLE_ARN: !GetAtt SchedulerRole.Arn
+          EMAIL_CONFIG_SET: !Ref EmailConfigSet
       Code:
         S3Bucket: !Ref ArtifactsBucketName
         S3Key: !Ref LambdaCodeS3Key
@@ -509,6 +589,21 @@ Resources:
   QueueDeleteRoute:
     Type: AWS::ApiGatewayV2::Route
     Properties: { ApiId: !Ref ControlApi, RouteKey: 'DELETE /queues/{proxy+}', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
+  EmailOverviewRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref ControlApi, RouteKey: 'GET /email', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
+  EmailGetRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref ControlApi, RouteKey: 'GET /email/{proxy+}', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
+  EmailPutRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref ControlApi, RouteKey: 'PUT /email/{proxy+}', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
+  EmailPostRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref ControlApi, RouteKey: 'POST /email/{proxy+}', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
+  EmailDeleteRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref ControlApi, RouteKey: 'DELETE /email/{proxy+}', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
   AdminRoute:
     Type: AWS::ApiGatewayV2::Route
     Properties: { ApiId: !Ref ControlApi, RouteKey: 'GET /admin/{proxy+}', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }

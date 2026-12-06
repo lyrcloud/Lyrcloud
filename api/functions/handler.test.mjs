@@ -93,6 +93,7 @@ DynamoDBDocumentClient.prototype.send = async function send(command) {
     const values = input.ExpressionAttributeValues;
     const item = structuredClone(t.get(k(input.Key)) || { ...input.Key });
     if (input.ConditionExpression === 'cents >= :c' && !((item.cents || 0) >= values[':c'])) throw awsError('ConditionalCheckFailedException');
+    if (input.ConditionExpression === 'attribute_not_exists(sent) OR sent <= :room' && item.sent !== undefined && !(item.sent <= values[':room'])) throw awsError('ConditionalCheckFailedException');
     if (input.ConditionExpression === 'attribute_not_exists(messages) OR messages <= :room' && item.messages !== undefined && !(item.messages <= values[':room'])) throw awsError('ConditionalCheckFailedException');
     const set = /SET (.+?)(?: ADD|$)/.exec(input.UpdateExpression)?.[1] || '';
     for (const part of set.split(',').map((p) => p.trim()).filter(Boolean)) {
@@ -694,4 +695,121 @@ test('queues: suspend holds messages until resume; delete frees the queue; month
   // At most 5 queues on Launch.
   for (const n of ['a', 'b', 'c', 'd']) await call('PUT', `/queues/${n}`);
   assert.equal(parse(await call('PUT', '/queues/e')).status, 403);
+});
+
+// ---------------------------------------------------------------- email sending
+
+const { SESv2Client } = await import('@aws-sdk/client-sesv2');
+const { Route53Client } = await import('@aws-sdk/client-route-53');
+let identities; // domain -> { verified, tokens }
+let sentMail;
+let dnsChanges;
+SESv2Client.prototype.send = async function send(command) {
+  const name = command.constructor.name;
+  const input = command.input;
+  if (name === 'CreateEmailIdentityCommand') {
+    if (identities.has(input.EmailIdentity)) throw awsError('AlreadyExistsException');
+    identities.set(input.EmailIdentity, { verified: false, tokens: ['tok1', 'tok2', 'tok3'] });
+    return {};
+  }
+  if (name === 'GetEmailIdentityCommand') {
+    const id = identities.get(input.EmailIdentity);
+    if (!id) throw awsError('NotFoundException');
+    return { VerifiedForSendingStatus: id.verified, DkimAttributes: { Status: id.verified ? 'SUCCESS' : 'PENDING', Tokens: id.tokens } };
+  }
+  if (name === 'SendEmailCommand') { sentMail.push(input); return { MessageId: `m${sentMail.length}` }; }
+  throw new Error(`unexpected ${name}`);
+};
+Route53Client.prototype.send = async function send(command) {
+  dnsChanges.push(command.input);
+  return {};
+};
+beforeEach(() => {
+  identities = new Map();
+  sentMail = [];
+  dnsChanges = [];
+});
+
+test('email: add a domain, verify it, send from a function, and stay within the plan', async () => {
+  assert.equal(parse(await call('PUT', '/email/domains/lyrcloud.com')).status, 400);
+  const added = parse(await call('PUT', '/email/domains/example.com'));
+  assert.equal(added.domain.status, 'pending');
+  assert.equal(added.domain.dnsManaged, false);
+  assert.deepEqual(added.domain.records.map((r) => r.name), ['tok1._domainkey.example.com', 'tok2._domainkey.example.com', 'tok3._domainkey.example.com', '_dmarc.example.com']);
+  assert.equal(parse(await call('PUT', '/email/domains/example.com', { user: 'u2' })).status, 409, 'one account per domain');
+
+  const message = { from: 'Shop <hello@example.com>', to: 'ana@x.io', subject: 'Welcome', text: 'Hi Ana' };
+  assert.equal(parse(await call('POST', '/email/send', { body: message })).status, 409, 'not verified yet');
+  identities.get('example.com').verified = true;
+  assert.equal(parse(await call('GET', '/email/domains/example.com')).domain.status, 'verified');
+
+  await call('PUT', '/functions/shop', { body: { code: code(), email: 'EMAIL' } });
+  assert.deepEqual(JSON.parse(lambdas.get('lyrfn-shop').env.LYR_BINDINGS), [{ binding: 'EMAIL', type: 'email', name: 'email' }]);
+  const out = await platform('shop', { op: 'email.send', message });
+  assert.deepEqual(out, { ok: true, result: { id: 'm1', recipients: 1 } });
+  assert.equal(sentMail[0].FromEmailAddress, '"Shop" <hello@example.com>');
+  assert.deepEqual(sentMail[0].EmailTags, [{ Name: 'lyr_owner', Value: 'u1' }]);
+  assert.equal((await platform('shop', { op: 'email.send', message: { ...message, from: 'x@other.com' } })).status, 403);
+  assert.equal(parse(await call('POST', '/email/send', { user: 'u2', body: message })).status, 403, 'someone else’s domain');
+
+  const overview = parse(await call('GET', '/email'));
+  assert.equal(overview.usage.sent, 1);
+  assert.equal(overview.usage.today, 1);
+  assert.equal(overview.usage.limits.monthly, 3000);
+
+  // Daily cap.
+  const day = new Date().toISOString().slice(0, 10);
+  table('data').set(`emailday#u1|${day}`, { pk: 'emailday#u1', sk: day, sent: 200 });
+  assert.equal(parse(await call('POST', '/email/send', { body: message })).status, 429);
+  table('data').delete(`emailday#u1|${day}`);
+
+  // Past the month's allowance: $1 per 1,000 from credit, refused (and not counted) without it.
+  const month = new Date().toISOString().slice(0, 7);
+  table('data').set(`emailusage#u1|${month}`, { pk: 'emailusage#u1', sk: month, sent: 3000 });
+  assert.equal(parse(await call('POST', '/email/send', { body: message })).status, 402);
+  assert.equal(table('data').get(`emailusage#u1|${month}`).sent, 3000);
+  table('credit').set('credit#u1|credit', { pk: 'credit#u1', sk: 'credit', cents: 500 });
+  assert.equal(parse(await call('POST', '/email/send', { body: message })).status, 200);
+  assert.equal(table('credit').get('credit#u1|credit').cents, 499);
+  assert.equal(parse(await call('POST', '/email/send', { body: message })).status, 200);
+  assert.equal(table('credit').get('credit#u1|credit').cents, 499, 'one cent covers ten');
+
+  assert.equal(parse(await call('DELETE', '/email/domains/example.com')).status, 200);
+  assert.equal(parse(await call('POST', '/email/send', { body: message })).status, 403);
+  assert.equal(parse(await call('PUT', '/email/domains/example.com', { user: 'u2' })).status, 409, 'the SES identity stays its owner’s');
+  assert.equal(parse(await call('PUT', '/email/domains/example.com')).domain.status, 'verified', 'the owner can add it back');
+});
+
+test('email: Lyrcloud DNS gets DKIM records automatically; other accounts’ and existing identities are refused', async () => {
+  table('domains').set('site#shop.io|site', { pk: 'site#shop.io', sk: 'site', domain: 'shop.io', ownerId: 'u1', zoneId: 'Z1' });
+  const added = parse(await call('PUT', '/email/domains/shop.io'));
+  assert.equal(added.domain.dnsManaged, true);
+  assert.equal(dnsChanges[0].HostedZoneId, 'Z1');
+  assert.deepEqual(dnsChanges[0].ChangeBatch.Changes.map((c) => [c.Action, c.ResourceRecordSet.Type, c.ResourceRecordSet.Name]), [
+    ['UPSERT', 'CNAME', 'tok1._domainkey.shop.io'], ['UPSERT', 'CNAME', 'tok2._domainkey.shop.io'], ['UPSERT', 'CNAME', 'tok3._domainkey.shop.io'],
+  ]);
+  assert.equal(parse(await call('PUT', '/email/domains/shop.io', { user: 'u2' })).status, 409);
+  table('domains').set('site#theirs.io|site', { pk: 'site#theirs.io', sk: 'site', domain: 'theirs.io', ownerId: 'u2', zoneId: 'Z2' });
+  assert.equal(parse(await call('PUT', '/email/domains/theirs.io')).status, 409);
+  identities.set('internal.io', { verified: true, tokens: [] });
+  assert.equal(parse(await call('PUT', '/email/domains/internal.io')).status, 409, 'an identity Lyrcloud already has isn’t handed out');
+  // Launch includes 2 sending domains.
+  parse(await call('PUT', '/email/domains/two.io'));
+  assert.equal(parse(await call('PUT', '/email/domains/three.io')).status, 403);
+});
+
+test('email: bounces and complaints pause sending', async () => {
+  parse(await call('PUT', '/email/domains/example.com'));
+  identities.get('example.com').verified = true;
+  const month = new Date().toISOString().slice(0, 7);
+  table('data').set(`emailusage#u1|${month}`, { pk: 'emailusage#u1', sk: month, sent: 100 });
+  const bounce = { source: 'aws.ses', 'detail-type': 'Email Bounced', detail: { eventType: 'Bounce', bounce: { bounceType: 'Permanent' }, mail: { timestamp: new Date().toISOString(), tags: { lyr_owner: ['u1'] } } } };
+  assert.deepEqual(await handler({ ...bounce, detail: { ...bounce.detail, bounce: { bounceType: 'Transient' } } }), { counted: false });
+  for (let i = 0; i < 5; i += 1) assert.equal((await handler(bounce)).paused, false);
+  assert.equal((await handler(bounce)).paused, true, '6 of 100 bounced');
+  const res = parse(await call('POST', '/email/send', { body: { from: 'a@example.com', to: 'b@x.io', subject: 's', text: 't' } }));
+  assert.equal(res.status, 403);
+  assert.match(res.error, /paused/);
+  assert.ok(parse(await call('GET', '/email')).paused.reason);
+  assert.equal(parse(await call('DELETE', '/email/pause', { body: { userId: 'u1' } })).status, 403, 'only staff lift a pause');
 });

@@ -312,13 +312,26 @@ export class Queue {
   }
 }
 
+// env.EMAIL: send email from one of your verified sending domains (lyrcloud.json "email": "EMAIL").
+//   await env.EMAIL.send({ from: 'Shop <hello@example.com>', to: 'ana@example.com', subject: 'Hi', text: 'Hello', html: '<p>Hello</p>' })
+//   -> { id, recipients }
+export class Email {
+  #call;
+  constructor(call) {
+    this.#call = call;
+  }
+  send(message) {
+    return this.#call({ op: 'email.send', message });
+  }
+}
+
 // Builds `env`: the variables plus one binding object per entry in `bindings` ([{ binding, type, name }]).
 // Secrets (set with `lyrcloud secrets set`) come after the variables, so a secret wins over a var of the same name.
 export function makeEnv(vars, bindings, call, secrets = {}) {
   const env = { ...vars, ...secrets };
   for (const { binding, type, name } of bindings || []) {
     env[binding] = type === 'kv' ? new KVNamespace(name, call) : type === 'ai' ? new AI(call) : type === 'db' ? new Database(name, call)
-      : type === 'queue' ? new Queue(name, call) : new Bucket(name, call);
+      : type === 'queue' ? new Queue(name, call) : type === 'email' ? new Email(call) : new Bucket(name, call);
   }
   return Object.freeze(env);
 }

@@ -165,6 +165,29 @@ Returning from `queue()` acknowledges every message; throwing retries the ones n
 
 Launch includes 5 queues and 100k messages a month, Scale 50 and 5M, Enterprise 250 and 50M.
 
+## Email
+
+Send email from your own domain: receipts, sign-in links, notifications.
+
+```sh
+lyrcloud email add example.com      # prints the DKIM records (added for you if the domain is on Lyrcloud DNS)
+lyrcloud email status example.com   # "verified" once SES sees them, usually within minutes
+```
+
+Add `"email": "EMAIL"` to lyrcloud.json:
+
+```js
+await env.EMAIL.send({
+  from: 'Shop <orders@example.com>',
+  to: 'ana@example.com',
+  subject: 'Your order',
+  text: 'Thanks! It ships tomorrow.',
+  html: '<p>Thanks! It ships <b>tomorrow</b>.</p>',
+});
+```
+
+Up to 50 recipients a message (`to`, `cc`, `bcc`). Launch includes 3,000 emails a month (200 a day), Scale 50,000 (10,000 a day), Enterprise 500,000; past the monthly allowance it's $1 per 1,000 from Lyrcloud credit. Addresses that bounce or complain are suppressed, and sending pauses if more than 5% of a month's emails bounce or 0.3% are marked as spam. In `lyrcloud dev`, emails are really sent.
+
 ## Deploying from CI
 
 Make a deploy token for one function and keep it as a CI secret:
@@ -203,6 +226,7 @@ A token can deploy, roll back, and read status, releases and logs of its functio
   "crons": ["0 * * * *"],
   "databases": { "DB": "shop-db" },
   "queues": { "producers": { "JOBS": "jobs" }, "consumers": ["jobs"] },
+  "email": "EMAIL",
   "exclude": ["fixtures"]
 }
 ```
@@ -228,6 +252,7 @@ A token can deploy, roll back, and read status, releases and logs of its functio
 | `lyrcloud metrics [--range 24h]` | Requests, errors, p50 and p95 duration |
 | `lyrcloud db list\|create\|query\|connect\|delete` | Serverless Postgres databases |
 | `lyrcloud queues list\|create\|send\|dead\|replay\|purge\|delete` | Queues for background jobs |
+| `lyrcloud email list\|add\|status\|remove\|send` | Send email from your own domains |
 | `lyrcloud tokens list\|create\|revoke` | Deploy tokens for CI (`LYRCLOUD_TOKEN`) |
 
 ## .lyr addresses

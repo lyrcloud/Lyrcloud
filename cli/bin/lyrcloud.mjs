@@ -58,6 +58,13 @@ ${bold('Queues')} ${dim('(background jobs)')}
   queues purge <name> [--yes]      Drop the dead letters
   queues delete <name> [--yes]     Delete a queue no function consumes
 
+${bold('Email')} ${dim('(send from your domain)')}
+  email list                       Sending domains, this month's emails and any pause
+  email add <domain>               Add a sending domain and print the DNS records that prove it
+  email status <domain>            Check whether SES sees the records yet
+  email remove <domain>            Stop sending from a domain
+  email send --from a@x --to b@y --subject s [--text t] [--html h]   Send one message
+
 ${bold('CI')}
   tokens list [name]               Deploy tokens for a function
   tokens create [--label l] [--name n]   Make a token for CI (shown once); set it as LYRCLOUD_TOKEN
@@ -100,7 +107,7 @@ function parseArgs(argv) {
   const positional = [];
   const flags = {};
   const aliases = { f: 'follow', y: 'yes', p: 'port', h: 'help', v: 'version', n: 'name' };
-  const valued = new Set(['port', 'since', 'name', 'prefix', 'ttl', 'file', 'out', 'type', 'system', 'max-tokens', 'month', 'path', 'range', 'message', 'label']);
+  const valued = new Set(['port', 'since', 'name', 'prefix', 'ttl', 'file', 'out', 'type', 'system', 'max-tokens', 'month', 'path', 'range', 'message', 'label', 'delay', 'from', 'to', 'subject', 'text', 'html', 'cc', 'reply-to']);
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--') {
@@ -285,7 +292,7 @@ async function deploy(_, flags) {
   }
   console.log(dim(`Uploading ${files.length} file${files.length === 1 ? '' : 's'} (${formatBytes(projectSize(files))}, ${formatBytes(zip.length)} zipped)…`));
   const started = Date.now();
-  const { function: fn } = await api('PUT', `/functions/${name}`, { body: { code: zip.toString('base64'), main: config.main, vars: config.vars || {}, kv: config.kv, buckets: config.buckets, ai: config.ai, databases: config.databases, queues: config.queues, access: config.access, security: config.security, assets: config.assets, crons: config.crons, message: typeof flags.message === 'string' ? flags.message : undefined } });
+  const { function: fn } = await api('PUT', `/functions/${name}`, { body: { code: zip.toString('base64'), main: config.main, vars: config.vars || {}, kv: config.kv, buckets: config.buckets, ai: config.ai, databases: config.databases, queues: config.queues, email: config.email, access: config.access, security: config.security, assets: config.assets, crons: config.crons, message: typeof flags.message === 'string' ? flags.message : undefined } });
   ok(`Deployed ${bold(name)} ${dim(`in ${((Date.now() - started) / 1000).toFixed(1)}s`)}`);
   console.log(`  ${cyan(fn.url)}`);
   if (fn.access) {
@@ -862,7 +869,60 @@ async function queuesCommand([action, name, ...rest], flags) {
   throw new UsageError('Usage: lyrcloud queues list|create|send|dead|replay|purge|delete');
 }
 
-const COMMANDS = { login, logout, whoami, init, dev, deploy, list, ls: list, logs, tail: logs, delete: remove, rm: remove, storage, kv: kvCommand, bucket: bucketCommand, buckets: bucketCommand, ai: aiCommand, access: accessCommand, security: securityCommand, cache: cacheCommand, status, info: status, secrets: secretsCommand, secret: secretsCommand, releases: releasesCommand, rollback: rollbackCommand, suspend: suspendCommand, resume: resumeCommand, metrics: metricsCommand, tokens: tokensCommand, token: tokensCommand, db: dbCommand, database: dbCommand, databases: dbCommand, queues: queuesCommand, queue: queuesCommand };
+function printDomain(d) {
+  const color = d.status === 'verified' ? green : d.status === 'failed' ? red : yellow;
+  console.log(`${bold(d.domain)}  ${color(d.status)}${d.dnsManaged ? dim('  · DNS records added on Lyrcloud DNS') : ''}`);
+  if (d.status !== 'verified') {
+    console.log(dim(d.dnsManaged ? '\n  SES usually sees the records within a few minutes.' : '\n  Add these records at your DNS provider:'));
+    if (!d.dnsManaged) table(d.records.map((r) => [r.type, r.name, r.value, r.optional ? dim('recommended') : '']), ['TYPE', 'NAME', 'VALUE', '']);
+  }
+}
+
+async function emailCommand([action, domain], flags) {
+  if (!action || action === 'list' || action === 'ls') {
+    const { domains, usage, paused, plan } = await api('GET', '/email');
+    if (paused) warn(`Sending is paused: ${paused.reason} Contact support to start again.`);
+    if (domains.length) {
+      table(domains.map((d) => [d.domain, d.status === 'verified' ? green(d.status) : d.status === 'failed' ? red(d.status) : yellow(d.status), d.dnsManaged ? 'Lyrcloud DNS' : dim('your DNS'), relativeTime(d.createdAt)]), ['DOMAIN', 'STATUS', 'DNS', 'ADDED']);
+    } else {
+      console.log(`No sending domains yet. Add one with ${bold('lyrcloud email add example.com')}.`);
+    }
+    const l = usage.limits;
+    console.log(dim(`\n${domains.length} of ${l.domains} domains on the ${plan} plan · ${usage.month}: ${compactNumber(usage.sent)} of ${compactNumber(l.monthly)} emails · today ${usage.today} of ${compactNumber(l.daily)}`));
+    console.log(dim(`Past the monthly allowance: $1 per 1,000 from Lyrcloud credit${usage.overCents ? ` (${money(usage.overCents)} so far)` : ''}.`));
+    return;
+  }
+  if (action === 'send') {
+    const message = { from: flags.from, to: flags.to, subject: flags.subject, text: typeof flags.text === 'string' ? flags.text : undefined, html: typeof flags.html === 'string' ? flags.html : undefined };
+    if (typeof flags.cc === 'string') message.cc = flags.cc;
+    if (typeof flags['reply-to'] === 'string') message.replyTo = flags['reply-to'];
+    if (!message.from || !message.to || !message.subject || (!message.text && !message.html)) throw new UsageError('Usage: lyrcloud email send --from you@yourdomain.com --to them@example.com --subject "Hi" --text "Hello"');
+    const out = await api('POST', '/email/send', { body: message });
+    ok(`Sent to ${out.recipients} recipient${out.recipients === 1 ? '' : 's'} (${dim(out.id)}).`);
+    return;
+  }
+  need(domain, `email ${action} <domain>`);
+  if (action === 'add') {
+    const { domain: d } = await api('PUT', `/email/domains/${enc(domain)}`);
+    printDomain(d);
+    if (d.status !== 'verified') console.log(dim(`\nCheck with lyrcloud email status ${d.domain}. Then add "email": "EMAIL" to ${CONFIG_FILE} and call env.EMAIL.send().`));
+    return;
+  }
+  if (action === 'status') {
+    const { domain: d } = await api('GET', `/email/domains/${enc(domain)}`);
+    printDomain(d);
+    if (d.status === 'verified') console.log(dim(`\nReady. Send from any address @${d.domain} with env.EMAIL.send() or lyrcloud email send.`));
+    return;
+  }
+  if (action === 'remove' || action === 'rm' || action === 'delete') {
+    await api('DELETE', `/email/domains/${enc(domain)}`);
+    ok(`${bold(domain)} can no longer send email through Lyrcloud.`);
+    return;
+  }
+  throw new UsageError('Usage: lyrcloud email list|add|status|remove|send');
+}
+
+const COMMANDS = { login, logout, whoami, init, dev, deploy, list, ls: list, logs, tail: logs, delete: remove, rm: remove, storage, kv: kvCommand, bucket: bucketCommand, buckets: bucketCommand, ai: aiCommand, access: accessCommand, security: securityCommand, cache: cacheCommand, status, info: status, secrets: secretsCommand, secret: secretsCommand, releases: releasesCommand, rollback: rollbackCommand, suspend: suspendCommand, resume: resumeCommand, metrics: metricsCommand, tokens: tokensCommand, token: tokensCommand, db: dbCommand, database: dbCommand, databases: dbCommand, queues: queuesCommand, queue: queuesCommand, email: emailCommand, mail: emailCommand };
 
 // ---------------------------------------------------------------- main
 

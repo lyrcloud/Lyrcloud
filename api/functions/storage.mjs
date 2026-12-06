@@ -40,13 +40,19 @@ const BINDING_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 
 // lyrcloud.json "kv": { BINDING: "namespace" } and "buckets": { BINDING: "bucket" } ->
 // [{ binding, type, name }], or a problem. `vars` names can't be reused.
-export function cleanBindings({ kv, buckets, ai, databases, queues } = {}, vars = {}) {
+export function cleanBindings({ kv, buckets, ai, databases, queues, email } = {}, vars = {}) {
   const out = [];
   // "ai": "AI" puts the AI Gateway on env.AI.
   if (ai !== undefined && ai !== null) {
     if (typeof ai !== 'string' || !BINDING_RE.test(ai)) return [null, '"ai" must be a binding name, such as "AI".'];
     if (ai in vars) return [null, `${ai} is used twice. Each binding and variable needs its own name.`];
     out.push({ binding: ai, type: 'ai', name: 'ai' });
+  }
+  // "email": "EMAIL" puts Lyrcloud Email sending on env.EMAIL.
+  if (email !== undefined && email !== null) {
+    if (typeof email !== 'string' || !BINDING_RE.test(email)) return [null, '"email" must be a binding name, such as "EMAIL".'];
+    if (email in vars || out.some((item) => item.binding === email)) return [null, `${email} is used twice. Each binding and variable needs its own name.`];
+    out.push({ binding: email, type: 'email', name: 'email' });
   }
   for (const [type, map] of [['kv', kv], ['bucket', buckets]]) {
     if (map === undefined || map === null) continue;
