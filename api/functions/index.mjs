@@ -18,6 +18,13 @@
 //   POST   /functions/{name}/suspend          stop answering (and pause cron triggers) until resumed
 //   POST   /functions/{name}/resume
 //   GET    /functions/{name}/metrics          ?range=1h|24h|7d  requests, errors and duration
+//
+// Deploy tokens for CI (tokens.mjs):
+//   GET    /functions/{name}/tokens           the function's tokens (never the token itself)
+//   POST   /functions/{name}/tokens           { label? } -> { token } shown this once
+//   DELETE /functions/{name}/tokens/{id}      revoke
+//   PUT|GET|POST /ci/functions/{name}...      the same routes with `Authorization: Bearer lyr_…` instead of a
+//                                             sign-in (no JWT authorizer): deploy, status, releases, rollback, logs
 //   GET    /admin/functions            every function (staff)
 //
 // Storage (also reached from deployed functions through env bindings and platform.mjs):
@@ -113,6 +120,7 @@ import {
   secretsPk,
   secretValueError,
 } from './apps.mjs';
+import { labelError, MAX_TOKENS, newToken, parseToken, secretMatches, tokenKey, tokenMayCall, tokensPk } from './tokens.mjs';
 import { cleanSecurity } from './security.mjs';
 import { performAny, platformSecret } from './platform.mjs';
 import { cleanBindings, perform, signToken, StorageError } from './storage.mjs';
@@ -534,7 +542,7 @@ async function release(name, who, settings, code, { note = null, rollbackOf = nu
   };
   delete saved.lastError;
   await ddb.send(new PutCommand({ TableName: TABLE, Item: saved }));
-  await keepRelease(saved, code, { version, by: who.email, note, rollbackOf }).catch((err) => console.error('Couldn’t keep release', name, version, err));
+  await keepRelease(saved, code, { version, by: who.actor || who.email, note, rollbackOf }).catch((err) => console.error('Couldn’t keep release', name, version, err));
   return json(200, { function: publicFunction(saved), release: version });
 }
 
@@ -690,6 +698,84 @@ async function dropSecretsAndReleases(item) {
   if (OBJECTS_BUCKET) for (const r of await releasesOf(item)) await dropRelease(item, r.version);
 }
 
+// ---------------------------------------------------------------- deploy tokens
+
+async function tokensOf(item) {
+  if (!DATA_TABLE) return [];
+  const { Items = [] } = await ddb.send(new QueryCommand({
+    TableName: DATA_TABLE, KeyConditionExpression: 'pk = :pk', ExpressionAttributeValues: { ':pk': tokensPk(item.ownerId, item.name) },
+  }));
+  const rows = [];
+  for (const row of Items) {
+    const full = await getItem(tokenKey(row.sk), DATA_TABLE);
+    if (full) rows.push(full);
+  }
+  return rows.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+}
+
+const publicToken = (row) => ({ id: row.id, label: row.label || null, createdAt: row.createdAt, createdBy: row.createdBy || null, lastUsedAt: row.lastUsedAt || null });
+
+async function dropToken(item, id) {
+  await ddb.send(new DeleteCommand({ TableName: DATA_TABLE, Key: tokenKey(id) }));
+  await ddb.send(new DeleteCommand({ TableName: DATA_TABLE, Key: { pk: tokensPk(item.ownerId, item.name), sk: id } }));
+}
+
+async function dropTokens(item) {
+  for (const row of await tokensOf(item)) await dropToken(item, row.id);
+}
+
+async function tokenRoutes(event, method, item, id, who) {
+  if (who.viaToken) return error(403, 'Deploy tokens can’t manage tokens.');
+  if (item.ownerId !== who.userId && who.role !== 'superadmin') return error(403, 'Only the owner can manage this function’s deploy tokens.');
+  if (!DATA_TABLE) return error(503, 'Deploy tokens aren’t switched on.');
+  if (!id && method === 'GET') return json(200, { tokens: (await tokensOf(item)).map(publicToken), max: MAX_TOKENS });
+  if (!id && method === 'POST') {
+    const body = parseJson(event) || {};
+    const problem = labelError(body.label);
+    if (problem) return error(400, problem);
+    if ((await tokensOf(item)).length >= MAX_TOKENS) return error(403, `A function can have at most ${MAX_TOKENS} deploy tokens. Revoke one first.`);
+    const made = newToken();
+    const row = { ...tokenKey(made.id), id: made.id, hash: made.hash, owner: item.ownerId, fn: item.name, label: body.label || null, createdAt: now(), createdBy: who.email || null };
+    await ddb.send(new PutCommand({ TableName: DATA_TABLE, Item: row }));
+    await ddb.send(new PutCommand({ TableName: DATA_TABLE, Item: { pk: tokensPk(item.ownerId, item.name), sk: made.id, createdAt: row.createdAt } }));
+    return json(200, { token: made.token, ...publicToken(row) });
+  }
+  if (id && method === 'DELETE') {
+    const row = await getItem(tokenKey(id), DATA_TABLE);
+    if (!row || row.owner !== item.ownerId || row.fn !== item.name) return error(404, `${item.name} has no token ${id}.`);
+    await dropToken(item, id);
+    return json(200, { revoked: id });
+  }
+  return error(404, 'not_found');
+}
+
+// /ci/functions/<name>… with a deploy token: checked, then handled as the owner would be, within the
+// few actions tokens may take.
+async function ciRoutes(event, method, path) {
+  const header = event.headers?.authorization || event.headers?.Authorization || '';
+  const parsed = parseToken(header.replace(/^Bearer\s+/i, ''));
+  if (!parsed || !DATA_TABLE) return error(401, 'Send a deploy token as Authorization: Bearer lyr_…');
+  const row = await getItem(tokenKey(parsed.id), DATA_TABLE);
+  if (!row || !secretMatches(parsed.secret, row.hash)) return error(401, 'This deploy token isn’t valid or has been revoked.');
+  const inner = path.slice('/ci'.length);
+  const match = inner.match(/^\/functions\/([^/]+)(\/[a-z-]+)?$/);
+  if (!match || decodeURIComponent(match[1]).toLowerCase() !== row.fn) return error(403, `This token only works for ${row.fn}.`);
+  if (!tokenMayCall(method, match[2] || '')) return error(403, 'Deploy tokens can deploy, read status, releases and logs, and roll back. Use your own sign-in for anything else.');
+  const item = await getItem(fnKey(row.fn));
+  if (!item || item.ownerId !== row.owner) return error(401, 'This deploy token’s function no longer exists.');
+  const profile = (await ddb.send(new GetCommand({ TableName: USERS_TABLE, Key: { userId: row.owner } }))).Item || { userId: row.owner };
+  if (profile.disabled === true) return error(403, 'This account has been disabled.');
+  const who = {
+    userId: row.owner, profile, role: roleFor(profile, SUPER_ADMIN_EMAIL), plan: planFor(profile), email: profile.email || null,
+    viaToken: row.id, actor: `CI token ${row.label || row.id}`,
+  };
+  // Last used, at most once a minute.
+  if (!row.lastUsedAt || Date.now() - Date.parse(row.lastUsedAt) > 60_000) {
+    await ddb.send(new PutCommand({ TableName: DATA_TABLE, Item: { ...row, lastUsedAt: now() } })).catch((err) => console.error('Token last-used update failed', err));
+  }
+  return functionRoutes(event, method, inner, who);
+}
+
 // ---------------------------------------------------------------- suspend and resume
 
 async function setSuspended(item, suspended) {
@@ -762,7 +848,7 @@ async function functionRoutes(event, method, path, who) {
     const items = (await functionsOf(who.userId)).sort((a, b) => a.name.localeCompare(b.name));
     return json(200, { functions: items.map(publicFunction), limit: limitFor(who.plan), plan: who.plan, domain: DOMAIN });
   }
-  const match = path.match(/^\/functions\/([^/]+)(\/logs|\/access-log|\/security-log|\/purge|\/releases|\/rollback|\/suspend|\/resume|\/metrics|\/secrets(?:\/[^/]+)?)?$/);
+  const match = path.match(/^\/functions\/([^/]+)(\/logs|\/access-log|\/security-log|\/purge|\/releases|\/rollback|\/suspend|\/resume|\/metrics|\/secrets(?:\/[^/]+)?|\/tokens(?:\/[^/]+)?)?$/);
   if (!match) return error(404, 'not_found');
   const name = decodeURIComponent(match[1]).toLowerCase();
   const problem = functionNameError(name);
@@ -780,6 +866,7 @@ async function functionRoutes(event, method, path, who) {
     return purgeCache(event, item);
   }
   const owner = item.ownerId === who.userId || who.role === 'superadmin';
+  if (match[2]?.startsWith('/tokens')) return tokenRoutes(event, method, item, match[2].slice('/tokens/'.length), who);
   if (match[2]?.startsWith('/secrets')) return secretRoutes(event, method, item, match[2].slice('/secrets/'.length) ? decodeURIComponent(match[2].slice('/secrets/'.length)) : '', who);
   if (match[2] === '/releases' && method === 'GET') {
     return json(200, { releases: (await releasesOf(item)).map((row) => publicRelease(row, item.deploys)), kept: RELEASES_KEPT });
@@ -801,6 +888,7 @@ async function functionRoutes(event, method, path, who) {
     if (item.ownerId !== who.userId && who.role !== 'superadmin') return error(403, 'Only the owner can delete this function.');
     await syncSchedules(name, [], true);
     await dropSecretsAndReleases(item);
+    await dropTokens(item);
     await removeFunctionResources(name);
     await ddb.send(new DeleteCommand({ TableName: TABLE, Key: fnKey(name) }));
     return json(200, { deleted: name });
@@ -1000,6 +1088,7 @@ export const handler = async (event) => {
   const method = event.requestContext?.http?.method;
   const path = event.requestContext?.http?.path || '';
   try {
+    if (path.startsWith('/ci/')) return await ciRoutes(event, method, path);
     const who = await caller(event);
     if (!who) return error(401, 'Sign in again with `lyrcloud login`.');
     if (who.profile.disabled === true && who.role !== 'superadmin') return error(403, 'This account has been disabled.');

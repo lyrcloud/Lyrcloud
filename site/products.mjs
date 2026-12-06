@@ -76,6 +76,7 @@ export default {
       ['Cron triggers', 'Add <code>"crons": ["*/15 * * * *"]</code> and export <code>scheduled()</code>: jobs run on time with no server to keep up.'],
       ['One-click rollback', 'The last 10 releases are kept. Put one back from the dashboard or with <code>lyrcloud rollback</code>.'],
       ['Suspend and resume', 'Pause an app and its crons without deleting code, data or secrets.'],
+      ['Deploy from CI', 'Per-function deploy tokens: push to GitHub and GitHub Actions ships it with <code>lyrcloud deploy</code>.'],
       ['Metrics and live logs', 'Requests, error rate and p95 time in the dashboard; <code>lyrcloud logs -f</code> streams your <code>console.log</code>.'],
       ['Standard Web APIs', 'Request, Response, URL and fetch: the same code runs in <code>lyrcloud dev</code> and in production.'],
       ['Isolated by design', 'Every function runs in its own sandbox with no access to any other customer’s code or data.'],

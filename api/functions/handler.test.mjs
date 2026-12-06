@@ -409,3 +409,50 @@ test('crons become schedules, pause with suspend, and go with delete', async () 
   await call('DELETE', '/functions/jobs');
   assert.equal(schedules.size, 0);
 });
+
+// ---------------------------------------------------------------- deploy tokens
+
+const ci = (method, path, token, body) => handler({
+  requestContext: { http: { method, path } }, headers: token ? { authorization: `Bearer ${token}` } : {},
+  body: body === undefined ? undefined : JSON.stringify(body),
+});
+
+test('deploy tokens deploy one function and nothing else', async () => {
+  await call('PUT', '/functions/shop', { body: { code: code() } });
+  await call('PUT', '/functions/blog', { body: { code: code() } });
+  const made = parse(await call('POST', '/functions/shop/tokens', { body: { label: 'GitHub Actions' } }));
+  assert.equal(made.status, 200, made.error);
+  assert.match(made.token, /^lyr_[a-f0-9]{12}_[A-Za-z0-9_-]{43}$/);
+  assert.equal(JSON.stringify([...table('data').values()]).includes(made.token.split('_').pop()), false, 'only a hash is stored');
+  const listed = parse(await call('GET', '/functions/shop/tokens'));
+  assert.deepEqual(listed.tokens.map((t) => t.label), ['GitHub Actions']);
+  assert.equal(JSON.stringify(listed).includes(made.token), false);
+  assert.equal(parse(await call('POST', '/functions/shop/tokens', { user: 'u2', body: {} })).status, 404);
+
+  // CI deploys with the token.
+  const deployed = parse(await ci('PUT', '/ci/functions/shop', made.token, { code: code(), message: 'from CI' }));
+  assert.equal(deployed.status, 200, deployed.error);
+  assert.equal(deployed.function.deploys, 2);
+  const rel = parse(await call('GET', '/functions/shop/releases')).releases[0];
+  assert.deepEqual([rel.by, rel.note], ['CI token GitHub Actions', 'from CI']);
+  assert.ok(parse(await call('GET', '/functions/shop/tokens')).tokens[0].lastUsedAt);
+  assert.equal(parse(await ci('GET', '/ci/functions/shop', made.token)).status, 200);
+  assert.equal(parse(await ci('POST', '/ci/functions/shop/rollback', made.token, {})).status, 200);
+
+  // ...but not another function, other actions, or token management.
+  assert.equal(parse(await ci('PUT', '/ci/functions/blog', made.token, { code: code() })).status, 403);
+  assert.equal(parse(await ci('GET', '/ci/functions/shop/secrets', made.token)).status, 403);
+  assert.equal(parse(await ci('POST', '/ci/functions/shop/tokens', made.token, {})).status, 403);
+  assert.equal(parse(await ci('POST', '/ci/functions/shop/suspend', made.token)).status, 403);
+  assert.equal(parse(await ci('PUT', '/ci/functions/shop', 'lyr_000000000000_' + 'x'.repeat(43), { code: code() })).status, 401);
+  assert.equal(parse(await ci('PUT', '/ci/functions/shop', made.token.slice(0, -1) + (made.token.endsWith('a') ? 'b' : 'a'), { code: code() })).status, 401);
+  assert.equal(parse(await ci('PUT', '/ci/functions/shop', undefined, { code: code() })).status, 401);
+
+  // Revoked tokens stop working; deleting the function removes its tokens.
+  assert.equal(parse(await call('DELETE', `/functions/shop/tokens/${made.id}`)).status, 200);
+  assert.equal(parse(await ci('GET', '/ci/functions/shop', made.token)).status, 401);
+  const second = parse(await call('POST', '/functions/shop/tokens', { body: {} }));
+  await call('DELETE', '/functions/shop');
+  assert.equal([...table('data').keys()].some((key) => key.includes('dtoken')), false);
+  assert.equal(parse(await ci('GET', '/ci/functions/shop', second.token)).status, 401);
+});

@@ -41,6 +41,11 @@ ${bold('Apps')}
   suspend [name] / resume [name]   Pause a function (and its crons) and start it again
   metrics [name] [--range 24h]     Requests, errors and duration (1h, 24h or 7d)
 
+${bold('CI')}
+  tokens list [name]               Deploy tokens for a function
+  tokens create [--label l] [--name n]   Make a token for CI (shown once); set it as LYRCLOUD_TOKEN
+  tokens revoke <id> [--name n]    Stop a token working
+
 ${bold('Storage')}
   storage                          Namespaces and buckets your functions use
   kv list <ns> [--prefix p]        List keys in a KV namespace
@@ -78,7 +83,7 @@ function parseArgs(argv) {
   const positional = [];
   const flags = {};
   const aliases = { f: 'follow', y: 'yes', p: 'port', h: 'help', v: 'version', n: 'name' };
-  const valued = new Set(['port', 'since', 'name', 'prefix', 'ttl', 'file', 'out', 'type', 'system', 'max-tokens', 'month', 'path', 'range', 'message']);
+  const valued = new Set(['port', 'since', 'name', 'prefix', 'ttl', 'file', 'out', 'type', 'system', 'max-tokens', 'month', 'path', 'range', 'message', 'label']);
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--') {
@@ -660,7 +665,39 @@ async function metricsCommand(args, flags) {
   console.log(dim('  Cached responses are served by the router and don’t count here.'));
 }
 
-const COMMANDS = { login, logout, whoami, init, dev, deploy, list, ls: list, logs, tail: logs, delete: remove, rm: remove, storage, kv: kvCommand, bucket: bucketCommand, buckets: bucketCommand, ai: aiCommand, access: accessCommand, security: securityCommand, cache: cacheCommand, status, info: status, secrets: secretsCommand, secret: secretsCommand, releases: releasesCommand, rollback: rollbackCommand, suspend: suspendCommand, resume: resumeCommand, metrics: metricsCommand };
+async function tokensCommand([action, ...rest], flags) {
+  if (!action || action === 'list' || action === 'ls') {
+    const name = nameFor(rest, flags);
+    const { tokens, max } = await api('GET', `/functions/${name}/tokens`);
+    if (!tokens.length) {
+      console.log(`${name} has no deploy tokens. Make one for CI with ${bold('lyrcloud tokens create --label "GitHub Actions"')}.`);
+      return;
+    }
+    table(tokens.map((t) => [t.id, t.label || '', relativeTime(t.createdAt), t.lastUsedAt ? relativeTime(t.lastUsedAt) : dim('never')]), ['ID', 'LABEL', 'CREATED', 'LAST USED']);
+    console.log(dim(`\n${tokens.length} of ${max}`));
+    return;
+  }
+  if (action === 'create' || action === 'new') {
+    const name = nameFor(rest, flags);
+    const out = await api('POST', `/functions/${name}/tokens`, { body: { label: typeof flags.label === 'string' ? flags.label : undefined } });
+    ok(`Deploy token ${bold(out.id)} for ${bold(name)}. Copy it now: it isn’t shown again.`);
+    console.log(`\n  ${cyan(out.token)}\n`);
+    console.log(dim('  In CI, set it as the secret LYRCLOUD_TOKEN and run:'));
+    console.log(dim('    npx lyrcloud@latest deploy'));
+    console.log(dim(`  It can deploy, roll back and read status, releases and logs of ${name}, nothing else.`));
+    return;
+  }
+  if (action === 'revoke' || action === 'delete' || action === 'rm') {
+    const id = need(rest[0], 'tokens revoke <id> [--name n]');
+    const name = nameFor([], flags);
+    await api('DELETE', `/functions/${name}/tokens/${enc(id)}`);
+    ok(`Revoked ${bold(id)}.`);
+    return;
+  }
+  throw new UsageError('Usage: lyrcloud tokens list|create|revoke');
+}
+
+const COMMANDS = { login, logout, whoami, init, dev, deploy, list, ls: list, logs, tail: logs, delete: remove, rm: remove, storage, kv: kvCommand, bucket: bucketCommand, buckets: bucketCommand, ai: aiCommand, access: accessCommand, security: securityCommand, cache: cacheCommand, status, info: status, secrets: secretsCommand, secret: secretsCommand, releases: releasesCommand, rollback: rollbackCommand, suspend: suspendCommand, resume: resumeCommand, metrics: metricsCommand, tokens: tokensCommand, token: tokensCommand };
 
 // ---------------------------------------------------------------- main
 

@@ -421,6 +421,16 @@ Resources:
   AccessPostRoute:
     Type: AWS::ApiGatewayV2::Route
     Properties: { ApiId: !Ref ControlApi, RouteKey: 'POST /access/{proxy+}', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
+  # CI: deploy tokens (Authorization: Bearer lyr_…) are checked by the API itself, so no JWT authorizer here.
+  CiGetRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref ControlApi, RouteKey: 'GET /ci/{proxy+}', Target: !Sub 'integrations/${ControlIntegration}' }
+  CiPutRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref ControlApi, RouteKey: 'PUT /ci/{proxy+}', Target: !Sub 'integrations/${ControlIntegration}' }
+  CiPostRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref ControlApi, RouteKey: 'POST /ci/{proxy+}', Target: !Sub 'integrations/${ControlIntegration}' }
   AdminRoute:
     Type: AWS::ApiGatewayV2::Route
     Properties: { ApiId: !Ref ControlApi, RouteKey: 'GET /admin/{proxy+}', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }

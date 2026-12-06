@@ -88,6 +88,7 @@ export function createFunctionsConsole(deps) {
     if (tab === 'overview' && !d.metrics && !d.metricsLoading) loadMetrics();
     if (tab === 'releases' && !d.releases) get('releases', `/functions/${enc(d.name)}/releases`, (r) => r.releases);
     if (tab === 'secrets' && !d.secrets) get('secrets', `/functions/${enc(d.name)}/secrets`, (r) => r.secrets);
+    if (tab === 'settings' && !d.tokens) get('tokens', `/functions/${enc(d.name)}/tokens`, (r) => r.tokens);
     if (tab === 'logs' && !d.logs) get('logs', `/functions/${enc(d.name)}/logs?since=${d.since}`, (r) => r.events);
   }
 
@@ -148,6 +149,7 @@ export function createFunctionsConsole(deps) {
         ['↺', 'Instant rollback', 'Every deploy is a release. Put any of the last 10 back with one click.'],
         ['❚❚', 'Suspend and resume', 'Pause an app and its crons without deleting anything.'],
         ['📈', 'Metrics and logs', 'Requests, errors and p95 latency, plus live logs.'],
+        ['🔑', 'Deploy from CI', 'Per-function deploy tokens for GitHub Actions: push to main, it’s live.'],
         ['⛁', 'KV, files and AI', 'Bind storage, buckets and the AI Gateway in lyrcloud.json.'],
       ].map(([icon, title, text]) => `<div class="panel fx-feature"><span aria-hidden="true">${icon}</span><h3>${title}</h3><p>${text}</p></div>`).join('')}
     </section>`;
@@ -308,8 +310,47 @@ export function createFunctionsConsole(deps) {
       </section>`;
   }
 
-  function settings(d) {
+  function tokensPanel(d) {
+    const list = d.tokens;
+    const fresh = d.newToken ? `
+      <div class="fx-token-new" role="status">
+        <p><b>Copy this token now.</b> It isn’t shown again. Save it in your CI as the secret <code>LYRCLOUD_TOKEN</code>.</p>
+        ${copyCode(d.newToken)}
+        <details><summary>GitHub Actions workflow</summary><pre class="fx-logs">${esc(`# .github/workflows/deploy.yml
+on: { push: { branches: [main] } }
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npx lyrcloud@latest deploy --message "\${{ github.sha }}"
+        env: { LYRCLOUD_TOKEN: "\${{ secrets.LYRCLOUD_TOKEN }}" }`)}</pre></details>
+      </div>` : '';
+    let rows = '<p class="muted">Loading…</p>';
+    if (list?.error) rows = `<p class="form-error">${esc(list.error)}</p>`;
+    else if (list && !list.length) rows = '<p class="muted">No deploy tokens yet.</p>';
+    else if (list) {
+      rows = `<div class="table-scroll"><table class="table"><thead><tr><th>Label</th><th>ID</th><th>Created</th><th>Last used</th><th></th></tr></thead><tbody>${list.map((t) => `
+        <tr><td>${esc(t.label || '—')}</td><td class="mono muted">${esc(t.id)}</td><td>${ago(t.createdAt)}</td><td>${t.lastUsedAt ? ago(t.lastUsedAt) : '<span class="muted">Never</span>'}</td>
+        <td><button class="btn small danger" data-action="fx-token-revoke" data-id="${esc(t.id)}">Revoke</button></td></tr>`).join('')}</tbody></table></div>`;
+    }
     return `
+      <section class="panel">
+        <div class="panel-head"><h2>Deploy tokens</h2><span class="muted">For GitHub Actions and other CI</span></div>
+        <p class="muted">A token can deploy ${esc(d.name)}, roll it back and read its status, releases and logs, and nothing else. Only a fingerprint is stored.</p>
+        <form class="fx-secret-form fx-token-form" data-form="fx-token-create" autocomplete="off">
+          <label class="field">Label<input name="label" maxlength="60" placeholder="GitHub Actions" /></label>
+          <button class="btn primary" type="submit">Create token</button>
+        </form>
+        ${fresh}
+        ${rows}
+      </section>`;
+  }
+
+  function settings(d) {
+    return `${tokensPanel(d)}
       <section class="panel">
         <div class="setting-row"><div><h3>Suspend</h3><p>Stop answering requests and pause cron triggers, keeping code, data and secrets.</p></div>
           <div class="setting-control">${d.fn.suspended ? '<button class="btn primary" data-action="fx-resume">Resume</button>' : '<button class="btn" data-action="fx-suspend">Suspend</button>'}</div></div>
@@ -409,7 +450,31 @@ export function createFunctionsConsole(deps) {
     },
   };
 
+  clickActions['fx-token-revoke'] = (target) => {
+    const id = target.dataset.id;
+    if (!confirmed(target, `Revoke ${id}? CI using it stops deploying.`)) return;
+    busy(target, async () => {
+      await call(`/functions/${enc(name())}/tokens/${enc(id)}`, { method: 'DELETE' });
+      fx.detail.tokens = fx.detail.tokens.filter((t) => t.id !== id);
+      toast('Token revoked');
+    });
+  };
+
   const formActions = {
+    'fx-token-create': async (form, data) => {
+      const button = form.querySelector('button[type="submit"]');
+      button.disabled = true;
+      try {
+        const out = await call(`/functions/${enc(name())}/tokens`, { method: 'POST', body: JSON.stringify({ label: String(data.get('label') || '').trim() || undefined }) });
+        fx.detail.newToken = out.token;
+        const { token, ...row } = out;
+        fx.detail.tokens = [...(Array.isArray(fx.detail.tokens) ? fx.detail.tokens : []), row];
+        render();
+      } catch (error) {
+        toast(error.message);
+        button.disabled = false;
+      }
+    },
     'fx-secret-set': async (form, data) => {
       const key = String(data.get('key') || '').trim();
       const button = form.querySelector('button[type="submit"]');

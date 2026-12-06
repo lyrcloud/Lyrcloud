@@ -113,6 +113,30 @@ Launch allows 2 per function, every 5 minutes at most; Scale and Enterprise allo
 
 Every deploy is a release (`lyrcloud deploy --message "…"` labels it). `lyrcloud releases` lists the last 10, `lyrcloud rollback [version]` puts one back. `lyrcloud suspend` stops a function answering (503) and pauses its crons until `lyrcloud resume`. `lyrcloud status` and `lyrcloud metrics` show how it's doing.
 
+## Deploying from CI
+
+Make a deploy token for one function and keep it as a CI secret:
+
+```sh
+lyrcloud tokens create --label "GitHub Actions"
+```
+
+```yaml
+# .github/workflows/deploy.yml
+on: { push: { branches: [main] } }
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npx lyrcloud@latest deploy --message "${{ github.sha }}"
+        env: { LYRCLOUD_TOKEN: "${{ secrets.LYRCLOUD_TOKEN }}" }
+```
+
+A token can deploy, roll back, and read status, releases and logs of its function, and nothing else. `lyrcloud tokens list` shows when each was last used; `lyrcloud tokens revoke <id>` stops one.
+
 ## lyrcloud.json
 
 ```json
@@ -148,6 +172,7 @@ Every deploy is a release (`lyrcloud deploy --message "…"` labels it). `lyrclo
 | `lyrcloud releases` / `rollback [v]` | The last 10 deploys / put one back |
 | `lyrcloud suspend` / `resume` | Pause a function and its crons / start again |
 | `lyrcloud metrics [--range 24h]` | Requests, errors, p50 and p95 duration |
+| `lyrcloud tokens list\|create\|revoke` | Deploy tokens for CI (`LYRCLOUD_TOKEN`) |
 
 ## .lyr addresses
 

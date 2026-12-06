@@ -367,6 +367,7 @@ const cliCommands = [
   ['lyrcloud releases / rollback [v]', 'The last 10 deploys, and one command to put an earlier one back.'],
   ['lyrcloud suspend / resume', 'Pause a function and its cron triggers without deleting anything.'],
   ['lyrcloud metrics [--range 24h]', 'Requests, errors and p50/p95 duration for 1h, 24h or 7d.'],
+  ['lyrcloud tokens list|create|revoke', 'Deploy tokens for CI: set one as <code>LYRCLOUD_TOKEN</code> and <code>lyrcloud deploy</code> runs without a sign-in.'],
   ['lyrcloud whoami / logout', 'Show who you’re signed in as, or sign out on this computer.'],
   ['lyrcloud kv list|get|put|delete <ns>', 'Read and write a KV namespace your functions use.'],
   ['lyrcloud bucket list|put|get|delete <bucket>', 'Upload, download and list files in a bucket.'],
@@ -537,6 +538,25 @@ lyrcloud rollback                # back to the previous release
 lyrcloud suspend                 # pause app + crons
 lyrcloud metrics --range 7d`)}</code></pre>
         </div>
+      </section>
+
+      <section id="ci" class="section">
+        <div class="section-heading compact">
+          <span class="eyebrow">CI/CD</span>
+          <h2>Deploy on every push</h2>
+          <p>Make a deploy token for one function with <code class="inline">lyrcloud tokens create</code> (or on the function’s Settings tab in the dashboard), save it as the CI secret <code class="inline">LYRCLOUD_TOKEN</code>, and deploy from GitHub Actions or any CI. A token can deploy, roll back and read status and logs of its function, and nothing else.</p>
+        </div>
+        <pre class="snippet"><code>${escape(`# .github/workflows/deploy.yml
+on: { push: { branches: [main] } }
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npx lyrcloud@latest deploy --message "\${{ github.sha }}"
+        env: { LYRCLOUD_TOKEN: "\${{ secrets.LYRCLOUD_TOKEN }}" }`)}</code></pre>
       </section>
 
       <section id="cli" class="section">

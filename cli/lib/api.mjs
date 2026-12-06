@@ -9,10 +9,16 @@ export class ApiError extends Error {
   }
 }
 
+// In CI, LYRCLOUD_TOKEN (a deploy token from `lyrcloud tokens create`) replaces your sign-in. It works for
+// one function: deploy, status, releases, rollback and logs go to the API's /ci routes.
+const DEPLOY_TOKEN = process.env.LYRCLOUD_TOKEN?.trim();
+export const usingDeployToken = () => Boolean(DEPLOY_TOKEN);
+
 export async function api(method, path, { body, query } = {}) {
   if (API_URL.endsWith('.invalid')) throw new ApiError(0, 'This build of the CLI has no Lyrcloud API address. Update it with npm install -g lyrcloud@latest.');
-  const token = await idToken();
-  const url = new URL(API_URL + path);
+  if (DEPLOY_TOKEN && !/^\/functions\/[^/]+/.test(path)) throw new ApiError(0, 'LYRCLOUD_TOKEN only works for deploy, status, releases, rollback and logs of one function. Unset it to use your own sign-in.');
+  const token = DEPLOY_TOKEN || (await idToken());
+  const url = new URL(API_URL + (DEPLOY_TOKEN ? `/ci${path}` : path));
   for (const [key, value] of Object.entries(query || {})) if (value !== undefined && value !== null) url.searchParams.set(key, value);
   let response;
   try {
@@ -31,7 +37,7 @@ export async function api(method, path, { body, query } = {}) {
   } catch {
     data = { error: text.slice(0, 300) };
   }
-  if (response.status === 401) throw new ApiError(401, 'Your sign-in was refused. Run lyrcloud login again.');
+  if (response.status === 401) throw new ApiError(401, DEPLOY_TOKEN ? data.error || 'LYRCLOUD_TOKEN was refused.' : 'Your sign-in was refused. Run lyrcloud login again.');
   if (response.status === 413) throw new ApiError(413, data.error || 'The upload is too large.');
   if (!response.ok) throw new ApiError(response.status, data.error || data.message || `Lyrcloud answered ${response.status}.`);
   return data;

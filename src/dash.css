@@ -2220,3 +2220,8 @@ a.stat:hover {
   .fx-timeline li { grid-template-columns: 22px 1fr; }
   .fx-timeline li > .btn { grid-column: 2; justify-self: start; }
 }
+.fx-token-form { grid-template-columns: minmax(200px, 1fr) auto; margin: 12px 0; }
+.fx-token-new { margin: 0 0 16px; padding: 14px; border: 1px solid var(--success); border-radius: 12px; background: color-mix(in srgb, var(--success) 8%, transparent); display: grid; gap: 10px; }
+.fx-token-new p { margin: 0; }
+.fx-token-new .fx-cmd code { white-space: normal; word-break: break-all; }
+.fx-token-new summary { cursor: pointer; color: var(--link, var(--brand)); }
