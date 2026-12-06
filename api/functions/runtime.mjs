@@ -384,6 +384,42 @@ export class Realtime {
   }
 }
 
+// env.IMAGES: Lyrcloud Images (lyrcloud.json "images": "IMAGES").
+//   const image = await env.IMAGES.upload(bytes, { id?, metadata?, private? })  // bytes: ArrayBuffer, typed array or Blob (up to ~4 MB)
+//   const image = await env.IMAGES.upload('https://example.com/cat.jpg')        // or fetched from a URL (up to 20 MB)
+//     -> { id, width, height, format, urls: { public, thumbnail, ... }, base }   // base + 'w=400,h=300' for any size
+//   await env.IMAGES.directUpload({ metadata })  -> { id, uploadURL, fields }      // the browser posts the file there
+//   await env.IMAGES.get(id) · list({ cursor }) · update(id, { metadata, private }) · delete(id)
+//   await env.IMAGES.signedUrl(id, { variant: 'thumbnail', expiresIn: 3600 })     // for private images
+export class Images {
+  #call;
+  constructor(call) {
+    this.#call = call;
+  }
+  async upload(input, options = {}) {
+    if (typeof input === 'string' || input instanceof URL) return this.#call({ op: 'images.upload', url: String(input), options });
+    return this.#call({ op: 'images.upload', data: await toBase64(input), options });
+  }
+  directUpload(options = {}) {
+    return this.#call({ op: 'images.direct', options });
+  }
+  get(id) {
+    return this.#call({ op: 'images.get', id });
+  }
+  list(options = {}) {
+    return this.#call({ op: 'images.list', options });
+  }
+  update(id, changes = {}) {
+    return this.#call({ op: 'images.update', id, changes });
+  }
+  delete(id) {
+    return this.#call({ op: 'images.delete', id });
+  }
+  signedUrl(id, { variant = 'public', expiresIn = 3600 } = {}) {
+    return this.#call({ op: 'images.signedUrl', id, variant, expiresIn });
+  }
+}
+
 // env.SIGNUP: start and manage instances of a workflow (lyrcloud.json "workflows": { "SIGNUP": "signup" }).
 //   const instance = await env.SIGNUP.create({ params: { email } })   // or { id: 'order-42', params }
 //   await instance.status()  -> { id, status, output, error, steps, wakeAt, waitingFor, ... }
@@ -433,7 +469,7 @@ export function makeEnv(vars, bindings, call, secrets = {}) {
   for (const { binding, type, name } of bindings || []) {
     env[binding] = type === 'kv' ? new KVNamespace(name, call) : type === 'ai' ? new AI(call) : type === 'db' ? new Database(name, call)
       : type === 'queue' ? new Queue(name, call) : type === 'email' ? new Email(call)
-      : type === 'vectors' ? new VectorIndex(name, call) : type === 'realtime' ? new Realtime(call)
+      : type === 'vectors' ? new VectorIndex(name, call) : type === 'realtime' ? new Realtime(call) : type === 'images' ? new Images(call)
       : type === 'workflow' ? new Workflow(name, call) : new Bucket(name, call);
   }
   return Object.freeze(env);

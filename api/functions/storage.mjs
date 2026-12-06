@@ -42,7 +42,7 @@ const BINDING_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 
 // lyrcloud.json "kv": { BINDING: "namespace" } and "buckets": { BINDING: "bucket" } ->
 // [{ binding, type, name }], or a problem. `vars` names can't be reused.
-export function cleanBindings({ kv, buckets, ai, databases, queues, email, vectors, realtime, workflows } = {}, vars = {}) {
+export function cleanBindings({ kv, buckets, ai, databases, queues, email, vectors, realtime, workflows, images } = {}, vars = {}) {
   const out = [];
   // "ai": "AI" puts the AI Gateway on env.AI.
   if (ai !== undefined && ai !== null) {
@@ -55,6 +55,12 @@ export function cleanBindings({ kv, buckets, ai, databases, queues, email, vecto
     if (typeof email !== 'string' || !BINDING_RE.test(email)) return [null, '"email" must be a binding name, such as "EMAIL".'];
     if (email in vars || out.some((item) => item.binding === email)) return [null, `${email} is used twice. Each binding and variable needs its own name.`];
     out.push({ binding: email, type: 'email', name: 'email' });
+  }
+  // "images": "IMAGES" puts Lyrcloud Images (upload, list, signed URLs) on env.IMAGES.
+  if (images !== undefined && images !== null) {
+    if (typeof images !== 'string' || !BINDING_RE.test(images)) return [null, '"images" must be a binding name, such as "IMAGES".'];
+    if (images in vars || out.some((item) => item.binding === images)) return [null, `${images} is used twice. Each binding and variable needs its own name.`];
+    out.push({ binding: images, type: 'images', name: 'images' });
   }
   // "realtime": "REALTIME" puts Lyrcloud Realtime (WebSocket channels) on env.REALTIME.
   if (realtime !== undefined && realtime !== null) {

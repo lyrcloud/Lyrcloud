@@ -85,6 +85,14 @@ ${bold('Workflows')} ${dim('(durable multi-step jobs)')}
   workflows terminate|resume <workflow> <id>   Stop an instance / resume a paused one
   workflows delete <workflow> [--yes]          Delete a workflow no function runs
 
+${bold('Images')} ${dim('(store once, serve any size)')}
+  images                           Your images, delivery URL and this month's transforms
+  images upload <file|https-url> [--id x] [--private] [--metadata '{}']   Upload one (files up to 20 MB)
+  images show <id>                 Size, format and its URLs
+  images url <id> [variant] [--expires 3600]   A link (signed for private images), e.g. w=400,h=300,fit=cover
+  images private|public <id>       Make it need a signed URL, or not
+  images delete <id> [--yes]       Delete it and every size made from it
+
 ${bold('Email')} ${dim('(send from your domain)')}
   email list                       Sending domains, this month's emails and any pause
   email add <domain>               Add a sending domain and print the DNS records that prove it
@@ -319,7 +327,7 @@ async function deploy(_, flags) {
   }
   console.log(dim(`Uploading ${files.length} file${files.length === 1 ? '' : 's'} (${formatBytes(projectSize(files))}, ${formatBytes(zip.length)} zipped)…`));
   const started = Date.now();
-  const { function: fn } = await api('PUT', `/functions/${name}`, { body: { code: zip.toString('base64'), main: config.main, vars: config.vars || {}, kv: config.kv, buckets: config.buckets, ai: config.ai, databases: config.databases, queues: config.queues, email: config.email, vectors: config.vectors, realtime: config.realtime, workflows: config.workflows, access: config.access, security: config.security, assets: config.assets, crons: config.crons, message: typeof flags.message === 'string' ? flags.message : undefined } });
+  const { function: fn } = await api('PUT', `/functions/${name}`, { body: { code: zip.toString('base64'), main: config.main, vars: config.vars || {}, kv: config.kv, buckets: config.buckets, ai: config.ai, databases: config.databases, queues: config.queues, email: config.email, vectors: config.vectors, realtime: config.realtime, workflows: config.workflows, images: config.images, access: config.access, security: config.security, assets: config.assets, crons: config.crons, message: typeof flags.message === 'string' ? flags.message : undefined } });
   ok(`Deployed ${bold(name)} ${dim(`in ${((Date.now() - started) / 1000).toFixed(1)}s`)}`);
   console.log(`  ${cyan(fn.url)}`);
   if (fn.access) {
@@ -1234,7 +1242,111 @@ async function workflowsCommand([action, workflow, id, type], flags) {
   throw new UsageError('Usage: lyrcloud workflows [list]|runs|start|status|event|terminate|resume|delete');
 }
 
-const COMMANDS = { login, logout, whoami, init, dev, deploy, list, ls: list, logs, tail: logs, delete: remove, rm: remove, storage, kv: kvCommand, bucket: bucketCommand, buckets: bucketCommand, ai: aiCommand, access: accessCommand, security: securityCommand, cache: cacheCommand, status, info: status, secrets: secretsCommand, secret: secretsCommand, releases: releasesCommand, rollback: rollbackCommand, suspend: suspendCommand, resume: resumeCommand, metrics: metricsCommand, tokens: tokensCommand, token: tokensCommand, db: dbCommand, database: dbCommand, databases: dbCommand, queues: queuesCommand, queue: queuesCommand, email: emailCommand, mail: emailCommand, vectors: vectorsCommand, vector: vectorsCommand, realtime: realtimeCommand, rt: realtimeCommand, workflows: workflowsCommand, workflow: workflowsCommand, wf: workflowsCommand };
+const IMAGE_TYPES = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif', avif: 'image/avif', heic: 'image/heic', heif: 'image/heif', tif: 'image/tiff', tiff: 'image/tiff', svg: 'image/svg+xml' };
+
+async function imagesCommand([action, id, variant], flags) {
+  const showImage = (i) => {
+    console.log(`${bold(i.id)}  ${i.status === 'ready' ? green('ready') : yellow(i.status)}${i.private ? dim(' · private') : ''}${i.width ? dim(` · ${i.width}×${i.height} ${i.format}`) : ''}${i.bytes ? dim(` · ${formatBytes(i.bytes)}`) : ''}`);
+    if (i.metadata) console.log(dim(`metadata  ${JSON.stringify(i.metadata)}`));
+    if (i.urls) for (const [name, url] of Object.entries(i.urls)) console.log(`  ${name.padEnd(10)} ${cyan(url)}`);
+    else if (i.private && i.status === 'ready') console.log(dim(`Private: make a link with ${bold(`lyrcloud images url ${i.id}`)}.`));
+    if (i.status === 'ready') console.log(dim(`Any size: ${i.base}w=400,h=300,fit=cover`));
+  };
+  if (!action || action === 'list' || action === 'ls') {
+    const { images, usage, deliveryUrl, cursor } = await api('GET', '/images');
+    if (images.length) table(images.map((i) => [i.id, i.status === 'ready' ? green('ready') : yellow(i.status), i.width ? `${i.width}×${i.height}` : '', i.format || '', i.private ? 'private' : 'public', relativeTime(i.createdAt)]), ['ID', 'STATUS', 'SIZE', 'FORMAT', 'ACCESS', 'UPLOADED']);
+    else console.log(`No images yet. Try ${bold('lyrcloud images upload photo.jpg')}.`);
+    if (cursor) console.log(dim('…and more. The dashboard lists every one.'));
+    const l = usage.limits;
+    console.log(dim(`\nDelivery: ${deliveryUrl}<id>/<variant> · ${compactNumber(usage.images)} of ${compactNumber(l.images)} images · ${usage.month}: ${compactNumber(usage.transforms)} of ${compactNumber(l.transforms)} transforms${usage.chargedCents ? ` · ${money(usage.chargedCents)} from credit` : ''}`));
+    return;
+  }
+  if (action === 'upload' || action === 'add') {
+    const source = id;
+    need(source, 'images upload <file|https-url>');
+    let metadata;
+    if (typeof flags.metadata === 'string') {
+      try {
+        metadata = JSON.parse(flags.metadata);
+      } catch {
+        throw new UsageError(`--metadata must be JSON, such as '{"alt":"A red bike"}'.`);
+      }
+    }
+    const options = { id: typeof flags.id === 'string' ? flags.id : undefined, metadata, private: flags.private === true ? true : undefined };
+    if (/^https?:\/\//i.test(source)) {
+      const { image } = await api('POST', '/images', { body: { url: source, ...options } });
+      ok(`Uploaded ${bold(image.id)}.`);
+      showImage(image);
+      return;
+    }
+    if (!existsSync(source)) throw new UsageError(`There is no file ${source}.`);
+    const type = IMAGE_TYPES[path.extname(source).slice(1).toLowerCase()];
+    if (!type) throw new UsageError('Upload a JPEG, PNG, WebP, GIF, AVIF, HEIC, TIFF or SVG file.');
+    const bytes = readFileSync(source);
+    if (bytes.length > 20 * 1024 * 1024) throw new UsageError('Images can be at most 20 MB.');
+    // Straight to storage with a one-time form, then wait for Lyrcloud to check it.
+    const form = await api('POST', '/images/direct-upload', { body: options });
+    const body = new FormData();
+    for (const [k, v] of Object.entries(form.fields)) body.append(k, v);
+    body.append('Content-Type', type);
+    body.append('file', new Blob([bytes], { type }), path.basename(source));
+    const res = await fetch(form.uploadURL, { method: 'POST', body });
+    if (!res.ok) throw new Error(`The upload was refused (${res.status}).`);
+    for (let tries = 0; tries < 30; tries += 1) {
+      const image = await api('GET', `/images/${enc(form.id)}`).then((out) => out.image).catch((err) => {
+        if (err instanceof ApiError && err.status === 404) throw new Error('Lyrcloud couldn’t read that file as an image.');
+        throw err;
+      });
+      if (image.status === 'ready') {
+        ok(`Uploaded ${bold(image.id)} (${formatBytes(bytes.length)}).`);
+        showImage(image);
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+    throw new Error(`The upload is still being checked. See it with lyrcloud images show ${form.id}.`);
+  }
+  need(id, `images ${action} <id>`);
+  const base = `/images/${enc(id)}`;
+  if (action === 'show' || action === 'get' || action === 'info') {
+    showImage((await api('GET', base)).image);
+    return;
+  }
+  if (action === 'url' || action === 'link') {
+    const { image } = await api('GET', base);
+    const name = variant || 'public';
+    if (!image.private && flags.expires === undefined) {
+      console.log(`${image.base}${name}`);
+      return;
+    }
+    const expiresIn = flags.expires === undefined ? 3600 : Number(flags.expires);
+    const out = await api('POST', `${base}/signed-url`, { body: { variant: name, expiresIn } });
+    console.log(out.url);
+    console.error(dim(`Works until ${new Date(out.expiresAt).toLocaleString()}.`));
+    return;
+  }
+  if (action === 'private' || action === 'public') {
+    const { image } = await api('POST', base, { body: { private: action === 'private' } });
+    ok(`${bold(image.id)} is ${action} now.${action === 'private' ? ' Copies on the CDN are being removed.' : ''}`);
+    return;
+  }
+  if (action === 'delete' || action === 'rm') {
+    if (!flags.yes) {
+      if (!process.stdin.isTTY) throw new UsageError(`Add --yes to delete ${id} without a prompt.`);
+      const answer = await ask(`Delete the image ${bold(id)} and every size made from it? Type the id to confirm: `);
+      if (answer !== id) {
+        console.log('Nothing deleted.');
+        return;
+      }
+    }
+    await api('DELETE', base);
+    ok(`Deleted ${bold(id)}.`);
+    return;
+  }
+  throw new UsageError('Usage: lyrcloud images [list]|upload|show|url|private|public|delete');
+}
+
+const COMMANDS = { login, logout, whoami, init, dev, deploy, list, ls: list, logs, tail: logs, delete: remove, rm: remove, storage, kv: kvCommand, bucket: bucketCommand, buckets: bucketCommand, ai: aiCommand, access: accessCommand, security: securityCommand, cache: cacheCommand, status, info: status, secrets: secretsCommand, secret: secretsCommand, releases: releasesCommand, rollback: rollbackCommand, suspend: suspendCommand, resume: resumeCommand, metrics: metricsCommand, tokens: tokensCommand, token: tokensCommand, db: dbCommand, database: dbCommand, databases: dbCommand, queues: queuesCommand, queue: queuesCommand, email: emailCommand, mail: emailCommand, vectors: vectorsCommand, vector: vectorsCommand, realtime: realtimeCommand, rt: realtimeCommand, workflows: workflowsCommand, workflow: workflowsCommand, wf: workflowsCommand, images: imagesCommand, image: imagesCommand, img: imagesCommand };
 
 // ---------------------------------------------------------------- main
 

@@ -266,6 +266,24 @@ In the browser (or Node 22+, `import { LyrRealtime } from 'lyrcloud/realtime'`):
 
 The client reconnects by itself with a fresh token, joins its channels again and keeps the connection alive. Try it from a terminal: `lyrcloud realtime listen room-1` in one, `lyrcloud realtime publish room-1 hello` in another. Launch includes 100 open connections, 500,000 messages and 1M connection-minutes a month; Scale 5,000, 10M and 20M; Enterprise 50,000, 100M and 200M. Past that, $1.50 per million messages and $0.50 per million connection-minutes from Lyrcloud credit. Each frame delivered to each connection is one message; keep-alives are free.
 
+## Images
+
+Store an image once and serve it at any size, in AVIF or WebP when the browser takes them, from a CDN. Add `"images": "IMAGES"` to lyrcloud.json:
+
+```js
+const image = await env.IMAGES.upload(await request.arrayBuffer(), { metadata: { alt: 'A red bike' } });
+// or: await env.IMAGES.upload('https://example.com/bike.jpg')
+image.urls.thumbnail;                     // https://<images CDN>/i/<account>/<id>/thumbnail
+`${image.base}w=800,h=600,fit=cover`;     // any size: w, h, fit, g (gravity, or auto), q, f, dpr, blur, sharpen, rotate
+
+// Big files straight from the browser (up to 20 MB): hand it a one-time form
+const { id, uploadURL, fields } = await env.IMAGES.directUpload();
+// Private images need a signed link
+const { url } = await env.IMAGES.signedUrl(id, { variant: 'small', expiresIn: 3600 });
+```
+
+Named sizes are `public`, `large`, `medium`, `small`, `thumbnail` and `avatar`. From a terminal: `lyrcloud images upload photo.jpg`, `lyrcloud images url <id> w=400`. Launch includes 1,000 images and 5,000 transforms a month; Scale 100,000 and 100,000; Enterprise 1M and 1M. Only the first time a size is made counts: after that it comes from the CDN for free. Past the plan, $0.50 per 1,000 transforms from Lyrcloud credit; with no credit left, new sizes fall back to `public`.
+
 ## Deploying from CI
 
 Make a deploy token for one function and keep it as a CI secret:
@@ -308,6 +326,7 @@ A token can deploy, roll back, and read status, releases and logs of its functio
   "vectors": { "VECTORS": "docs" },
   "realtime": "REALTIME",
   "workflows": { "ORDERS": "orders" },
+  "images": "IMAGES",
   "exclude": ["fixtures"]
 }
 ```
@@ -337,6 +356,7 @@ A token can deploy, roll back, and read status, releases and logs of its functio
 | `lyrcloud email list\|add\|status\|remove\|send` | Send email from your own domains |
 | `lyrcloud realtime [status]\|publish\|listen\|who\|token\|disconnect` | WebSocket channels: send, watch and see who's online |
 | `lyrcloud workflows [list]\|runs\|start\|status\|event\|terminate\|resume\|delete` | Durable multi-step workflows and their instances |
+| `lyrcloud images [list]\|upload\|show\|url\|private\|public\|delete` | Upload images and get links at any size |
 | `lyrcloud tokens list\|create\|revoke` | Deploy tokens for CI (`LYRCLOUD_TOKEN`) |
 
 ## .lyr addresses

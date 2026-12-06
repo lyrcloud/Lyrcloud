@@ -9,6 +9,9 @@ Parameters:
   ArtifactsBucketName:
     Type: String
     Default: lyrcloud-deploy-artifacts
+  ImagesCodeS3Key:
+    Type: String
+    Description: The images Lambda's zip (images-handler bundled, with sharp for Linux arm64).
   LambdaCodeS3Key:
     Type: String
   UserPoolId:
@@ -168,6 +171,19 @@ Resources:
                 Resource:
                   - !Sub 'arn:aws:s3vectors:${AWS::Region}:${AWS::AccountId}:bucket/lyrcloud-vectors-${AWS::AccountId}'
                   - !Sub 'arn:aws:s3vectors:${AWS::Region}:${AWS::AccountId}:bucket/lyrcloud-vectors-${AWS::AccountId}/index/*'
+              # Images: originals and variants, checks by the images Lambda, CDN invalidations.
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:DeleteObject]
+                Resource: !Sub 'arn:aws:s3:::lyrcloud-images-${AWS::AccountId}/*'
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !Sub 'arn:aws:s3:::lyrcloud-images-${AWS::AccountId}'
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !Sub 'arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:lyrcloud-images'
+              - Effect: Allow
+                Action: cloudfront:CreateInvalidation
+                Resource: !Sub 'arn:aws:cloudfront::${AWS::AccountId}:distribution/${ImagesDistribution}'
               # Realtime: send to and close WebSocket connections.
               - Effect: Allow
                 Action: execute-api:ManageConnections
@@ -226,6 +242,10 @@ Resources:
           VECTOR_BUCKET: !Sub 'lyrcloud-vectors-${AWS::AccountId}'
           REALTIME_ENDPOINT: !Sub 'https://${RealtimeApi}.execute-api.${AWS::Region}.amazonaws.com/live'
           REALTIME_URL: !Sub 'wss://${RealtimeApi}.execute-api.${AWS::Region}.amazonaws.com/live'
+          IMAGES_BUCKET: !Sub 'lyrcloud-images-${AWS::AccountId}'
+          IMAGES_URL: !Sub 'https://${ImagesDistribution.DomainName}'
+          IMAGES_DISTRIBUTION_ID: !Ref ImagesDistribution
+          IMAGES_FUNCTION: lyrcloud-images
       Code:
         S3Bucket: !Ref ArtifactsBucketName
         S3Key: !Ref LambdaCodeS3Key
@@ -391,6 +411,19 @@ Resources:
                 Condition:
                   ForAllValues:StringLike:
                     dynamodb:LeadingKeys: ['site#*']
+              # Images: originals and variants, checks by the images Lambda, CDN invalidations.
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:DeleteObject]
+                Resource: !Sub 'arn:aws:s3:::lyrcloud-images-${AWS::AccountId}/*'
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !Sub 'arn:aws:s3:::lyrcloud-images-${AWS::AccountId}'
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !Sub 'arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:lyrcloud-images'
+              - Effect: Allow
+                Action: cloudfront:CreateInvalidation
+                Resource: !Sub 'arn:aws:cloudfront::${AWS::AccountId}:distribution/${ImagesDistribution}'
               # Realtime: /realtime/publish and /realtime/disconnect.
               - Effect: Allow
                 Action: execute-api:ManageConnections
@@ -407,6 +440,248 @@ Resources:
     Type: AWS::S3Vectors::VectorBucket
     Properties:
       VectorBucketName: !Sub 'lyrcloud-vectors-${AWS::AccountId}'
+
+  # ---------------------------------------------------------------- images
+
+  # Originals at o/<owner>/<id>; variants at i/… (public) and p/… (private images). Variants expire after
+  # 60 days unread-or-not and are made again for free on the next request (see api/functions/images.mjs).
+  ImagesBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    DependsOn: ImagesBucketPermission
+    Properties:
+      BucketName: !Sub 'lyrcloud-images-${AWS::AccountId}'
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules: [{ ObjectOwnership: BucketOwnerEnforced }]
+      LifecycleConfiguration:
+        Rules:
+          - { Id: public-variants, Status: Enabled, Prefix: i/, ExpirationInDays: 60 }
+          - { Id: private-variants, Status: Enabled, Prefix: p/, ExpirationInDays: 60 }
+          - { Id: unfinished, Status: Enabled, AbortIncompleteMultipartUpload: { DaysAfterInitiation: 1 } }
+      CorsConfiguration:
+        CorsRules:
+          - { AllowedMethods: [POST], AllowedOrigins: ['*'], AllowedHeaders: ['*'], MaxAge: 3600 }
+      NotificationConfiguration:
+        LambdaConfigurations:
+          - Event: 's3:ObjectCreated:*'
+            Function: !GetAtt ImagesFunction.Arn
+            Filter: { S3Key: { Rules: [{ Name: prefix, Value: o/ }] } }
+
+  ImagesBucketPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref ImagesFunction
+      Principal: s3.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !Sub 'arn:aws:s3:::lyrcloud-images-${AWS::AccountId}'
+
+  ImagesRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: Images
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:DeleteObject]
+                Resource: !Sub 'arn:aws:s3:::lyrcloud-images-${AWS::AccountId}/*'
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !Sub 'arn:aws:s3:::lyrcloud-images-${AWS::AccountId}'
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:DeleteItem, dynamodb:Query, dynamodb:UpdateItem]
+                Resource: !GetAtt DataTable.Arn
+              - Effect: Allow
+                Action: dynamodb:GetItem
+                Resource: !Sub 'arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${UsersTableName}'
+              - Effect: Allow
+                Action: dynamodb:UpdateItem
+                Resource: !Sub 'arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${CreditTableName}'
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['credit#*']
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref PlatformSecret
+
+  # Makes variants (behind the CDN), checks uploads (S3 events and the API). Its own zip: sharp for arm64.
+  ImagesFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: lyrcloud-images
+      Runtime: nodejs24.x
+      Architectures: [arm64]
+      Handler: images-handler.handler
+      Role: !GetAtt ImagesRole.Arn
+      MemorySize: 2048
+      Timeout: 30
+      Environment:
+        Variables:
+          IMAGES_BUCKET: !Sub 'lyrcloud-images-${AWS::AccountId}'
+          DATA_TABLE_NAME: !Ref DataTable
+          CREDIT_TABLE_NAME: !Ref CreditTableName
+          USERS_TABLE_NAME: !Ref UsersTableName
+          PLATFORM_SECRET_NAME: !Ref PlatformSecret
+      Code:
+        S3Bucket: !Ref ArtifactsBucketName
+        S3Key: !Ref ImagesCodeS3Key
+
+  # Reachable only through the CDN (signed by CloudFront with origin access control).
+  ImagesFunctionUrl:
+    Type: AWS::Lambda::Url
+    Properties:
+      TargetFunctionArn: !GetAtt ImagesFunction.Arn
+      AuthType: AWS_IAM
+
+  ImagesUrlPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunctionUrl
+      FunctionName: !Ref ImagesFunction
+      Principal: cloudfront.amazonaws.com
+      SourceArn: !Sub 'arn:aws:cloudfront::${AWS::AccountId}:distribution/${ImagesDistribution}'
+      FunctionUrlAuthType: AWS_IAM
+
+  ImagesUrlInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref ImagesFunction
+      Principal: cloudfront.amazonaws.com
+      SourceArn: !Sub 'arn:aws:cloudfront::${AWS::AccountId}:distribution/${ImagesDistribution}'
+      InvokedViaFunctionUrl: true
+
+  ImagesBucketOac:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub 'lyrcloud-images-s3-${AWS::AccountId}'
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  ImagesLambdaOac:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub 'lyrcloud-images-lambda-${AWS::AccountId}'
+        OriginAccessControlOriginType: lambda
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  # Adds the format to the path: /avif or /webp from the browser's Accept header (/jpeg when it takes neither),
+  # or /x when the variant names a format. One cache entry per format, without varying on Accept.
+  ImagesFormatFunction:
+    Type: AWS::CloudFront::Function
+    Properties:
+      Name: !Sub 'lyrcloud-images-format-${AWS::AccountId}'
+      AutoPublish: true
+      FunctionConfig: { Comment: Lyrcloud Images format negotiation, Runtime: cloudfront-js-2.0 }
+      FunctionCode: |
+        function handler(event) {
+          var r = event.request;
+          var parts = r.uri.split('/');
+          if (parts.length !== 5 || parts[1] !== 'i' || !parts[4]) {
+            return { statusCode: 404, statusDescription: 'Not Found', headers: { 'cache-control': { value: 'public, max-age=300' } } };
+          }
+          var variant = decodeURIComponent(parts[4]);
+          var seg;
+          if (/(^|,)(f|format)=/.test(variant)) seg = 'x';
+          else {
+            var accept = r.headers.accept ? r.headers.accept.value : '';
+            seg = accept.indexOf('image/avif') !== -1 ? 'avif' : accept.indexOf('image/webp') !== -1 ? 'webp' : 'jpeg';
+          }
+          r.uri = r.uri + '/' + seg;
+          return r;
+        }
+
+  ImagesCachePolicy:
+    Type: AWS::CloudFront::CachePolicy
+    Properties:
+      CachePolicyConfig:
+        Name: !Sub 'lyrcloud-images-${AWS::AccountId}'
+        DefaultTTL: 86400
+        MaxTTL: 31536000
+        MinTTL: 0
+        ParametersInCacheKeyAndForwardedToOrigin:
+          EnableAcceptEncodingGzip: false
+          EnableAcceptEncodingBrotli: false
+          CookiesConfig: { CookieBehavior: none }
+          HeadersConfig: { HeaderBehavior: none }
+          QueryStringsConfig: { QueryStringBehavior: whitelist, QueryStrings: [exp, sig] }
+
+  # S3 first (every variant made so far); on a miss, the images Lambda makes it.
+  ImagesDistribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Comment: Lyrcloud Images delivery
+        Enabled: true
+        HttpVersion: http2and3
+        IPV6Enabled: true
+        PriceClass: PriceClass_100
+        Origins:
+          - Id: variants
+            DomainName: !GetAtt ImagesBucket.RegionalDomainName
+            OriginAccessControlId: !GetAtt ImagesBucketOac.Id
+            S3OriginConfig: { OriginAccessIdentity: '' }
+          - Id: maker
+            DomainName: !Select [2, !Split ['/', !GetAtt ImagesFunctionUrl.FunctionUrl]]
+            OriginAccessControlId: !GetAtt ImagesLambdaOac.Id
+            CustomOriginConfig: { OriginProtocolPolicy: https-only, OriginSSLProtocols: [TLSv1.2], OriginReadTimeout: 30 }
+        OriginGroups:
+          Quantity: 1
+          Items:
+            - Id: images
+              FailoverCriteria: { StatusCodes: { Quantity: 2, Items: [403, 404] } }
+              Members:
+                Quantity: 2
+                Items: [{ OriginId: variants }, { OriginId: maker }]
+        DefaultCacheBehavior:
+          TargetOriginId: images
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD]
+          CachedMethods: [GET, HEAD]
+          Compress: false
+          CachePolicyId: !Ref ImagesCachePolicy
+          ResponseHeadersPolicyId: 60669652-455b-4ae9-85a4-c4c02393f86c # Managed-SimpleCORS
+          FunctionAssociations:
+            - EventType: viewer-request
+              FunctionARN: !GetAtt ImagesFormatFunction.FunctionMetadata.FunctionARN
+
+  ImagesBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref ImagesBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: cloudfront.amazonaws.com }
+            Action: s3:GetObject
+            Resource: !Sub '${ImagesBucket.Arn}/i/*'
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub 'arn:aws:cloudfront::${AWS::AccountId}:distribution/${ImagesDistribution}'
 
   # ---------------------------------------------------------------- realtime
 
@@ -559,6 +834,10 @@ Resources:
           VECTOR_BUCKET: !Sub 'lyrcloud-vectors-${AWS::AccountId}'
           REALTIME_ENDPOINT: !Sub 'https://${RealtimeApi}.execute-api.${AWS::Region}.amazonaws.com/live'
           REALTIME_URL: !Sub 'wss://${RealtimeApi}.execute-api.${AWS::Region}.amazonaws.com/live'
+          IMAGES_BUCKET: !Sub 'lyrcloud-images-${AWS::AccountId}'
+          IMAGES_URL: !Sub 'https://${ImagesDistribution.DomainName}'
+          IMAGES_DISTRIBUTION_ID: !Ref ImagesDistribution
+          IMAGES_FUNCTION: lyrcloud-images
       Code:
         S3Bucket: !Ref ArtifactsBucketName
         S3Key: !Ref LambdaCodeS3Key
@@ -720,6 +999,21 @@ Resources:
   WorkflowDeleteRoute:
     Type: AWS::ApiGatewayV2::Route
     Properties: { ApiId: !Ref ControlApi, RouteKey: 'DELETE /workflows/{proxy+}', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
+  ImagesListRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref ControlApi, RouteKey: 'GET /images', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
+  ImagesUploadRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref ControlApi, RouteKey: 'POST /images', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
+  ImagesGetRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref ControlApi, RouteKey: 'GET /images/{proxy+}', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
+  ImagesPostRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref ControlApi, RouteKey: 'POST /images/{proxy+}', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
+  ImagesDeleteRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref ControlApi, RouteKey: 'DELETE /images/{proxy+}', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
   AdminRoute:
     Type: AWS::ApiGatewayV2::Route
     Properties: { ApiId: !Ref ControlApi, RouteKey: 'GET /admin/{proxy+}', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
@@ -903,3 +1197,7 @@ Outputs:
     Value: !Ref FunctionsDomain
   RealtimeUrl:
     Value: !Sub 'wss://${RealtimeApi}.execute-api.${AWS::Region}.amazonaws.com/live'
+  ImagesUrl:
+    Value: !Sub 'https://${ImagesDistribution.DomainName}'
+  ImagesDistributionId:
+    Value: !Ref ImagesDistribution

@@ -18,6 +18,10 @@ import { createEmailService } from './email-service.mjs';
 import { ApiGatewayManagementApiClient, DeleteConnectionCommand, PostToConnectionCommand } from '@aws-sdk/client-apigatewaymanagementapi';
 import { createRealtimeService } from './realtime-service.mjs';
 import { createWorkflowService } from './workflow-service.mjs';
+import { S3Client } from '@aws-sdk/client-s3';
+import { CloudFrontClient } from '@aws-sdk/client-cloudfront';
+import { createImageService } from './image-service.mjs';
+import { presign } from './image-lazy.mjs';
 import { ddb as storageDdb, perform, readToken, StorageError } from './storage.mjs';
 
 // Storage and AI operations for one owner; shared with the API's /storage and /ai routes.
@@ -28,6 +32,7 @@ export async function performAny(owner, request) {
   if (request.op === 'ai.models') return listModels(await planOf(owner));
   if (String(request.op).startsWith('vectors.')) return vectors.perform(owner, request);
   if (String(request.op).startsWith('realtime.')) return realtime.perform(owner, request);
+  if (String(request.op).startsWith('images.')) return images.perform(owner, request);
   return perform(owner, request);
 }
 
@@ -126,6 +131,18 @@ export const realtime = createRealtimeService({
   get dataTable() { return process.env.DATA_TABLE_NAME; },
   get creditTable() { return process.env.CREDIT_TABLE_NAME; },
   planOf: (owner) => planOf(owner), secret: () => platformSecret(), url: () => process.env.REALTIME_URL || null,
+});
+
+// Images: env.IMAGES in functions and the API's /images routes. The images Lambda checks uploads and makes variants.
+export const images = createImageService({
+  ddb: storageDdb, s3: new S3Client({}), lambda: new LambdaClient({}), cloudfront: new CloudFrontClient({}),
+  get bucket() { return process.env.IMAGES_BUCKET; },
+  get dataTable() { return process.env.DATA_TABLE_NAME; },
+  get creditTable() { return process.env.CREDIT_TABLE_NAME; },
+  get imagesUrl() { return process.env.IMAGES_URL; },
+  get distributionId() { return process.env.IMAGES_DISTRIBUTION_ID; },
+  get inspectFunction() { return process.env.IMAGES_FUNCTION; },
+  secret: () => platformSecret(), planOf: (owner) => planOf(owner), presign,
 });
 
 // Workflows: env.SIGNUP in functions, the runtime's load/commit, and signed wake-ups from schedules.

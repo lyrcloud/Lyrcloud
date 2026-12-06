@@ -25,7 +25,7 @@ export const products = [
       ['Single-page apps', 'Set <code>"spa": true</code> and unknown routes get <code>index.html</code>.'],
       ['Purge from the CLI', '<code>lyrcloud cache purge</code> clears everything, one path or a prefix. Every deploy starts with a fresh cache.'],
       ['Safe by default', 'Private, cookie-setting, signed-in and Access-protected responses are never cached. <code>x-lyr-cache</code> shows HIT, MISS or BYPASS.'],
-      ['Image optimization & edge locations', 'Coming soon.'],
+      ['Image optimization', 'Resize and convert images to AVIF or WebP from the URL with <a href="/products/images/">Lyrcloud Images</a>.'],
     ],
     code: `// lyrcloud.json: "assets": "public"
 export default {
@@ -295,6 +295,37 @@ export default {
 };
 
 // $ lyrcloud workflows event orders <id> shipped --payload '{"tracking":"1Z…"}'`,
+  },
+  {
+    slug: 'images',
+    icon: '▣',
+    name: 'Images',
+    group: 'Developer platform',
+    tagline: 'Store an image once. Serve it at any size.',
+    summary: 'Upload an image and get URLs for every size you need, as AVIF or WebP for the browsers that take them. Sizes are made the first time they are asked for and then served from the CDN, so you pay for a size once, not for every view.',
+    features: [
+      ['Any size from the URL', '<code>w=800,h=600,fit=cover</code>, gravity (or <code>auto</code> for the interesting part), quality, format, device pixel ratio, blur, sharpen and rotate. Named sizes too: thumbnail, avatar, small, medium, large.'],
+      ['AVIF and WebP automatically', 'One URL; each browser gets the smallest format it can show. Transparent images stay transparent.'],
+      ['Pay once per size', 'A size counts as a transform the first time it is made. Every view after that comes from the CDN, free.'],
+      ['Private images', 'Mark an image private and it is only served with a signed link that expires.'],
+      ['Uploads from anywhere', '<code>env.IMAGES.upload()</code> from a function, a URL to fetch, the CLI, the dashboard, or a one-time form the browser posts straight to storage (up to 20 MB).'],
+      ['Included in every plan', 'Launch: 1,000 images and 5,000 transforms a month. Scale: 100,000 and 100,000. Enterprise: 1M and 1M. Past that, $0.50 per 1,000 transforms from Lyrcloud credit.'],
+    ],
+    code: `// lyrcloud.json: "images": "IMAGES"
+export default {
+  async fetch(request, env) {
+    const image = await env.IMAGES.upload(await request.arrayBuffer(), {
+      metadata: { alt: 'A red bike' },
+    });
+    return Response.json({
+      thumbnail: image.urls.thumbnail,             // 200×200, cropped
+      hero: image.base + 'w=1600,h=900,fit=cover',  // any size, AVIF or WebP
+    });
+  },
+};
+
+// $ lyrcloud images upload bike.jpg
+// $ lyrcloud images url <id> w=400,h=300,fit=cover`,
   },
   {
     slug: 'zero-trust',

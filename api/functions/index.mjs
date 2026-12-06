@@ -81,6 +81,13 @@
 //   POST   /workflows/{name}/instances/{id}/events     { type, payload? } for step.waitForEvent
 //   POST   /workflows/{name}/instances/{id}/terminate|resume
 //
+// Images (images.mjs, image-service.mjs; delivered by the images CDN and images-handler.mjs; also env.IMAGES):
+//   GET    /images                       ?cursor=  your images, this month's transforms and the plan's allowance
+//   POST   /images                       { data: base64 | url, id?, metadata?, private? } upload one
+//   POST   /images/direct-upload         { id?, metadata?, private? } -> a one-time form the browser posts to
+//   GET|POST|DELETE /images/{id}         one image and its URLs / { metadata?, private? } / delete it
+//   POST   /images/{id}/signed-url       { variant?, expiresIn? } a link to a private image
+//
 // Lyrcloud Access (access.mjs):
 //   POST /access/grant              { to } from www.lyrcloud.com/access/: checks the signed-in visitor
 //                                   against the function's allow-list, logs it, returns the ticket URL
@@ -171,7 +178,7 @@ import { cleanConsumers } from './queues.mjs';
 import { engine as dbEngine } from './db-lazy.mjs';
 import { labelError, MAX_TOKENS, newToken, parseToken, secretMatches, tokenKey, tokenMayCall, tokensPk } from './tokens.mjs';
 import { cleanSecurity } from './security.mjs';
-import { performAny, platformSecret, realtime, vectors } from './platform.mjs';
+import { images, performAny, platformSecret, realtime, vectors } from './platform.mjs';
 import { cleanBindings, perform, signToken, StorageError } from './storage.mjs';
 import { addZipEntry, listZip, ZipError } from './zip.mjs';
 
@@ -548,7 +555,7 @@ function checkUpload(body, who) {
   if (mainProblem) return error(400, mainProblem);
   const [vars, varsProblem] = cleanVars(body.vars);
   if (varsProblem) return error(400, varsProblem);
-  const [bindings, bindingsProblem] = cleanBindings({ kv: body.kv, buckets: body.buckets, ai: body.ai, databases: body.databases, queues: body.queues, email: body.email, vectors: body.vectors, realtime: body.realtime, workflows: body.workflows }, vars);
+  const [bindings, bindingsProblem] = cleanBindings({ kv: body.kv, buckets: body.buckets, ai: body.ai, databases: body.databases, queues: body.queues, email: body.email, vectors: body.vectors, realtime: body.realtime, workflows: body.workflows, images: body.images }, vars);
   if (bindingsProblem) return error(400, bindingsProblem);
   const [consumers, consumersProblem] = cleanConsumers(body.queues);
   if (consumersProblem) return error(400, consumersProblem);
@@ -1219,6 +1226,7 @@ export const handler = async (event) => {
     if (path === '/vectors' || path.startsWith('/vectors/')) return await vectors.routes(event, method, path, who, { json, error, parseJson });
     if (path === '/realtime' || path.startsWith('/realtime/')) return await realtime.routes(event, method, path, who, { json, error, parseJson });
     if (path === '/workflows' || path.startsWith('/workflows/')) return await workflows.routes(event, method, path, who, { json, error, parseJson });
+    if (path === '/images' || path.startsWith('/images/')) return await images.routes(event, method, path, who, { json, error, parseJson });
     if (path === '/access/grant' && method === 'POST') return await grantAccess(event, who);
     return error(404, 'not_found');
   } catch (err) {

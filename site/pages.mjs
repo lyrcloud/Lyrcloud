@@ -39,7 +39,7 @@ const plans = [
     price: '$0',
     period: '/month',
     blurb: 'For prototypes, personal sites, and early product launches.',
-    items: ['Global CDN', 'Managed TLS', 'Unmetered DDoS protection', '5 edge functions with secrets and rollback', '2 cron triggers per function (every 5 min)', '1 serverless SQL database (0.5 GB)', '5 queues, 100k messages a month', 'Email from your domain: 3,000 a month', '2 vector indexes, 200k writes + queries a month', 'Realtime: 100 connections, 500k messages a month', '10 workflows, 20k steps a month', 'Community support'],
+    items: ['Global CDN', 'Managed TLS', 'Unmetered DDoS protection', '5 edge functions with secrets and rollback', '2 cron triggers per function (every 5 min)', '1 serverless SQL database (0.5 GB)', '5 queues, 100k messages a month', 'Email from your domain: 3,000 a month', '2 vector indexes, 200k writes + queries a month', 'Realtime: 100 connections, 500k messages a month', '10 workflows, 20k steps a month', 'Images: 1,000 stored, 5k transforms a month', 'Community support'],
     cta: ['/sign-up/?plan=launch', 'Start for free'],
   },
   {
@@ -47,7 +47,7 @@ const plans = [
     price: '$29',
     period: '/month',
     blurb: 'For growing businesses that need deeper observability and controls.',
-    items: ['Everything in Launch', 'Managed WAF rulesets', 'Image optimization', '50 edge functions, 10 cron triggers each (every minute)', '5 SQL databases, 5 GB, 3M DPU a month', '50 queues, 5M messages a month', '50,000 emails a month', '20 vector indexes, 5M writes + queries a month', 'Realtime: 5,000 connections, 10M messages a month', '100 workflows, 2M steps a month', 'Priority support'],
+    items: ['Everything in Launch', 'Managed WAF rulesets', 'Images: 100,000 stored, 100k transforms a month', '50 edge functions, 10 cron triggers each (every minute)', '5 SQL databases, 5 GB, 3M DPU a month', '50 queues, 5M messages a month', '50,000 emails a month', '20 vector indexes, 5M writes + queries a month', 'Realtime: 5,000 connections, 10M messages a month', '100 workflows, 2M steps a month', 'Priority support'],
     cta: ['/sign-up/?plan=scale', 'Choose Scale'],
     highlighted: true,
   },
@@ -55,7 +55,7 @@ const plans = [
     name: 'Enterprise',
     price: 'Custom',
     blurb: 'For mission-critical platforms with compliance and dedicated success needs.',
-    items: ['Everything in Scale', '250 queues, 50M messages a month', '500,000 emails a month', '100 vector indexes, 50M writes + queries a month', 'Realtime: 50,000 connections, 100M messages a month', '1,000 workflows, 20M steps a month', 'Private edge networking', '100% uptime SLA', 'Bot management', 'Dedicated onboarding'],
+    items: ['Everything in Scale', '250 queues, 50M messages a month', '500,000 emails a month', '100 vector indexes, 50M writes + queries a month', 'Realtime: 50,000 connections, 100M messages a month', '1,000 workflows, 20M steps a month', 'Images: 1M stored, 1M transforms a month', 'Private edge networking', '100% uptime SLA', 'Bot management', 'Dedicated onboarding'],
     cta: ['/contact/', 'Contact sales'],
   },
 ];
@@ -88,7 +88,7 @@ const home = {
     <main>
       <section id="top" class="hero section-grid">
         <div class="hero-copy">
-          <a class="eyebrow announce" href="/products/workflows/"><span class="announce-tag">New</span> Workflows: multi-step jobs that retry, sleep and wait, plus realtime and vector search <span aria-hidden="true">→</span></a>
+          <a class="eyebrow announce" href="/products/images/"><span class="announce-tag">New</span> Images: store once, serve any size as AVIF or WebP, plus workflows and realtime <span aria-hidden="true">→</span></a>
           <h1>Build, secure, and scale on <span class="text-gradient">one cloud</span>.</h1>
           <p class="hero-lede">Lyrcloud brings application delivery, edge compute, Zero Trust access, and AI workflow hosting into a single, elegant control plane for modern teams.</p>
           <div class="cta-row">
@@ -373,6 +373,7 @@ const cliCommands = [
   ['lyrcloud vectors list|create|add|import|query|remove|delete', 'Vector indexes for semantic search and RAG: add text or vectors and search by meaning.'],
   ['lyrcloud realtime [status]|publish|listen|who|token|disconnect', 'WebSocket channels: send to a channel, watch it live from the terminal, and see who is online.'],
   ['lyrcloud workflows [list]|runs|start|status|event|terminate|resume|delete', 'Durable workflows: start instances, see every step, and send the events they wait for.'],
+  ['lyrcloud images [list]|upload|show|url|private|public|delete', 'Images: upload a file or URL, get a link at any size, and make images private.'],
   ['lyrcloud tokens list|create|revoke', 'Deploy tokens for CI: set one as <code>LYRCLOUD_TOKEN</code> and <code>lyrcloud deploy</code> runs without a sign-in.'],
   ['lyrcloud whoami / logout', 'Show who you’re signed in as, or sign out on this computer.'],
   ['lyrcloud kv list|get|put|delete <ns>', 'Read and write a KV namespace your functions use.'],
@@ -671,6 +672,35 @@ await env.ORDERS.get('order-42').sendEvent({ type: 'shipped', payload: { trackin
         </div>
       </section>
 
+      <section id="images" class="section">
+        <div class="section-heading compact">
+          <span class="eyebrow">Images</span>
+          <h2>Store an image once, serve it at any size</h2>
+          <p>Add <code class="inline">"images": "IMAGES"</code> to <code class="inline">lyrcloud.json</code>. Every image is served at <code class="inline">https://&lt;images CDN&gt;/i/&lt;account&gt;/&lt;id&gt;/&lt;variant&gt;</code>, where the variant is a named size (<code class="inline">public</code>, <code class="inline">large</code>, <code class="inline">medium</code>, <code class="inline">small</code>, <code class="inline">thumbnail</code>, <code class="inline">avatar</code>) or options: <code class="inline">w</code>, <code class="inline">h</code>, <code class="inline">fit</code> (cover, contain, inside, fill), <code class="inline">g</code> (gravity or auto), <code class="inline">q</code>, <code class="inline">f</code> (avif, webp, jpeg, png), <code class="inline">dpr</code>, <code class="inline">blur</code>, <code class="inline">sharpen</code>, <code class="inline">rotate</code>. Without <code class="inline">f</code>, browsers get AVIF or WebP when they take them. Only the first time a size is made counts as a transform; past the plan, $0.50 per 1,000 from credit, and with no credit left new sizes fall back to <code class="inline">public</code>. Manage images in the <a href="/dash/#/images">dashboard</a>.</p>
+        </div>
+        <div class="section-grid">
+          <pre class="snippet"><code>${escape(`// From a function (bytes up to ~4 MB, or a URL up to 20 MB)
+const image = await env.IMAGES.upload(await request.arrayBuffer(), { metadata: { alt: 'Bike' } });
+image.urls.thumbnail;                 // .../thumbnail
+image.base + 'w=800,h=600,fit=cover'; // any size
+
+// Private images: a link that expires
+await env.IMAGES.update(image.id, { private: true });
+const { url } = await env.IMAGES.signedUrl(image.id, { variant: 'small', expiresIn: 3600 });`)}</code></pre>
+          <pre class="snippet"><code>${escape(`// Big files straight from the browser (up to 20 MB)
+const { id, uploadURL, fields } = await env.IMAGES.directUpload();
+// in the page:
+const form = new FormData();
+Object.entries(fields).forEach(([k, v]) => form.append(k, v));
+form.append('Content-Type', file.type);
+form.append('file', file);
+await fetch(uploadURL, { method: 'POST', body: form });
+
+// lyrcloud images upload bike.jpg
+// lyrcloud images url <id> w=400,h=300,fit=cover`)}</code></pre>
+        </div>
+      </section>
+
       <section id="realtime" class="section">
         <div class="section-heading compact">
           <span class="eyebrow">Realtime</span>
@@ -848,7 +878,7 @@ const comparison = [
   ['Custom domains', '3', 'Unlimited', 'Unlimited'],
   ['Edge function requests', '100k / day', '10M / month', 'Custom'],
   ['Managed WAF rulesets', '—', '✓', '✓'],
-  ['Image optimization', '—', '✓', '✓'],
+  ['Images stored (transforms a month)', '1,000 (5k)', '100,000 (100k)', '1M (1M)'],
   ['Bot management', '—', 'Basic', 'Advanced'],
   ['Zero Trust seats', '5', '50', 'Unlimited'],
   ['Vector indexes (writes + queries a month)', '2 (200k)', '20 (5M)', '100 (50M)'],

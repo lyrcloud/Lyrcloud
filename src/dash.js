@@ -17,6 +17,7 @@ import { createEmailConsole } from './email-console.js';
 import { createVectorsConsole } from './vectors-console.js';
 import { createRealtimeConsole } from './realtime-console.js';
 import { createWorkflowsConsole } from './workflows-console.js';
+import { createImagesConsole } from './images-console.js';
 
 const STORE_KEY = 'lyrcloud.dash.v1';
 const app = document.getElementById('app');
@@ -223,7 +224,7 @@ function bindCharts() {
 
 const icons = {
   home: '⌂', sites: '◎', workers: '{}', projects: '⇪', workspace: '⌨', settings: '⚙', overview: '▤', analytics: '📈',
-  databases: '⛁', queues: '⇶', email: '✉', vectors: '⌖', realtime: '⇄', workflows: '⤳', dns: '☍', ssl: '🔒', security: '🛡', caching: '⚡', add: '+', users: '👥', plans: '★', domains: '🌐', cloud: '☁', partners: '🤝',
+  databases: '⛁', queues: '⇶', email: '✉', vectors: '⌖', realtime: '⇄', workflows: '⤳', images: '▣', dns: '☍', ssl: '🔒', security: '🛡', caching: '⚡', add: '+', users: '👥', plans: '★', domains: '🌐', cloud: '☁', partners: '🤝',
 };
 
 const ROLE_LABELS = { superadmin: 'Super admin', admin: 'Admin', user: 'User' };
@@ -258,6 +259,7 @@ function sidebar(route) {
     ['#/vectors', 'Vectors', icons.vectors, route.view === 'vectors'],
     ['#/realtime', 'Realtime', icons.realtime, route.view === 'realtime'],
     ['#/workflows', 'Workflows', icons.workflows, route.view === 'workflows' || route.view === 'workflow'],
+    ['#/images', 'Images', icons.images, route.view === 'images'],
     ['#/settings', 'Account settings', icons.settings, route.view === 'settings'],
   ];
   accountLinks.splice(3, 0, ['#/plans', 'Plans', icons.plans, route.view === 'plans']);
@@ -591,6 +593,9 @@ const views = {
   },
   workflow(route) {
     return workflowsConsole.detailView(route);
+  },
+  images() {
+    return imagesConsole.view();
   },
 
   settings() {
@@ -4082,6 +4087,10 @@ const workflowsConsole = createWorkflowsConsole({
   api, base: FUNCTIONS_API_BASE, esc, pageHead, render: () => render(), toast, confirmed, formatDate, go: (hash) => go(hash),
   route: () => currentRoute || parseRoute(),
 });
+const imagesConsole = createImagesConsole({
+  api, base: FUNCTIONS_API_BASE, esc, pageHead, render: () => render(), toast, confirmed, formatDate,
+  route: () => currentRoute || parseRoute(),
+});
 const realtimeConsole = createRealtimeConsole({
   api, base: FUNCTIONS_API_BASE, esc, pageHead, render: () => render(), toast, formatDate,
   route: () => currentRoute || parseRoute(),
@@ -4109,6 +4118,7 @@ function render() {
   vectorsConsole.afterRender(currentRoute);
   realtimeConsole.afterRender(currentRoute);
   workflowsConsole.afterRender(currentRoute);
+  imagesConsole.afterRender(currentRoute);
   if (isCloudView(currentRoute.view)) cloudAfterRender(currentRoute);
   if (currentRoute.view === 'marketplace') marketplaceAfterRender(currentRoute);
   if (isAdminView() && profile && isStaff(profile.role)) {
@@ -4938,6 +4948,8 @@ Object.assign(clickActions, realtimeConsole.clickActions);
 Object.assign(formActions, realtimeConsole.formActions);
 Object.assign(clickActions, workflowsConsole.clickActions);
 Object.assign(formActions, workflowsConsole.formActions);
+Object.assign(clickActions, imagesConsole.clickActions);
+Object.assign(formActions, imagesConsole.formActions);
 Object.assign(changeActions, affiliateChangeActions);
 Object.assign(formActions, affiliateFormActions);
 

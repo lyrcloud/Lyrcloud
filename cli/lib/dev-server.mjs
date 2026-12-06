@@ -51,6 +51,17 @@ const call = (request) => {
   if (request.op === 'realtime.publish') return api('POST', '/realtime/publish', { body: { channel: request.channel, data: request.data } });
   if (request.op === 'realtime.presence') return api('GET', `/realtime/channels/${encodeURIComponent(request.channel)}`);
   if (request.op === 'realtime.disconnect') return api('POST', '/realtime/disconnect', { body: { user: request.user } });
+  // Images are the real ones on Lyrcloud, through the API as you.
+  if (String(request.op).startsWith('images.')) {
+    const path = (id) => `/images/${encodeURIComponent(id)}`;
+    if (request.op === 'images.upload') return api('POST', '/images', { body: { ...(request.options || {}), data: request.data, url: request.url } }).then((out) => out.image);
+    if (request.op === 'images.direct') return api('POST', '/images/direct-upload', { body: request.options || {} });
+    if (request.op === 'images.get') return api('GET', path(request.id)).then((out) => out.image);
+    if (request.op === 'images.list') return api('GET', `/images${request.options?.cursor ? `?cursor=${encodeURIComponent(request.options.cursor)}` : ''}`).then(({ images, cursor }) => ({ images, cursor }));
+    if (request.op === 'images.update') return api('POST', path(request.id), { body: request.changes || {} }).then((out) => out.image);
+    if (request.op === 'images.delete') return api('DELETE', path(request.id));
+    if (request.op === 'images.signedUrl') return api('POST', `${path(request.id)}/signed-url`, { body: { variant: request.variant, expiresIn: request.expiresIn } });
+  }
   // Workflows this project runs execute here, in memory (see local-workflows.mjs).
   if (String(request.op).startsWith('workflow.')) return flows.perform(request);
   if (request.op === 'queue.send') return sendLocal(request);
