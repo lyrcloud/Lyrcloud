@@ -10,6 +10,8 @@
 //   PUT    /domains/sites/{domain}/cdn            { mode: 'proxy', origin } | { mode: 'function', fn } | { mode: 'app', origin } turn the CDN on
 //                                                 ('app': a cloud app such as Cloud Run, sent its own Host instead of the visitor's)
 //                                                 or change the origin; { mode: 'off' } turns it off
+//   PUT    /domains/sites/{domain}/routing        { routes: [{ path, origin }], spa } send paths such as /api/* to another
+//                                                 origin and serve index.html for a single-page app's page paths
 //   POST   /domains/sites/{domain}/purge          { paths?: ['/a', '/b*'] } clear the CDN cache (everything by default)
 //
 // Every zone uses one reusable delegation set, so all sites share four name servers. A site is "pending"
@@ -39,7 +41,7 @@ import {
 import { ACMClient, DeleteCertificateCommand, DescribeCertificateCommand, RequestCertificateCommand } from '@aws-sdk/client-acm';
 import { DeleteCommand, GetCommand, PutCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { cleanDomain, fromRecordSet, recordError, recordName, route53RecordSet } from './rules.mjs';
-import { cleanProtect, DEFAULT_PROTECT, EdgeError, tenantCustomizations, writeEdge } from './edge.mjs';
+import { cleanProtect, cleanRouting, DEFAULT_PROTECT, EdgeError, isS3Host, newEdgeSecret, tenantCustomizations, writeEdge } from './edge.mjs';
 import { DnssecError } from './dnssec.mjs';
 import { MailError } from './mail.mjs';
 import { siteStats, STATS_RANGES } from './stats.mjs';
@@ -258,12 +260,57 @@ export function createSites(ctx) {
       activatedAt: site.activatedAt || null, checkedAt: site.checkedAt || null, registered: site.source === 'registered',
       cdn: cdn ? { mode: cdn.mode, origin: cdn.origin || null, fn: cdn.fn || null, status: cdn.status, hosts: cdn.hosts, message: cdn.message || null, liveAt: cdn.liveAt || null } : null,
       cdnAvailable: cdnOn(),
+      routing: { routes: site.routing?.routes || [], spa: site.routing?.spa === true },
+      ...(bucketPolicyFor(site) ? { bucketPolicy: bucketPolicyFor(site) } : {}),
       protect: { ...DEFAULT_PROTECT, ...(site.protect || {}) },
       features: { edge: Boolean(KVS_ARN), firewall: Boolean(KVS_ARN), dnssec: Boolean(dnssec()?.available()), email: Boolean(mail()?.on()), stats: Boolean(logs && CDN_LOG_GROUP) },
       dnssec: dnssec() ? dnssec().publicState(site) : { status: 'off' },
       email: mail() ? mail().publicState(site) : { status: 'off', routes: [] },
       ...(records ? { records } : {}),
     };
+  }
+
+  // The origin the edge sees for the site (not for Edge Functions, whose origin is the router).
+  const mainOrigin = (site) => (site.cdn && site.cdn.mode !== 'function' ? site.cdn.originHost : null);
+  const s3Origins = (site) => [mainOrigin(site)].filter(isS3Host);
+
+  // What a private S3 bucket's policy needs so this site's CDN can read it: signed by the distribution, with the
+  // site's secret Referer (so no other site on the same distribution can read the bucket).
+  function bucketPolicyFor(site) {
+    const buckets = [...new Set(s3Origins(site).map((host) => host.replace(/\.s3[.-].*$/, '')))];
+    if (!buckets.length || !site.routing?.secret || !site.cdn) return null;
+    const account = String(KVS_ARN).split(':')[4];
+    return {
+      Version: '2012-10-17',
+      Statement: [{
+        Sid: 'LyrcloudCdnRead', Effect: 'Allow', Principal: { Service: 'cloudfront.amazonaws.com' }, Action: 's3:GetObject',
+        Resource: buckets.map((bucket) => `arn:aws:s3:::${bucket}/*`),
+        Condition: { StringEquals: { 'AWS:SourceArn': `arn:aws:cloudfront::${account}:distribution/${distributionFor(site.cdn.mode)}`, 'aws:Referer': site.routing.secret } },
+      }],
+    };
+  }
+
+  // Writes the site's edge entries (security, redirects, routing). A site with an S3 origin gets a secret first.
+  async function syncEdge(site) {
+    if (!KVS_ARN) return site;
+    if (s3Origins(site).length && !site.routing?.secret) site = await save(site, { routing: { routes: [], spa: false, ...(site.routing || {}), secret: newEdgeSecret() } });
+    const protect = { ...DEFAULT_PROTECT, ...(site.protect || {}) };
+    await writeEdge(kvs, KVS_ARN, [site.domain, `www.${site.domain}`], protect, site.domain, site.routing || null, mainOrigin(site));
+    return site;
+  }
+
+  async function setRouting(site, body) {
+    if (!KVS_ARN) throw new SiteError(503, 'Path routing isn’t switched on for Lyrcloud yet.');
+    let routing;
+    try {
+      routing = cleanRouting(body, site.domain);
+    } catch (err) {
+      if (err instanceof EdgeError) throw new SiteError(400, err.message);
+      throw err;
+    }
+    if (site.cdn?.mode === 'function' && routing.routes.length) throw new SiteError(400, 'Sites served by an Edge Function route paths in the function itself.');
+    const next = await save(site, { routing: { ...routing, ...(site.routing?.secret ? { secret: site.routing.secret } : {}) } });
+    return syncEdge(next);
   }
 
   // Customer-editable records, plus read-only entries for what the CDN and its certificate manage.
@@ -428,6 +475,7 @@ export function createSites(ctx) {
       const raw = String(body.origin || '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/[/:].*$/, '').replace(/\.$/, '');
       if (isIP(raw) === 4) return { mode: 'proxy', origin: raw, originHost: `${ORIGIN_LABEL}.${site.domain}` };
       if (isIP(raw) === 6 || raw.includes(':')) throw new SiteError(400, 'Use an IPv4 address or a host name for the origin.');
+      if (isS3Host(raw)) throw new SiteError(400, 'To serve a site from an S3 bucket, choose “Cloud app” and enter the bucket’s address.');
       const host = cleanDomain(raw) || (/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(raw) ? raw : null);
       if (!host) throw new SiteError(400, 'Enter your server’s IPv4 address or host name, like 203.0.113.10 or origin.example.net.');
       if ([site.domain, `www.${site.domain}`].includes(host)) {
@@ -440,6 +488,13 @@ export function createSites(ctx) {
       const host = String(body.origin || '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/[/:].*$/, '').replace(/\.$/, '');
       if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(host) || isIP(host)) throw new SiteError(400, 'Enter your app’s own address, like web-abc.a.run.app.');
       if ([site.domain, `www.${site.domain}`].includes(host)) throw new SiteError(400, 'Use the app’s own address, not this domain.');
+      if (isS3Host(host)) {
+        const region = process.env.AWS_REGION || 'us-east-1';
+        const m = /^([a-z0-9][a-z0-9.-]{1,61}[a-z0-9])\.s3[.-](?:([a-z0-9-]+)\.)?amazonaws\.com$/.exec(host);
+        if (!m || m[1].includes('.')) throw new SiteError(400, 'Enter the bucket’s address, like my-site.s3.us-east-1.amazonaws.com.');
+        if ((m[2] || 'us-east-1') !== region) throw new SiteError(400, `The bucket needs to be in ${region} for now.`);
+        return { mode: 'app', origin: host, originHost: `${m[1]}.s3.${region}.amazonaws.com` };
+      }
       return { mode: 'app', origin: host, originHost: host };
     }
     if (body?.mode === 'function') {
@@ -462,7 +517,11 @@ export function createSites(ctx) {
     return target === site.domain ? [site.domain, www] : [site.domain];
   }
 
-  const originParam = (cdn) => (cdn.mode === 'function' ? [{ Name: 'fn', Value: cdn.fn }] : [{ Name: 'origin', Value: cdn.originHost }]);
+  // A cloud app served from a private S3 bucket also fills the distribution's "bucket" origin.
+  const originParam = (cdn) => (cdn.mode === 'function' ? [{ Name: 'fn', Value: cdn.fn }]
+    : [{ Name: 'origin', Value: cdn.originHost }, ...(cdn.mode === 'app' && isS3Host(cdn.originHost) ? bucketParams(cdn.originHost) : [])]);
+  // bucket.s3.us-east-1.amazonaws.com -> the bucket's name (the distribution's bucket origin is in this Region).
+  const bucketParams = (host) => [{ Name: 'bucket', Value: host.replace(/\.s3[.-].*$/, '') }];
   const distributionFor = (mode) => (mode === 'proxy' ? PROXY_DISTRIBUTION_ID : mode === 'app' ? APP_DISTRIBUTION_ID : FUNCTION_DISTRIBUTION_ID);
   const tenantName = (domain) => `site-${domain.replace(/[^a-z0-9-]/g, '-')}`.slice(0, 120);
 
@@ -492,7 +551,7 @@ export function createSites(ctx) {
           Parameters: originParam(cdn), Customizations: tenant.Customizations, Enabled: true,
         }));
       }
-      return save(site, { cdn });
+      return syncEdge(await save(site, { cdn }));
     }
     const hosts = await hostsFor(site);
     await writeOriginRecord(site, settings);
@@ -501,7 +560,7 @@ export function createSites(ctx) {
       IdempotencyToken: site.domain.replace(/[^a-z0-9]/g, '').slice(0, 32), Tags: [{ Key: 'lyrcloud', Value: 'site' }, { Key: 'site', Value: site.domain }],
       Options: { CertificateTransparencyLoggingPreference: 'ENABLED' },
     }));
-    const next = await save(site, { cdn: { ...settings, hosts, status: 'certificate', certificateArn: cert.CertificateArn, startedAt: now(), message: 'Issuing the HTTPS certificate.' } });
+    const next = await syncEdge(await save(site, { cdn: { ...settings, hosts, status: 'certificate', certificateArn: cert.CertificateArn, startedAt: now(), message: 'Issuing the HTTPS certificate.' } }));
     return advanceCdn(next);
   }
 
@@ -648,8 +707,7 @@ export function createSites(ctx) {
       throw err;
     }
     if (protect.ips.allow.length && protect.ips.block.length) throw new SiteError(400, 'Use either an allow list or a block list of IP addresses, not both.');
-    const hosts = [site.domain, `www.${site.domain}`];
-    await writeEdge(kvs, KVS_ARN, hosts, protect, site.domain);
+    await writeEdge(kvs, KVS_ARN, [site.domain, `www.${site.domain}`], protect, site.domain, site.routing || null, mainOrigin(site));
     // The firewall and country rules belong to the CDN tenant; update it if it exists.
     if (site.cdn?.tenantId) {
       const { DistributionTenant: tenant, ETag } = await cloudfront.send(new GetDistributionTenantCommand({ Identifier: site.cdn.tenantId }));
@@ -684,7 +742,7 @@ export function createSites(ctx) {
         }
         return error(404, 'not_found');
       }
-      const match = path.match(/^\/domains\/sites\/([^/]+)(\/records|\/cdn|\/purge|\/protect|\/dnssec|\/email|\/email\/destinations|\/stats)?$/);
+      const match = path.match(/^\/domains\/sites\/([^/]+)(\/records|\/cdn|\/routing|\/purge|\/protect|\/dnssec|\/email|\/email\/destinations|\/stats)?$/);
       if (!match) return error(404, 'not_found');
       let site = await owned(decodeURIComponent(match[1]), who);
       if (!site) return error(404, 'That site isn’t in your account.');
@@ -709,6 +767,7 @@ export function createSites(ctx) {
         return json(200, { saved: true });
       }
       if (part === '/cdn' && method === 'PUT') return json(200, { site: publicSite(await setCdn(site, parseJson(event))) });
+      if (part === '/routing' && method === 'PUT') return json(200, { site: publicSite(await setRouting(site, parseJson(event))) });
       if (part === '/purge' && method === 'POST') return json(200, await purge(site, parseJson(event)));
       if (part === '/protect' && method === 'PUT') return json(200, { site: publicSite(await setProtect(site, parseJson(event))) });
       if (part === '/dnssec' && method === 'PUT') {

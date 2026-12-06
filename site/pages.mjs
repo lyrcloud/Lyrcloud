@@ -779,6 +779,30 @@ https://d2h5lrq5vx7ndf.cloudfront.net/status/acme/badge.svg`)}</code></pre>
         </div>
       </section>
 
+      <section id="routing" class="section">
+        <div class="section-heading compact">
+          <span class="eyebrow">CDN path routing</span>
+          <h2>One domain, several origins</h2>
+          <p>With a site on the Lyrcloud CDN (Dashboard → your site → CDN &amp; HTTPS), the main origin serves the site and path routes send chosen paths elsewhere, such as <code class="inline">/api/*</code> to an API. A path matches exactly, or everything under it when it ends with <code class="inline">*</code>; up to 40 routes, checked in order. Routed requests keep the visitor’s method, query string, cookies and <code class="inline">Authorization</code> header, and reach the origin with its own host name. Turn on <em>single-page app</em> and paths without a file extension get <code class="inline">/index.html</code>. To serve from a private S3 bucket, choose <em>Cloud app or S3 bucket</em>, enter <code class="inline">bucket.s3.us-east-1.amazonaws.com</code> and add the bucket policy statement the dashboard shows: requests are signed with origin access control and carry a secret only your site sends.</p>
+        </div>
+        <div class="section-grid">
+          <pre class="snippet"><code>${escape(`# PUT https://<domains API>/domains/sites/example.com/routing
+{
+  "routes": [
+    { "path": "/api/*",  "origin": "my-api.execute-api.us-east-1.amazonaws.com" },
+    { "path": "/login",  "origin": "auth.example.net" }
+  ],
+  "spa": true
+}`)}</code></pre>
+          <pre class="snippet"><code>${escape(`# The site itself from a private S3 bucket
+PUT /domains/sites/example.com/cdn
+{ "mode": "app", "origin": "example-site.s3.us-east-1.amazonaws.com" }
+
+# lyrshop.com runs this way: the storefront from S3,
+# 25 API paths to API Gateway, single-page app on.`)}</code></pre>
+        </div>
+      </section>
+
       <section id="links" class="section">
         <div class="section-heading compact">
           <span class="eyebrow">Links</span>

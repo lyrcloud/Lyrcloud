@@ -26,6 +26,7 @@ export const products = [
       ['Purge from the CLI', '<code>lyrcloud cache purge</code> clears everything, one path or a prefix. Every deploy starts with a fresh cache.'],
       ['Safe by default', 'Private, cookie-setting, signed-in and Access-protected responses are never cached. <code>x-lyr-cache</code> shows HIT, MISS or BYPASS.'],
       ['Image optimization', 'Resize and convert images to AVIF or WebP from the URL with <a href="/products/images/">Lyrcloud Images</a>.'],
+      ['Path routing for your own domain', 'Put your domain on the CDN and send paths like <code>/api/*</code> to your API while the rest comes from your server, cloud app or a private S3 bucket. Single-page apps get <code>index.html</code> for page paths.'],
     ],
     code: `// lyrcloud.json: "assets": "public"
 export default {

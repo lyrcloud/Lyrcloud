@@ -220,6 +220,37 @@ Resources:
           SslSupportMethod: sni-only
           MinimumProtocolVersion: TLSv1.2_2021
 
+  # Cloud apps follow their own Cache-Control. The visitor's host (copied by the edge function into x-lyr-host)
+  # keeps each site's cache apart without sending Host to the origin, and Authorization keeps signed-in replies apart
+  # and reaches the origin.
+  BucketAccessControl:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub '${AWS::StackName}-buckets'
+        Description: Lyrcloud CDN reading customers' private S3 buckets
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  AppCachePolicy:
+    Type: AWS::CloudFront::CachePolicy
+    Properties:
+      CachePolicyConfig:
+        Name: !Sub '${AWS::StackName}-app'
+        Comment: Origin Cache-Control, keyed by site, query string, cookies and Authorization
+        MinTTL: 0
+        DefaultTTL: 0
+        MaxTTL: 31536000
+        ParametersInCacheKeyAndForwardedToOrigin:
+          EnableAcceptEncodingGzip: true
+          EnableAcceptEncodingBrotli: true
+          HeadersConfig:
+            HeaderBehavior: whitelist
+            Headers: [x-lyr-host, authorization, origin, x-http-method-override, x-http-method, x-method-override]
+          CookiesConfig: { CookieBehavior: all }
+          QueryStringsConfig: { QueryStringBehavior: all }
+
   # Cloud apps (Cloud Run, Container Apps, AWS load balancers, Lyrcloud Cloud services) route by their own
   # host name, so this one sends the origin its own Host instead of the visitor's.
   AppDistribution:
@@ -237,7 +268,19 @@ Resources:
                 StringSchema:
                   Required: true
                   Comment: Host name of the customer's cloud app (its own HTTPS address)
+            - Name: bucket
+              Definition:
+                StringSchema:
+                  Required: false
+                  DefaultValue: !Sub 'lyrcloud-links-${AWS::AccountId}'
+                  Comment: Name of a private S3 bucket in this Region the site is served from (the edge selects this origin)
         Origins:
+          # A private S3 bucket, signed with origin access control. The bucket's policy also requires the site's
+          # secret Referer, so other sites on this distribution can't read it.
+          - Id: bucket
+            DomainName: !Sub '{{bucket}}.s3.${AWS::Region}.amazonaws.com'
+            S3OriginConfig: { OriginAccessIdentity: '' }
+            OriginAccessControlId: !GetAtt BucketAccessControl.Id
           - Id: customer
             DomainName: '{{origin}}'
             CustomOriginConfig:
@@ -252,7 +295,7 @@ Resources:
           AllowedMethods: [GET, HEAD, OPTIONS, PUT, POST, PATCH, DELETE]
           CachedMethods: [GET, HEAD]
           Compress: true
-          CachePolicyId: 4cc15a8a-d715-48a4-82b8-cc0b614638fe # UseOriginCacheControlHeaders-QueryStrings
+          CachePolicyId: !Ref AppCachePolicy
           OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac # Managed-AllViewerExceptHostHeader
           FunctionAssociations:
             - EventType: viewer-request

@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { cleanProtect, DEFAULT_PROTECT, edgeEntry, redirectEntry, tenantCustomizations } from './edge.mjs';
+import { cleanProtect, cleanRouting, DEFAULT_PROTECT, edgeEntry, redirectEntry, routingEntry, tenantCustomizations } from './edge.mjs';
 import { buildEdge } from '../../scripts/lib/build-edge.mjs';
 import { createDnssec, parseDs } from './dnssec.mjs';
 import { cleanRoutes, forwardable } from './mail.mjs';
@@ -12,10 +12,10 @@ import { currentRecords, importChange, resolver } from './sites.mjs';
 
 // The CloudFront Function, run as CloudFront would: `cf.kvs().get` answers from `store` or throws.
 // The function as deployed: Lyr Shield put in by scripts/lib/build-edge.mjs.
-function edgeFunction(file, store, router = false) {
+function edgeFunction(file, store, router = false, origins = []) {
   const source = buildEdge(`infra/cloudfront/${file}`, file === 'site-edge.js' ? { router } : {})
     .replace(/^import cf from 'cloudfront';$/m, '');
-  const cf = { kvs: () => ({ get: async (key) => { if (!(key in store)) throw new Error('KeyNotFound'); return store[key]; } }) };
+  const cf = { kvs: () => ({ get: async (key) => { if (!(key in store)) throw new Error('KeyNotFound'); return store[key]; } }), updateRequestOrigin: (o) => origins.push(o), selectRequestOriginById: (id) => origins.push({ id }) };
   return new Function('cf', `${source}\nreturn handler;`)(cf);
 }
 const request = (host, uri = '/', { ip = '203.0.113.7', ua = 'Mozilla/5.0', qs = {} } = {}) => ({
@@ -228,4 +228,37 @@ test('the record import keeps wildcards, SES DKIM records and a flattened CloudF
   } finally {
     resolver.current = null;
   }
+});
+
+test('path routing sends chosen paths to another origin, signs S3, and serves a single-page app', async () => {
+  const routing = cleanRouting({ routes: [{ path: '/products*', origin: 'https://abc.execute-api.us-east-1.amazonaws.com/' }, { path: '/locale', origin: 'abc.execute-api.us-east-1.amazonaws.com' }], spa: true }, 'shop.example');
+  assert.deepEqual(routing.routes[0], { path: '/products*', origin: 'abc.execute-api.us-east-1.amazonaws.com' });
+  assert.throws(() => cleanRouting({ routes: [{ path: '/a*b', origin: 'x.example' }] }, 'shop.example'), /may only end/);
+  assert.throws(() => cleanRouting({ routes: [{ path: '/api/*', origin: 'www.shop.example' }] }, 'shop.example'), /points back/);
+  assert.throws(() => cleanRouting({ routes: [{ path: '/a', origin: 'x.example' }, { path: '/a', origin: 'y.example' }] }, 'shop.example'), /twice/);
+  assert.throws(() => cleanRouting({ routes: [{ path: '/files/*', origin: 'b.s3.us-east-1.amazonaws.com' }] }, 'shop.example'), /main origin/);
+  assert.throws(() => cleanRouting({ routes: Array.from({ length: 41 }, (_, i) => ({ path: `/p${i}`, origin: 'x.example' })) }, 'shop.example'), /up to 40/);
+
+  const bucket = 'shop-site.s3.us-east-1.amazonaws.com';
+  const withSecret = { ...routing, secret: 'lyr-secret' };
+  const main = edgeEntry(DEFAULT_PROTECT, 'shop.example', false, withSecret, bucket);
+  assert.deepEqual(JSON.parse(main), { d: 'shop.example', o: 1, s: 1, m: bucket });
+  const paths = routingEntry(withSecret, bucket);
+  assert.deepEqual(JSON.parse(paths), { O: ['abc.execute-api.us-east-1.amazonaws.com'], o: [['/products*', 0], ['/locale', 0]], k: 'lyr-secret' });
+  assert.equal(routingEntry({ routes: [], spa: true }, 'app.example.net'), null, 'nothing to route');
+  assert.equal(JSON.parse(routingEntry(withSecret, 'app.example.net')).k, undefined, 'the secret only goes with S3');
+
+  const origins = [];
+  const handler = edgeFunction('site-edge.js', { 'shop.example': main, 'shop.example#o': paths }, false, origins);
+  const api = await handler(request('shop.example', '/products/42'));
+  assert.equal(api.uri, '/products/42');
+  assert.deepEqual(origins.pop(), { domainName: 'abc.execute-api.us-east-1.amazonaws.com' });
+  assert.equal(api.headers.referer, undefined, 'no secret to the API');
+  const page = await handler(request('shop.example', '/account/orders'));
+  assert.equal(page.uri, '/index.html');
+  assert.deepEqual(origins.pop(), { id: 'bucket' });
+  assert.equal(page.headers.referer.value, 'lyr-secret');
+  assert.equal(page.headers['x-lyr-host'].value, 'shop.example');
+  assert.equal((await handler(request('shop.example', '/assets/app.js'))).uri, '/assets/app.js', 'files are served as they are');
+  assert.equal((await handler(request('shop.example', '/locale/x'))).uri, '/index.html', 'exact routes match only themselves');
 });

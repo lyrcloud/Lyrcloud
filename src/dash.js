@@ -913,7 +913,7 @@ const siteViews = {
         <div class="plan-options">
           <label class="plan-option"><input type="radio" name="mode" value="proxy"${mode === 'proxy' ? ' checked' : ''}${cdn && cdn.mode !== 'proxy' ? ' disabled' : ''} /><span><b>Your own server</b><small>Visitors reach your server through the CDN. Your server must answer HTTPS for ${esc(site.domain)}.</small></span></label>
           <label class="plan-option"><input type="radio" name="mode" value="function"${mode === 'function' ? ' checked' : ''}${cdn && cdn.mode !== 'function' ? ' disabled' : ''} /><span><b>An Edge Function</b><small>Serve a function or static site you deployed with <code>lyrcloud deploy</code>.</small></span></label>
-          ${appOrigin || cdn?.mode === 'app' ? `<label class="plan-option"><input type="radio" name="mode" value="app"${mode === 'app' ? ' checked' : ''}${cdn && cdn.mode !== 'app' ? ' disabled' : ''} /><span><b>A cloud app</b><small>A Lyrcloud Cloud service, Cloud Run, Container Apps or a load balancer: the CDN calls it at its own address.</small></span></label>` : ''}
+          <label class="plan-option"><input type="radio" name="mode" value="app"${mode === 'app' ? ' checked' : ''}${cdn && cdn.mode !== 'app' ? ' disabled' : ''} /><span><b>A cloud app or S3 bucket</b><small>Cloud Run, Container Apps, a load balancer, a Lyrcloud Cloud service, or a private S3 bucket (bucket.s3.us-east-1.amazonaws.com): the CDN calls it at its own address.</small></span></label>
         </div>
         <label class="field">Server or app address
           <input name="origin" placeholder="203.0.113.10 or origin.example.net" value="${esc(cdn?.mode === 'proxy' || cdn?.mode === 'app' ? cdn.origin : appOrigin || apex?.values[0] || '')}" autocomplete="off" />
@@ -949,7 +949,29 @@ const siteViews = {
         </form>
         <p class="muted small">Purges reach every edge location within a few minutes.</p>
       </section>` : '';
-    return `${head}${status}${form}${purge}`;
+    const routing = site.routing || { routes: [], spa: false };
+    const routeLines = routing.routes.map((r) => `${r.path} ${r.origin}`).join('\n');
+    const policy = site.bucketPolicy ? JSON.stringify(site.bucketPolicy, null, 2) : '';
+    const routes = cdn && cdn.mode !== 'function' ? `
+      <form class="panel" data-form="site-routing">
+        <div class="panel-head"><h2>Path routing</h2>${routing.routes.length ? `<span class="pill">${routing.routes.length} ${routing.routes.length === 1 ? 'route' : 'routes'}</span>` : ''}</div>
+        <p class="muted">Send some paths to another origin, such as <code>/api/*</code> to your API, while the rest of the site comes from the origin above. One route per line: a path (end it with <code>*</code> to include everything under it), a space, then the origin’s host name.</p>
+        <label class="field">Routes
+          <textarea name="routes" rows="${Math.min(12, Math.max(4, routing.routes.length + 1))}" class="mono" placeholder="/api/* api.example.net&#10;/auth/* my-api.execute-api.us-east-1.amazonaws.com" spellcheck="false">${esc(routeLines)}</textarea>
+        </label>
+        <label class="check"><input type="checkbox" name="spa"${routing.spa ? ' checked' : ''} /> Single-page app: page paths without a file extension (like <code>/account/orders</code>) get <code>/index.html</code></label>
+        <p class="form-error" hidden></p>
+        <div class="row"><button class="btn primary" type="submit">Save routing</button></div>
+        <p class="muted small">Routed origins get your visitors’ requests as they are, including sign-in headers and cookies, with their own host name. Changes reach every edge location within a minute.</p>
+      </form>` : '';
+    const bucket = policy ? `
+      <section class="panel">
+        <div class="panel-head"><h2>S3 bucket access</h2></div>
+        <p class="muted">Your bucket stays private. Add this statement to its bucket policy so only this site’s CDN can read it. It includes a secret only this site sends, so other sites can’t read your bucket.</p>
+        <pre class="snippet"><code>${esc(policy)}</code></pre>
+        <button class="btn" type="button" data-action="cloud-copy" data-text="${esc(policy)}">Copy policy</button>
+      </section>` : '';
+    return `${head}${status}${form}${routes}${bucket}${purge}`;
   },
 };
 
@@ -4930,6 +4952,22 @@ const formActions = {
       sites.detail = { ...sites.detail, ...(await domainsApi(`/domains/sites/${encodeURIComponent(currentRoute.zone)}/cdn`, { method: 'PUT', body: JSON.stringify(body) })).site };
       toast(sites.detail.cdn?.status === 'live' ? 'Origin saved' : 'Turning on the CDN');
       loadSite(currentRoute.zone);
+    } catch (error) {
+      button.disabled = false;
+      showFormError(form, error.message);
+    }
+  },
+  'site-routing': async (form, data) => {
+    const routes = String(data.get('routes') || '').split('\n').map((line) => line.trim()).filter(Boolean).map((line) => {
+      const [path, origin] = line.split(/\s+/);
+      return { path, origin };
+    });
+    const button = form.querySelector('[type="submit"]');
+    button.disabled = true;
+    try {
+      sites.detail = { ...sites.detail, ...(await domainsApi(`/domains/sites/${encodeURIComponent(currentRoute.zone)}/routing`, { method: 'PUT', body: JSON.stringify({ routes, spa: data.get('spa') === 'on' }) })).site };
+      toast('Routing saved. It reaches every edge location within a minute.');
+      render();
     } catch (error) {
       button.disabled = false;
       showFormError(form, error.message);

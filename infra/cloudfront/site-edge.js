@@ -2,6 +2,9 @@
 // rules live in the KeyValueStore under its host name (written by api/domains/edge.mjs):
 //   "<host>"   -> {"d":"example.com","ia":[cidr],"ib":[cidr],"b":1,"c":"www"|"apex","r":1}
 //   "<host>#r" -> [["/old", "https://example.com/new", 301, 0], ["/blog/*", "https://blog.example.com/*", 302, 1]]
+//   "<host>#o" -> {"O":["api.example.com"],"o":[["/api/*",0]],"k":"secret"}   path routing (api/domains/edge.mjs)
+// o = has path routes, s = single-page app (paths without a file extension get /index.html), m = the site is served
+// from a private S3 bucket (the tenant's "bucket" origin), k in #o = the site's secret Referer for that bucket.
 // ia = only these IPs may visit, ib = these IPs are blocked, b = block automation tools, f = Lyr Shield (attack
 // signatures and bad IPs, infra/cloudfront/shield.js), c = one canonical host, r = has redirects. A host with no key passes straight through. ROUTER is set at deploy time: true on
 // the Edge Functions distribution, where the visitor's host and IP are copied for the router.
@@ -79,6 +82,17 @@ function query(qs) {
   return parts.length ? '?' + parts.join('&') : '';
 }
 
+// Sends this request to another origin. A private S3 bucket is the distribution's "bucket" origin (the site's own,
+// a tenant parameter), signed with origin access control; the site's secret Referer goes with it.
+function toOrigin(request, domain, secret) {
+  if (domain === 'bucket') {
+    request.headers.referer = { value: secret || '-' };
+    cf.selectRequestOriginById('bucket');
+  } else {
+    cf.updateRequestOrigin({ domainName: domain });
+  }
+}
+
 function redirect(status, location) {
   return { statusCode: status, statusDescription: status === 301 || status === 308 ? 'Moved Permanently' : 'Found', headers: { location: { value: location }, 'cache-control': { value: 'max-age=300' } } };
 }
@@ -96,10 +110,8 @@ async function handler(event) {
   var request = event.request;
   var host = (request.headers.host ? request.headers.host.value : '').toLowerCase();
   var ip = event.viewer.ip;
-  if (ROUTER) {
-    request.headers['x-lyr-host'] = { value: host };
-    request.headers['x-lyr-viewer-ip'] = { value: ip };
-  }
+  request.headers['x-lyr-host'] = { value: host };
+  if (ROUTER) request.headers['x-lyr-viewer-ip'] = { value: ip };
   var conf;
   try {
     var raw = await kvs.get(host);
@@ -146,5 +158,24 @@ async function handler(event) {
       }
     }
   }
+  if (conf.o || conf.m) {
+    var route = {};
+    try {
+      var routeRaw = await kvs.get(host + '#o');
+      route = JSON.parse(routeRaw);
+    } catch (err) {
+      route = {};
+    }
+    var paths = route.o || [];
+    for (var j = 0; j < paths.length; j++) {
+      var p = paths[j][0];
+      if (p.slice(-1) === '*' ? uri.indexOf(p.slice(0, -1)) === 0 : uri === p) {
+        toOrigin(request, route.O[paths[j][1]], route.k);
+        return request;
+      }
+    }
+    if (conf.m) toOrigin(request, 'bucket', route.k);
+  }
+  if (conf.s && uri.slice(uri.lastIndexOf('/')).indexOf('.') === -1) request.uri = '/index.html';
   return request;
 }

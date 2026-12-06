@@ -8,8 +8,13 @@
 //   headers    HSTS, nosniff, frame and referrer policies;
 //   canonical  one host: send www to the apex or the apex to www;
 //   redirects  path redirects, exact or with a trailing * that keeps the rest of the path.
+// Routing (cleanRouting, the "<host>#o" entry): send chosen paths to another origin, such as an API, and serve a
+// single-page app's index.html for page paths. A private S3 bucket can be the main origin of a cloud app site: the
+// edge selects the distribution's signed "bucket" origin and adds the site's secret Referer, which the bucket
+// policy requires.
 // firewall, ips, bots, headers, canonical and redirects run in CloudFront Functions (infra/cloudfront/site-edge.js and
 // site-headers.js) that read the rules from a KeyValueStore keyed by host name, written here.
+import { randomBytes } from 'node:crypto';
 import { DeleteKeyCommand, DescribeKeyValueStoreCommand, GetKeyCommand, PutKeyCommand } from '@aws-sdk/client-cloudfront-keyvaluestore';
 
 export const DEFAULT_PROTECT = {
@@ -92,9 +97,55 @@ export function cleanProtect(body, domain) {
   return out;
 }
 
+// ---- routing
+
+export const MAX_ROUTES = 40;
+const HOST_RE = /^[a-z0-9-]+(\.[a-z0-9-]+)+$/;
+export const isS3Host = (host) => /\.s3[.-]([a-z0-9-]+\.)?amazonaws\.com$/.test(String(host || ''));
+export const newEdgeSecret = () => `lyr-${randomBytes(18).toString('base64url')}`;
+const hostOf = (value) => String(value || '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/[/:?#].*$/, '').replace(/\.$/, '');
+
+// Validates { routes: [{ path, origin }], spa } and returns it cleaned, or throws EdgeError.
+export function cleanRouting(body, domain) {
+  if (!body || typeof body !== 'object') throw new EdgeError('Send the routing as JSON.');
+  const routes = body.routes === undefined ? [] : body.routes;
+  if (!Array.isArray(routes) || routes.length > MAX_ROUTES) throw new EdgeError(`Add up to ${MAX_ROUTES} path routes.`);
+  const seen = new Set();
+  const out = routes.map((rule, index) => {
+    const where = `Route ${index + 1}`;
+    const path = String(rule?.path || '').trim();
+    if (!/^\/[^\s?#*]{0,200}\*?$/.test(path)) throw new EdgeError(`${where}: the path must start with /, like /api/* or /login. * may only end it.`);
+    const origin = hostOf(rule?.origin);
+    if (!HOST_RE.test(origin) || origin.length > 128) throw new EdgeError(`${where}: the origin must be a host name, like api.example.net or my-api.execute-api.us-east-1.amazonaws.com.`);
+    if ([domain, `www.${domain}`].includes(origin)) throw new EdgeError(`${where}: the origin can’t be ${origin} itself, because that points back at the CDN.`);
+    if (isS3Host(origin)) throw new EdgeError(`${where}: a private S3 bucket can only be the site’s main origin. Choose “Cloud app” with the bucket’s address.`);
+    if (seen.has(path)) throw new EdgeError(`${where}: ${path} is listed twice.`);
+    seen.add(path);
+    return { path, origin };
+  });
+  const cleaned = { routes: out, spa: body.spa === true };
+  const entry = routingEntry({ ...cleaned, secret: 'lyr-xxxxxxxxxxxxxxxxxxxxxxxx' }, null);
+  if (entry && entry.length > MAX_KVS_VALUE) throw new EdgeError('Too many routes for one site. Use fewer, wider paths like /api/*.');
+  return cleaned;
+}
+
+// The "<host>#o" value: the origins once each and the paths pointing at them, or null when there's nothing.
+export function routingEntry(routing, mainOrigin) {
+  const routes = routing?.routes || [];
+  const s3 = isS3Host(mainOrigin);
+  if (!routes.length && !s3) return null;
+  const origins = [...new Set(routes.map((r) => r.origin))];
+  const entry = { O: origins, o: routes.map((r) => [r.path, origins.indexOf(r.origin)]) };
+  if (s3 && routing?.secret) entry.k = routing.secret;
+  return JSON.stringify(entry);
+}
+
 // The KeyValueStore value for a host, or null when the edge has nothing to do there.
-export function edgeEntry(protect, domain, ignoreEmpty = false) {
+export function edgeEntry(protect, domain, ignoreEmpty = false, routing = null, mainOrigin = null) {
   const entry = { d: domain };
+  if (routing?.routes?.length) entry.o = 1;
+  if (routing?.spa) entry.s = 1;
+  if (isS3Host(mainOrigin)) entry.m = mainOrigin;
   if (protect.ips.allow.length) entry.ia = protect.ips.allow;
   if (protect.ips.block.length) entry.ib = protect.ips.block;
   if (protect.bots === 'block') entry.b = 1;
@@ -121,10 +172,11 @@ export function tenantCustomizations(protect, certificateArn, firewallArn) {
 
 // Writes (or removes) the edge entries for each host. The KeyValueStore takes one change per ETag, so
 // each write reads the current ETag first.
-export async function writeEdge(kvs, kvsArn, hosts, protect, domain) {
+export async function writeEdge(kvs, kvsArn, hosts, protect, domain, routing = null, mainOrigin = null) {
   if (!kvsArn) return;
-  const main = edgeEntry(protect, domain);
+  const main = edgeEntry(protect, domain, false, routing, mainOrigin);
   const redirects = redirectEntry(protect);
+  const paths = routingEntry(routing, mainOrigin);
   const put = async (key, value) => {
     const { ETag } = await kvs.send(new DescribeKeyValueStoreCommand({ KvsARN: kvsArn }));
     if (value === null) {
@@ -142,5 +194,6 @@ export async function writeEdge(kvs, kvsArn, hosts, protect, domain) {
   for (const host of hosts) {
     await put(host, main);
     await put(`${host}#r`, redirects);
+    await put(`${host}#o`, paths);
   }
 }
