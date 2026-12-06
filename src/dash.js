@@ -247,32 +247,65 @@ const planName = (plan) => PLAN_INFO[plan]?.name || plan;
 const planSelect = (action, current, extra = '') =>
   `<select data-action="${action}"${extra}>${PLAN_IDS.map((id) => `<option value="${id}"${id === current ? ' selected' : ''}>${planName(id)}</option>`).join('')}</select>`;
 
+// Which sidebar groups are open, kept between visits. A group with the current page is always open.
+const navOpen = new Set((() => {
+  try {
+    return JSON.parse(localStorage.getItem('lyr-nav-open') || '[]');
+  } catch {
+    return [];
+  }
+})());
+function rememberNavGroup(id, open) {
+  if (open) navOpen.add(id);
+  else navOpen.delete(id);
+  try {
+    localStorage.setItem('lyr-nav-open', JSON.stringify([...navOpen]));
+  } catch {
+    // private mode: open groups just aren't remembered
+  }
+}
+
 function sidebar(route) {
-  const accountLinks = [
-    ['#/', 'Account home', icons.home, route.view === 'home'],
-    ['#/add-site', 'Add a site', icons.add, route.view === 'add-site'],
-    ...(DOMAINS_ENABLED ? [['#/shield', 'Lyr Shield', icons.security, route.view === 'shield']] : []),
-    ...(DOMAINS_ENABLED ? [['#/domains', 'Domains', icons.domains, isDomainView(route.view)]] : []),
-    ...(CLOUD_ENABLED ? [['#/cloud', 'Cloud', icons.cloud, isCloudView(route.view)]] : []),
-    ...(PROJECTS_ENABLED ? [['#/projects', 'Projects', icons.projects, route.view.startsWith('project')]] : []),
-    ['#/workspace', 'Workspace', icons.workspace, route.view === 'workspace'],
-    ['#/workers', 'Edge Functions', icons.workers, route.view.startsWith('worker')],
-    ['#/databases', 'Databases', icons.databases, route.view === 'databases' || route.view === 'database'],
-    ['#/queues', 'Queues', icons.queues, route.view === 'queues' || route.view === 'queue'],
-    ['#/email', 'Email', icons.email, route.view === 'email'],
-    ['#/vectors', 'Vectors', icons.vectors, route.view === 'vectors'],
-    ['#/realtime', 'Realtime', icons.realtime, route.view === 'realtime'],
-    ['#/workflows', 'Workflows', icons.workflows, route.view === 'workflows' || route.view === 'workflow'],
-    ['#/images', 'Images', icons.images, route.view === 'images'],
-    ['#/browser', 'Browser rendering', icons.browser, route.view === 'browser'],
-    ['#/challenge', 'Bot challenge', icons.challenge, route.view === 'challenge'],
-    ['#/monitors', 'Uptime monitors', icons.monitors, route.view === 'monitors'],
-    ['#/links', 'Links', icons.links, route.view === 'links'],
-    ['#/settings', 'Account settings', icons.settings, route.view === 'settings'],
+  const v = route.view;
+  const top = [
+    ['#/', 'Account home', icons.home, v === 'home'],
+    ['#/add-site', 'Add a site', icons.add, v === 'add-site'],
+    ['#/plans', 'Plans', icons.plans, v === 'plans'],
   ];
-  accountLinks.splice(3, 0, ['#/plans', 'Plans', icons.plans, route.view === 'plans']);
-  if (isStaff(profile?.role)) accountLinks.push(['#/admin', 'Admin console', icons.users, route.view === 'admin' || route.view === 'users']);
-  const zone = route.view === 'zone' && route.zone ? { name: route.zone } : null;
+  const groups = [
+    ['network', 'Domains & network', icons.domains, [
+      ...(DOMAINS_ENABLED ? [['#/domains', 'Domains', icons.domains, isDomainView(v)]] : []),
+      ...(DOMAINS_ENABLED ? [['#/shield', 'Lyr Shield', icons.security, v === 'shield']] : []),
+      ...(CLOUD_ENABLED ? [['#/cloud', 'Cloud', icons.cloud, isCloudView(v)]] : []),
+    ]],
+    ['compute', 'Compute', icons.workers, [
+      ['#/workers', 'Edge Functions', icons.workers, v.startsWith('worker')],
+      ['#/workflows', 'Workflows', icons.workflows, v === 'workflows' || v === 'workflow'],
+      ['#/browser', 'Browser rendering', icons.browser, v === 'browser'],
+      ...(PROJECTS_ENABLED ? [['#/projects', 'Projects', icons.projects, v.startsWith('project')]] : []),
+      ['#/workspace', 'Workspace', icons.workspace, v === 'workspace'],
+    ]],
+    ['data', 'Storage & data', icons.databases, [
+      ['#/databases', 'Databases', icons.databases, v === 'databases' || v === 'database'],
+      ['#/queues', 'Queues', icons.queues, v === 'queues' || v === 'queue'],
+      ['#/vectors', 'Vectors', icons.vectors, v === 'vectors'],
+      ['#/images', 'Images', icons.images, v === 'images'],
+    ]],
+    ['messaging', 'Messaging', icons.email, [
+      ['#/email', 'Email', icons.email, v === 'email'],
+      ['#/realtime', 'Realtime', icons.realtime, v === 'realtime'],
+    ]],
+    ['tools', 'Links & monitoring', icons.links, [
+      ['#/links', 'Links', icons.links, v === 'links'],
+      ['#/monitors', 'Uptime monitors', icons.monitors, v === 'monitors'],
+      ['#/challenge', 'Bot challenge', icons.challenge, v === 'challenge'],
+    ]],
+  ].filter(([, , , items]) => items.length);
+  const bottom = [
+    ['#/settings', 'Account settings', icons.settings, v === 'settings'],
+    ...(isStaff(profile?.role) ? [['#/admin', 'Admin console', icons.users, v === 'admin' || v === 'users']] : []),
+  ];
+  const zone = v === 'zone' && route.zone ? { name: route.zone } : null;
   const zoneLinks = zone
     ? [
         ['overview', 'Overview', icons.overview],
@@ -286,12 +319,23 @@ function sidebar(route) {
 
   const link = ([href, label, icon, active]) =>
     `<a href="${href}"${active ? ' aria-current="page"' : ''}><span class="nav-icon" aria-hidden="true">${icon}</span>${label}</a>`;
+  const group = ([id, label, icon, items]) => {
+    const current = items.some((item) => item[3]);
+    return `<details class="nav-group${current ? ' has-current' : ''}" data-nav-group="${id}"${current || navOpen.has(id) ? ' open' : ''}>
+          <summary><span class="nav-icon" aria-hidden="true">${icon}</span><span class="nav-group-label">${label}</span><span class="nav-caret" aria-hidden="true">›</span></summary>
+          <div class="nav-sub">${items.map(link).join('')}</div>
+        </details>`;
+  };
 
   return `
     <aside class="dash-sidebar">
       <a class="brand" href="/" aria-label="Lyrcloud home">${logo('dash')}</a>
       <nav aria-label="Dashboard">
-        ${accountLinks.map(link).join('')}
+        ${top.map(link).join('')}
+        <p class="nav-label">Products</p>
+        ${groups.map(group).join('')}
+        <p class="nav-label">Account</p>
+        ${bottom.map(link).join('')}
         ${zone ? `<p class="nav-label">${esc(zone.name)}</p>${zoneLinks.map(link).join('')}` : ''}
       </nav>
       <a class="sidebar-docs" href="/developers/">Docs ↗</a>
@@ -5013,6 +5057,12 @@ app.addEventListener('change', (event) => {
   const target = event.target.closest('[data-action]');
   if (target) changeActions[target.dataset.action]?.(target);
 });
+
+// Sidebar groups (<details>) remember whether they're open. toggle doesn't bubble, so listen while capturing.
+app.addEventListener('toggle', (event) => {
+  const id = event.target.dataset?.navGroup;
+  if (id) rememberNavGroup(id, event.target.open);
+}, true);
 
 app.addEventListener('input', (event) => {
   if (event.target.dataset?.action === 'cloud-estimate') return updateClusterEstimate();

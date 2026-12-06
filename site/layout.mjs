@@ -71,8 +71,8 @@ function header(active) {
 }
 
 function footer() {
-  const column = (title, links) => `
-        <div>
+  const column = (title, links, className = '') => `
+        <div${className ? ` class="${className}"` : ''}>
           <h4>${title}</h4>
           ${links.map(([href, label]) => `<a href="${href}">${label}</a>`).join('\n          ')}
         </div>`;
@@ -90,7 +90,7 @@ function footer() {
         <p class="form-note" id="news-status" role="status"></p>
       </div>
       <div class="footer-columns">
-        ${column('Products', products.map((product) => [productHref(product), product.name]))}
+        ${column('Products', products.map((product) => [productHref(product), product.name]), 'footer-products')}
         ${column('Developers', [
           ['/developers/', 'Developer hub'],
           ['/developers/#quickstart', 'Quickstart'],

@@ -1521,8 +1521,18 @@ code.inline {
 
 .footer-columns {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  grid-template-columns: minmax(0, 2fr) repeat(3, minmax(0, 1fr));
   gap: 20px 24px;
+}
+
+/* Products: one heading over two columns of links */
+.footer-columns .footer-products {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 20px;
+}
+
+.footer-products h4 {
+  grid-column: 1 / -1;
 }
 
 .footer-columns div {
@@ -1563,6 +1573,15 @@ code.inline {
     grid-template-columns: 1fr;
   }
 
+  .footer-columns {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .footer-columns .footer-products {
+    grid-column: 1 / -1;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
   .footer-brand {
     display: flex;
     flex-wrap: wrap;
@@ -1598,6 +1617,11 @@ code.inline {
   .footer-columns {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 18px 16px;
+  }
+
+  .footer-columns .footer-products {
+    grid-column: 1 / -1;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .footer-columns a {

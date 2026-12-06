@@ -110,6 +110,35 @@
   text-transform: uppercase;
 }
 
+.nav-group summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  color: var(--ink-soft);
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+.nav-group summary::-webkit-details-marker { display: none; }
+.nav-group summary:hover { color: var(--text); background: var(--hover); }
+.nav-group summary:focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; }
+.nav-group.has-current > summary { color: var(--text); font-weight: 600; }
+.nav-group-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nav-caret { color: var(--muted); font-size: 1.05rem; line-height: 1; transition: transform 0.15s ease; }
+.nav-group[open] > summary .nav-caret { transform: rotate(90deg); }
+.nav-sub {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 2px 0 6px 19px;
+  padding-left: 8px;
+  border-left: 1px solid var(--line);
+}
+.dash-sidebar nav .nav-sub a { padding: 7px 10px; font-size: 0.88rem; }
+@media (prefers-reduced-motion: reduce) { .nav-caret { transition: none; } }
+
 .sidebar-docs {
   margin-top: auto;
   padding: 0 10px;
