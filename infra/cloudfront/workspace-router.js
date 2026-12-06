@@ -17,7 +17,8 @@ async function handler(event) {
   var route = null;
   if (/^[a-f0-9]{12}$/.test(id)) {
     try {
-      route = JSON.parse(await kvs.get(id));
+      var raw = await kvs.get(id); // CloudFront Functions reject await inside a call's arguments
+      route = JSON.parse(raw);
     } catch (err) {
       route = null;
     }

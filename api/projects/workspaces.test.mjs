@@ -2,6 +2,7 @@
 // each workspace (infra/workspace/gate.mjs), including that both sides read each other's tokens.
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { readdirSync, readFileSync } from 'node:fs';
 import { beforeEach, test } from 'node:test';
 import { ECSClient } from '@aws-sdk/client-ecs';
 import { EC2Client } from '@aws-sdk/client-ec2';
@@ -434,7 +435,6 @@ test('gate: only the API can tell it to stop', async () => {
 // ---------------------------------------------------------------- edge router (infra/cloudfront/workspace-router.js)
 
 test('router: a running workspace goes to its task with the edge header; anything else gets the stopped page', async () => {
-  const { readFileSync } = await import('node:fs');
   const code = readFileSync(new URL('../../infra/cloudfront/workspace-router.js', import.meta.url), 'utf8').replace(/^import cf from 'cloudfront';$/m, '');
   assert.ok(Buffer.byteLength(code) < 10240);
   const store = new Map([['abc123abc123', JSON.stringify({ o: 'ec2-3-80-1-2.compute-1.amazonaws.com', k: 'edge-key' })]]);
@@ -451,5 +451,15 @@ test('router: a running workspace goes to its task with the edge header; anythin
     const stopped = await handler(event(host));
     assert.equal(stopped.statusCode, 404, host);
     assert.equal(origin, null);
+  }
+});
+
+// CloudFront Functions refuse `fn(await x)` at deploy time ("await in arguments not supported"); Node runs it fine,
+// so the tests above can't catch it. Check every function's source for it.
+test('no CloudFront Function awaits inside a call’s arguments', () => {
+  const dir = new URL('../../infra/cloudfront/', import.meta.url);
+  for (const name of readdirSync(dir).filter((file) => file.endsWith('.js'))) {
+    const code = readFileSync(new URL(name, dir), 'utf8').split('\n').filter((line) => !line.trim().startsWith('//')).join('\n');
+    assert.doesNotMatch(code, /\(\s*await\b|,\s*await\b/, `${name} has await inside a call's arguments`);
   }
 });
