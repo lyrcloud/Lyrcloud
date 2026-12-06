@@ -45,3 +45,28 @@ test('only self-service sign-ups are checked; log-only mode lets them through', 
     console.log = log;
   }
 });
+
+test('throwaway inboxes, dotted Gmail addresses and keyboard-mash names are refused; normal ones pass', async () => {
+  const { emailProblem, nameProblem, mxIsDisposable } = await import('./rules.mjs');
+  for (const email of ['blondyyearning@euploading.com', 'x@mailinator.com', 'x@eu.yopmail.com']) assert.equal(emailProblem(email), 'disposable-email', email);
+  for (const email of ['ber.ge.ma.n.n10.0.8@gmail.com', 'a.u.gusto.c.co.utinh.oadv@gmail.com', 'j.ef.fp.ac72@gmail.com', 'san.ic.h@gmail.com', 'bo.n.n.i.e.me.r.ov.itz@googlemail.com']) {
+    assert.equal(emailProblem(email), 'dotted-gmail', email);
+  }
+  for (const email of ['ada.lovelace@gmail.com', 'a.b.smith@gmail.com', 'ygallen@icloud.com', 'first.middle.last@company.com', 'mohammed.zee27@gmail.com']) assert.equal(emailProblem(email), null, email);
+  assert.equal(emailProblem('nope'), 'bad-email');
+  for (const name of ['sdfrgtf wfergt', 'asdf jkl', 'Qwerty']) assert.equal(nameProblem(name), 'mash-name', name);
+  for (const name of ['Ada Lovelace', 'Nguyen Van An', 'Llwyd Pryce', 'Arsh Kaur', 'মোহাম্মদ রহমান', "O'Brien-Smith", 'Wertheim', '', 'Mrs']) assert.equal(nameProblem(name), null, name);
+  assert.equal(mxIsDisposable(['mx.smtp.is.']), true);
+  assert.equal(mxIsDisposable(['gmail-smtp-in.l.google.com']), false);
+});
+
+test('the trigger refuses rule-breaking sign-ups even in log-only mode', async () => {
+  const event = { triggerSource: 'PreSignUp_SignUp', request: { userAttributes: { email: 'blondyyearning@euploading.com', name: 'sdfrgtf wfergt' } }, callerContext: { clientId: 'x' } };
+  const log = console.log;
+  console.log = () => {};
+  try {
+    await assert.rejects(handler(event), /permanent email/);
+  } finally {
+    console.log = log;
+  }
+});

@@ -14,6 +14,8 @@
 //   POST /admin/updates                   { subject, message } email an update to everyone opted in (super
 //                                         admin); { updateId } carries on with one that ran out of time
 //   POST /public/lyrbot                   the site's help assistant (lyrbot.mjs)
+//   POST /public/sign-up                  { email, password, name, validationData } email-and-password sign-up,
+//                                         checked (IP lists, limits, email and name rules) before Cognito (signup.mjs)
 //   GET|POST /public/unsubscribe?u=&t=    stop product update emails from a signed email link
 //   /affiliate…, /admin/affiliates…, GET /public/affiliate   the Lyr affiliate and partner program (affiliates.mjs)
 //
@@ -33,7 +35,9 @@ import {
   AdminGetUserCommand,
   AdminUserGlobalSignOutCommand,
   CognitoIdentityProviderClient,
+  DescribeUserPoolClientCommand,
   ListUsersCommand,
+  SignUpCommand,
 } from '@aws-sdk/client-cognito-identity-provider';
 import { GetSecretValueCommand, SecretsManagerClient } from '@aws-sdk/client-secrets-manager';
 import { SendEmailCommand, SESv2Client } from '@aws-sdk/client-sesv2';
@@ -49,6 +53,7 @@ import {
 } from './lyrbot.mjs';
 import { affiliateRoutes } from './affiliates.mjs';
 import { unsubscribePage, unsubscribeToken, updateEmail, updateEmailError, validUnsubscribeToken, welcomeEmail } from './mail.mjs';
+import { createSignUp } from './signup.mjs';
 import { checkCode, CODE_TTL_MS, hashCode, newCode, normalizePhone, SMS_PER_USER_PER_DAY, SMS_SITE_PER_DAY, smsMessage } from './phone.mjs';
 import {
   canManage,
@@ -597,6 +602,14 @@ const affiliates = affiliateRoutes({
   },
 });
 
+const signUp = createSignUp({
+  countUse: (key, period) => countUse(key, period),
+  cognito,
+  commands: { DescribeUserPoolClientCommand, SignUpCommand },
+  userPoolId: USER_POOL_ID,
+  gateClientId: RATE_TABLE_NAME ? process.env.SIGN_UP_CLIENT_ID : '',
+});
+
 export const handler = async (event) => {
   const method = event.requestContext?.http?.method;
   const path = event.requestContext?.http?.path || '';
@@ -613,6 +626,12 @@ export const handler = async (event) => {
       console.error('Lyrbot failed', err);
       return errorResponse(500, LYRBOT_FALLBACK_REPLY);
     }
+  }
+
+  if (method === 'POST' && path === '/public/sign-up') {
+    const body = parseBody(event);
+    if (!body) return errorResponse(400, 'Invalid JSON body.');
+    return signUp(event, body);
   }
 
   if (path === '/public/unsubscribe' && (method === 'GET' || method === 'POST')) return unsubscribe(event, method);

@@ -1,6 +1,7 @@
 // Email-and-password accounts through the Cognito user pool's public API, called straight from the
 // browser (these operations need no AWS signature). Cognito emails the verification and password
 // reset codes itself. Google and GitHub still go through the Hosted UI (src/auth.js).
+import { ACCOUNT_API_BASE } from './config.js';
 import { signUpProof } from './pow.js';
 
 const REGION = 'us-east-1';
@@ -63,15 +64,24 @@ async function call(action, body) {
 // Accounts are keyed by their email, lower-cased so "Ada@x.com" and "ada@x.com" are one account.
 export const normalizeEmail = (email) => String(email || '').trim().toLowerCase();
 
-// Sign-ups carry a proof of work (src/pow.js) that the pool's pre sign-up trigger checks.
-export const signUp = async (clientId, { email, password, name }) =>
-  call('SignUp', {
-    ClientId: clientId,
-    Username: normalizeEmail(email),
-    Password: password,
-    UserAttributes: [{ Name: 'email', Value: normalizeEmail(email) }, ...(name ? [{ Name: 'name', Value: name }] : [])],
-    ValidationData: await signUpProof(normalizeEmail(email)),
-  });
+// Sign-ups go through the account API (POST /public/sign-up), which checks the network, the email and the
+// name before passing them to Cognito; the pool refuses sign-ups made any other way. They carry a proof of
+// work (src/pow.js). The clientId argument is kept for the callers; the API uses its own app client.
+export async function signUp(clientId, { email, password, name }) {
+  let response;
+  try {
+    response = await fetch(`${ACCOUNT_API_BASE}/public/sign-up`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: normalizeEmail(email), password, name: name || '', validationData: await signUpProof(normalizeEmail(email)) }),
+    });
+  } catch {
+    throw new CognitoError('NetworkError', 'Can’t reach the sign-in service. Check your connection.');
+  }
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new CognitoError(data.type || 'Error', friendly(data.type || 'Error', data.message || data.error));
+  return data;
+}
 
 export const confirmSignUp = (clientId, email, code) =>
   call('ConfirmSignUp', { ClientId: clientId, Username: normalizeEmail(email), ConfirmationCode: code.trim() });

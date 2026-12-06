@@ -1,7 +1,8 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Description: >-
   Keeps bots from using the lyrcloud-users pool to email strangers: the pre sign-up trigger in api/auth-guard/
-  refuses sign-ups without a proof of work. Optional (EnableFirewall, off since 2026-12-04 to save ~$8 a month):
+  refuses sign-ups without a proof of work, from throwaway inboxes, with dotted Gmail addresses or keyboard-mash
+  names, and (RequireGate) any that didn't come through the account API's POST /public/sign-up. Optional (EnableFirewall, off since 2026-12-04 to save ~$8 a month):
   a WAF web ACL on the pool that blocks anonymous and hosting IPs (Tor, VPNs, servers) and more than 10 tries per
   IP in 5 minutes, only for SignUp, ForgotPassword and ResendConfirmationCode, so sign-in isn't filtered.
   Deploy with scripts/deploy-auth-guard.sh, which also attaches the trigger to the pool.
@@ -27,6 +28,15 @@ Parameters:
     Default: 10
     MinValue: 10
     Description: Sign-up, password reset and resend-code calls allowed per IP in 5 minutes (with the firewall on).
+  GateClientId:
+    Type: String
+    Default: ''
+    Description: The lyrcloud-account-api stack's SignUpClientId output (POST /public/sign-up signs people up with it).
+  RequireGate:
+    Type: String
+    AllowedValues: ['true', 'false']
+    Default: 'false'
+    Description: true refuses sign-ups that didn't come through POST /public/sign-up (from any other app client).
   EnableFirewall:
     Type: String
     Default: 'false'
@@ -65,6 +75,8 @@ Resources:
         Variables:
           ENFORCE: !Ref EnforceProofOfWork
           POW_BITS: !Ref ProofOfWorkBits
+          GATE_CLIENT_ID: !Ref GateClientId
+          REQUIRE_GATE: !Ref RequireGate
 
   PreSignUpLogs:
     Type: AWS::Logs::LogGroup

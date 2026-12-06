@@ -160,6 +160,7 @@ Resources:
                   - cognito-idp:AdminDeleteUser
                   - cognito-idp:ListUsers
                   - cognito-idp:AdminGetUser
+                  - cognito-idp:DescribeUserPoolClient
                 Resource: !Sub 'arn:aws:cognito-idp:${AWS::Region}:${AWS::AccountId}:userpool/${UserPoolId}'
         - PolicyName: MessagesAndSecret
           PolicyDocument:
@@ -211,6 +212,7 @@ Resources:
           AFFILIATES_TABLE_NAME: !Ref AffiliatesTable
           SUPER_ADMIN_EMAIL: !Ref SuperAdminEmail
           USER_POOL_ID: !Ref UserPoolId
+          SIGN_UP_CLIENT_ID: !Ref SignUpGateClient
           COGNITO_DOMAIN: !Ref CognitoDomain
           ANTHROPIC_SECRET: !Ref AnthropicSecretName
           GEMINI_SECRET: !Ref GeminiSecretName
@@ -402,6 +404,29 @@ Resources:
       Target: !Sub 'integrations/${LambdaIntegration}'
       AuthorizationType: NONE
 
+  # Email-and-password sign-ups (api/account/signup.mjs): checked here, then passed to Cognito through
+  # SignUpGateClient. The pool's pre sign-up trigger (lyrcloud-auth-guard) refuses sign-ups from other clients.
+  SignUpRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: 'POST /public/sign-up'
+      Target: !Sub 'integrations/${LambdaIntegration}'
+      AuthorizationType: NONE
+
+  # Its secret never leaves AWS: the API reads it with DescribeUserPoolClient, and SignUp on this client
+  # needs it. No sign-in flows, so it can only create accounts.
+  SignUpGateClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId: !Ref UserPoolId
+      ClientName: lyrcloud-sign-up-gate
+      GenerateSecret: true
+      ExplicitAuthFlows:
+        - ALLOW_REFRESH_TOKEN_AUTH
+      PreventUserExistenceErrors: ENABLED
+      EnableTokenRevocation: true
+
   # The Lyr affiliate and partner program (api/account/affiliates.mjs).
   GetAffiliateRoute:
     Type: AWS::ApiGatewayV2::Route
@@ -543,4 +568,7 @@ Outputs:
     Value: !Ref UsersTable
   AffiliatesTableName:
     Value: !Ref AffiliatesTable
+  SignUpClientId:
+    Description: The pre sign-up trigger accepts sign-ups only from this client (scripts/deploy-auth-guard.sh).
+    Value: !Ref SignUpGateClient
 
