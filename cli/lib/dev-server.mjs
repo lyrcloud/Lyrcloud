@@ -51,6 +51,8 @@ const call = (request) => {
   if (request.op === 'realtime.publish') return api('POST', '/realtime/publish', { body: { channel: request.channel, data: request.data } });
   if (request.op === 'realtime.presence') return api('GET', `/realtime/channels/${encodeURIComponent(request.channel)}`);
   if (request.op === 'realtime.disconnect') return api('POST', '/realtime/disconnect', { body: { user: request.user } });
+  // Browser rendering runs on Lyrcloud, through the API as you.
+  if (String(request.op).startsWith('browser.')) return api('POST', `/browser/${String(request.op).slice(8)}`, { body: request.options || {} });
   // Images are the real ones on Lyrcloud, through the API as you.
   if (String(request.op).startsWith('images.')) {
     const path = (id) => `/images/${encodeURIComponent(id)}`;

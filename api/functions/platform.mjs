@@ -22,6 +22,7 @@ import { S3Client } from '@aws-sdk/client-s3';
 import { CloudFrontClient } from '@aws-sdk/client-cloudfront';
 import { createImageService } from './image-service.mjs';
 import { presign } from './image-lazy.mjs';
+import { createBrowserService } from './browser-service.mjs';
 import { ddb as storageDdb, perform, readToken, StorageError } from './storage.mjs';
 
 // Storage and AI operations for one owner; shared with the API's /storage and /ai routes.
@@ -33,6 +34,7 @@ export async function performAny(owner, request) {
   if (String(request.op).startsWith('vectors.')) return vectors.perform(owner, request);
   if (String(request.op).startsWith('realtime.')) return realtime.perform(owner, request);
   if (String(request.op).startsWith('images.')) return images.perform(owner, request);
+  if (String(request.op).startsWith('browser.')) return browser.perform(owner, request);
   return perform(owner, request);
 }
 
@@ -143,6 +145,16 @@ export const images = createImageService({
   get distributionId() { return process.env.IMAGES_DISTRIBUTION_ID; },
   get inspectFunction() { return process.env.IMAGES_FUNCTION; },
   secret: () => platformSecret(), planOf: (owner) => planOf(owner), presign,
+});
+
+// Browser rendering: env.BROWSER in functions and the API's /browser routes (headless Chrome in lyrcloud-browser).
+export const browser = createBrowserService({
+  ddb: storageDdb, lambda: new LambdaClient({}),
+  get dataTable() { return process.env.DATA_TABLE_NAME; },
+  get creditTable() { return process.env.CREDIT_TABLE_NAME; },
+  get functionName() { return process.env.BROWSER_FUNCTION; },
+  get cap() { return Number(process.env.BROWSER_GLOBAL_CAP) || undefined; },
+  planOf: (owner) => planOf(owner),
 });
 
 // Workflows: env.SIGNUP in functions, the runtime's load/commit, and signed wake-ups from schedules.

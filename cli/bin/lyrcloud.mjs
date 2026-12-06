@@ -93,6 +93,13 @@ ${bold('Images')} ${dim('(store once, serve any size)')}
   images private|public <id>       Make it need a signed URL, or not
   images delete <id> [--yes]       Delete it and every size made from it
 
+${bold('Browser')} ${dim('(headless Chrome: screenshots, PDFs, scraping)')}
+  browser                          This month's browser time and renders
+  browser screenshot <url|file.html> [-o shot.png] [--full-page] [--width 1280] [--height 800] [--type png|jpeg|webp]
+  browser pdf <url|file.html> [-o page.pdf] [--format A4|Letter] [--landscape]   Print a page to PDF
+  browser html <url>               The page's HTML after its scripts ran
+  browser scrape <url> <name=css…> Text and links matching CSS selectors, as JSON
+
 ${bold('Email')} ${dim('(send from your domain)')}
   email list                       Sending domains, this month's emails and any pause
   email add <domain>               Add a sending domain and print the DNS records that prove it
@@ -141,8 +148,8 @@ Docs: ${DOCS_URL}`;
 function parseArgs(argv) {
   const positional = [];
   const flags = {};
-  const aliases = { f: 'follow', y: 'yes', p: 'port', h: 'help', v: 'version', n: 'name' };
-  const valued = new Set(['port', 'since', 'name', 'prefix', 'ttl', 'file', 'out', 'type', 'system', 'max-tokens', 'month', 'path', 'range', 'message', 'label', 'delay', 'from', 'to', 'subject', 'text', 'html', 'cc', 'reply-to', 'dimensions', 'metric', 'model', 'top-k', 'filter', 'metadata', 'id', 'user', 'channels', 'params', 'payload', 'limit']);
+  const aliases = { f: 'follow', y: 'yes', p: 'port', h: 'help', v: 'version', n: 'name', o: 'out' };
+  const valued = new Set(['port', 'since', 'name', 'prefix', 'ttl', 'file', 'out', 'type', 'system', 'max-tokens', 'month', 'path', 'range', 'message', 'label', 'delay', 'from', 'to', 'subject', 'text', 'html', 'cc', 'reply-to', 'dimensions', 'metric', 'model', 'top-k', 'filter', 'metadata', 'id', 'user', 'channels', 'params', 'payload', 'limit', 'expires', 'width', 'height', 'format', 'wait', 'selector', 'output']);
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--') {
@@ -327,7 +334,7 @@ async function deploy(_, flags) {
   }
   console.log(dim(`Uploading ${files.length} file${files.length === 1 ? '' : 's'} (${formatBytes(projectSize(files))}, ${formatBytes(zip.length)} zipped)…`));
   const started = Date.now();
-  const { function: fn } = await api('PUT', `/functions/${name}`, { body: { code: zip.toString('base64'), main: config.main, vars: config.vars || {}, kv: config.kv, buckets: config.buckets, ai: config.ai, databases: config.databases, queues: config.queues, email: config.email, vectors: config.vectors, realtime: config.realtime, workflows: config.workflows, images: config.images, access: config.access, security: config.security, assets: config.assets, crons: config.crons, message: typeof flags.message === 'string' ? flags.message : undefined } });
+  const { function: fn } = await api('PUT', `/functions/${name}`, { body: { code: zip.toString('base64'), main: config.main, vars: config.vars || {}, kv: config.kv, buckets: config.buckets, ai: config.ai, databases: config.databases, queues: config.queues, email: config.email, vectors: config.vectors, realtime: config.realtime, workflows: config.workflows, images: config.images, browser: config.browser, access: config.access, security: config.security, assets: config.assets, crons: config.crons, message: typeof flags.message === 'string' ? flags.message : undefined } });
   ok(`Deployed ${bold(name)} ${dim(`in ${((Date.now() - started) / 1000).toFixed(1)}s`)}`);
   console.log(`  ${cyan(fn.url)}`);
   if (fn.access) {
@@ -1346,7 +1353,61 @@ async function imagesCommand([action, id, variant], flags) {
   throw new UsageError('Usage: lyrcloud images [list]|upload|show|url|private|public|delete');
 }
 
-const COMMANDS = { login, logout, whoami, init, dev, deploy, list, ls: list, logs, tail: logs, delete: remove, rm: remove, storage, kv: kvCommand, bucket: bucketCommand, buckets: bucketCommand, ai: aiCommand, access: accessCommand, security: securityCommand, cache: cacheCommand, status, info: status, secrets: secretsCommand, secret: secretsCommand, releases: releasesCommand, rollback: rollbackCommand, suspend: suspendCommand, resume: resumeCommand, metrics: metricsCommand, tokens: tokensCommand, token: tokensCommand, db: dbCommand, database: dbCommand, databases: dbCommand, queues: queuesCommand, queue: queuesCommand, email: emailCommand, mail: emailCommand, vectors: vectorsCommand, vector: vectorsCommand, realtime: realtimeCommand, rt: realtimeCommand, workflows: workflowsCommand, workflow: workflowsCommand, wf: workflowsCommand, images: imagesCommand, image: imagesCommand, img: imagesCommand };
+async function browserCommand([action, target, ...rest], flags) {
+  if (!action || action === 'status' || action === 'usage') {
+    const { usage, plan } = await api('GET', '/browser');
+    const hours = (s) => `${(s / 3600).toFixed(s < 36_000 ? 2 : 0)} h`;
+    console.log(`${usage.month}: ${bold(hours(usage.seconds))} of ${hours(usage.limits.seconds)} browser time on the ${plan} plan · ${compactNumber(usage.renders)} renders · ${usage.limits.concurrent} at a time${usage.chargedCents ? ` · ${money(usage.chargedCents)} from credit` : ''}`);
+    console.log(dim(`Try it: ${bold('lyrcloud browser screenshot https://example.com')}`));
+    return;
+  }
+  const kinds = { screenshot: 'screenshot', shot: 'screenshot', pdf: 'pdf', html: 'content', content: 'content', scrape: 'scrape' };
+  const kind = kinds[action];
+  if (!kind) throw new UsageError('Usage: lyrcloud browser [status]|screenshot|pdf|html|scrape');
+  need(target, `browser ${action} <url|file.html>`);
+  const source = /^https?:\/\//i.test(target) ? { url: target } : existsSync(target) ? { html: readFileSync(target, 'utf8') } : null;
+  if (!source) throw new UsageError(`${target} is neither a URL (https://…) nor an HTML file here.`);
+  const num = (flag) => (flags[flag] === undefined ? undefined : Number(flags[flag]));
+  const body = { ...source };
+  if (flags.width || flags.height) body.viewport = { width: num('width') || 1280, height: num('height') || 800 };
+  if (typeof flags.wait === 'string') body.waitUntil = flags.wait;
+  if (kind === 'screenshot') {
+    body.type = typeof flags.type === 'string' ? flags.type : 'png';
+    if (flags['full-page']) body.fullPage = true;
+    if (typeof flags.selector === 'string') body.selector = flags.selector;
+  }
+  if (kind === 'pdf') {
+    if (typeof flags.format === 'string') body.format = flags.format;
+    if (flags.landscape) body.landscape = true;
+  }
+  if (kind === 'scrape') {
+    if (!rest.length) throw new UsageError('Usage: lyrcloud browser scrape <url> title=h1 links=a');
+    body.selectors = Object.fromEntries(rest.map((pair) => {
+      const at = pair.indexOf('=');
+      if (at < 1) throw new UsageError(`Write selectors as name=css, such as title=h1 (not ${pair}).`);
+      return [pair.slice(0, at), pair.slice(at + 1)];
+    }));
+  }
+  const out = await api('POST', `/browser/${kind}`, { body });
+  const took = dim(`${(out.durationMs / 1000).toFixed(1)} s, billed ${out.billedMs / 1000} s${out.status ? ` · HTTP ${out.status}` : ''}${out.title ? ` · ${out.title.slice(0, 60)}` : ''}`);
+  if (kind === 'content') {
+    process.stdout.write(out.text.endsWith('\n') ? out.text : `${out.text}\n`);
+    console.error(took);
+    return;
+  }
+  if (kind === 'scrape') {
+    console.log(JSON.stringify(out.result, null, 2));
+    console.error(took);
+    return;
+  }
+  const ext = kind === 'pdf' ? 'pdf' : body.type === 'jpeg' ? 'jpg' : body.type;
+  const file = typeof flags.out === 'string' ? flags.out : typeof flags.output === 'string' ? flags.output : `${kind}-${Date.now()}.${ext}`;
+  const bytes = Buffer.from(out.data, 'base64');
+  writeFileSync(file, bytes);
+  ok(`Saved ${bold(file)} (${formatBytes(bytes.length)}). ${took}`);
+}
+
+const COMMANDS = { login, logout, whoami, init, dev, deploy, list, ls: list, logs, tail: logs, delete: remove, rm: remove, storage, kv: kvCommand, bucket: bucketCommand, buckets: bucketCommand, ai: aiCommand, access: accessCommand, security: securityCommand, cache: cacheCommand, status, info: status, secrets: secretsCommand, secret: secretsCommand, releases: releasesCommand, rollback: rollbackCommand, suspend: suspendCommand, resume: resumeCommand, metrics: metricsCommand, tokens: tokensCommand, token: tokensCommand, db: dbCommand, database: dbCommand, databases: dbCommand, queues: queuesCommand, queue: queuesCommand, email: emailCommand, mail: emailCommand, vectors: vectorsCommand, vector: vectorsCommand, realtime: realtimeCommand, rt: realtimeCommand, workflows: workflowsCommand, workflow: workflowsCommand, wf: workflowsCommand, images: imagesCommand, image: imagesCommand, img: imagesCommand, browser: browserCommand, render: browserCommand };
 
 // ---------------------------------------------------------------- main
 

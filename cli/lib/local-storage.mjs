@@ -142,6 +142,7 @@ export function bindingsOf(config) {
   if (typeof config.email === 'string') out.push({ binding: config.email, type: 'email', name: 'email' });
   if (typeof config.realtime === 'string') out.push({ binding: config.realtime, type: 'realtime', name: 'realtime' });
   if (typeof config.images === 'string') out.push({ binding: config.images, type: 'images', name: 'images' });
+  if (typeof config.browser === 'string') out.push({ binding: config.browser, type: 'browser', name: 'browser' });
   for (const [binding, name] of Object.entries(config.kv || {})) out.push({ binding, type: 'kv', name });
   for (const [binding, name] of Object.entries(config.buckets || {})) out.push({ binding, type: 'bucket', name });
   for (const [binding, name] of Object.entries(config.databases || {})) out.push({ binding, type: 'db', name });

@@ -420,6 +420,35 @@ export class Images {
   }
 }
 
+// env.BROWSER: Lyrcloud Browser Rendering (lyrcloud.json "browser": "BROWSER"), a headless Chrome.
+//   const png = await env.BROWSER.screenshot({ url: 'https://example.com', fullPage: true })   // -> Uint8Array
+//   const pdf = await env.BROWSER.pdf({ html: '<h1>Invoice</h1>', format: 'A4' })              // -> Uint8Array
+//   const html = await env.BROWSER.content({ url })                                             // -> string (after scripts ran)
+//   const { title } = await env.BROWSER.scrape({ url, selectors: { title: 'h1' } })              // -> { title: [{ text, href? }] }
+//   return new Response(pdf, { headers: { 'content-type': 'application/pdf' } })
+export class Browser {
+  #call;
+  constructor(call) {
+    this.#call = call;
+  }
+  async #binary(op, options) {
+    const out = await this.#call({ op, options });
+    return new Uint8Array(Buffer.from(out.data || '', 'base64'));
+  }
+  screenshot(options = {}) {
+    return this.#binary('browser.screenshot', options);
+  }
+  pdf(options = {}) {
+    return this.#binary('browser.pdf', options);
+  }
+  async content(options = {}) {
+    return (await this.#call({ op: 'browser.content', options })).text;
+  }
+  async scrape(options = {}) {
+    return (await this.#call({ op: 'browser.scrape', options })).result;
+  }
+}
+
 // env.SIGNUP: start and manage instances of a workflow (lyrcloud.json "workflows": { "SIGNUP": "signup" }).
 //   const instance = await env.SIGNUP.create({ params: { email } })   // or { id: 'order-42', params }
 //   await instance.status()  -> { id, status, output, error, steps, wakeAt, waitingFor, ... }
@@ -469,7 +498,7 @@ export function makeEnv(vars, bindings, call, secrets = {}) {
   for (const { binding, type, name } of bindings || []) {
     env[binding] = type === 'kv' ? new KVNamespace(name, call) : type === 'ai' ? new AI(call) : type === 'db' ? new Database(name, call)
       : type === 'queue' ? new Queue(name, call) : type === 'email' ? new Email(call)
-      : type === 'vectors' ? new VectorIndex(name, call) : type === 'realtime' ? new Realtime(call) : type === 'images' ? new Images(call)
+      : type === 'vectors' ? new VectorIndex(name, call) : type === 'realtime' ? new Realtime(call) : type === 'images' ? new Images(call) : type === 'browser' ? new Browser(call)
       : type === 'workflow' ? new Workflow(name, call) : new Bucket(name, call);
   }
   return Object.freeze(env);

@@ -9,7 +9,7 @@
     "check": "node scripts/check.mjs",
     "create:s3": "bash scripts/create-s3.sh",
     "deploy:aws": "bash scripts/deploy-aws.sh",
-    "test": "node --test api/vpn/vpn.test.mjs api/shield/feeds.test.mjs api/auth-guard/index.test.mjs api/account/roles.test.mjs api/account/handler.test.mjs api/account/lyrbot.test.mjs api/account/messages.test.mjs api/account/affiliate.test.mjs api/github-bridge/index.test.mjs api/projects/rules.test.mjs api/projects/handler.test.mjs api/projects/workspaces.test.mjs api/domains/rules.test.mjs api/domains/lyrdns.test.mjs api/domains/lyrca.test.mjs api/domains/handler.test.mjs api/domains/opensrs.test.mjs api/domains/features.test.mjs api/domains/sites.test.mjs api/domains/plans.test.mjs api/functions/rules.test.mjs api/functions/handler.test.mjs api/functions/storage.test.mjs api/functions/ai.test.mjs api/functions/access.test.mjs api/functions/security.test.mjs api/functions/cdn.test.mjs api/functions/apps.test.mjs api/functions/tokens.test.mjs api/functions/databases.test.mjs api/functions/queues.test.mjs api/functions/email.test.mjs api/functions/vectors.test.mjs api/functions/realtime.test.mjs api/functions/workflows.test.mjs api/functions/images.test.mjs api/cloud/rules.test.mjs api/cloud/handler.test.mjs api/cloud/providers.test.mjs api/cloud/kube.test.mjs api/cloud/alibaba.test.mjs api/cloud/marketplace.test.mjs"
+    "test": "node --test api/vpn/vpn.test.mjs api/shield/feeds.test.mjs api/auth-guard/index.test.mjs api/account/roles.test.mjs api/account/handler.test.mjs api/account/lyrbot.test.mjs api/account/messages.test.mjs api/account/affiliate.test.mjs api/github-bridge/index.test.mjs api/projects/rules.test.mjs api/projects/handler.test.mjs api/projects/workspaces.test.mjs api/domains/rules.test.mjs api/domains/lyrdns.test.mjs api/domains/lyrca.test.mjs api/domains/handler.test.mjs api/domains/opensrs.test.mjs api/domains/features.test.mjs api/domains/sites.test.mjs api/domains/plans.test.mjs api/functions/rules.test.mjs api/functions/handler.test.mjs api/functions/storage.test.mjs api/functions/ai.test.mjs api/functions/access.test.mjs api/functions/security.test.mjs api/functions/cdn.test.mjs api/functions/apps.test.mjs api/functions/tokens.test.mjs api/functions/databases.test.mjs api/functions/queues.test.mjs api/functions/email.test.mjs api/functions/vectors.test.mjs api/functions/realtime.test.mjs api/functions/workflows.test.mjs api/functions/images.test.mjs api/functions/browser.test.mjs api/cloud/rules.test.mjs api/cloud/handler.test.mjs api/cloud/providers.test.mjs api/cloud/kube.test.mjs api/cloud/alibaba.test.mjs api/cloud/marketplace.test.mjs"
   },
   "devDependencies": {
     "@anthropic-ai/sdk": "^0.133.0",
@@ -45,8 +45,10 @@
     "@aws-sdk/s3-presigned-post": "^3.1185.0",
     "@aws-sdk/s3-request-presigner": "^3.1179.0",
     "@aws-sdk/signature-v4a": "^3.1138.0",
+    "@sparticuz/chromium": "^158.0.0",
     "esbuild": "^0.24.2",
     "pg": "^8.23.1",
+    "puppeteer-core": "^26.0.0",
     "sharp": "^0.35.6"
   },
   "dependencies": {

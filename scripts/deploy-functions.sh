@@ -11,7 +11,7 @@ ARTIFACTS_BUCKET="${ARTIFACTS_BUCKET:-$(scripts/lib/artifacts-bucket.sh)}"
 FUNCTIONS_DOMAIN="${FUNCTIONS_DOMAIN:-dev.lyr}"
 
 for f in zip runtime; do cmp -s "api/functions/$f.mjs" "cli/lib/$f.mjs" || { echo "cli/lib/$f.mjs differs from api/functions/$f.mjs" >&2; exit 1; }; done
-node --test api/functions/rules.test.mjs api/functions/handler.test.mjs api/functions/storage.test.mjs api/functions/ai.test.mjs api/functions/access.test.mjs api/functions/security.test.mjs api/functions/cdn.test.mjs api/functions/apps.test.mjs api/functions/tokens.test.mjs api/functions/databases.test.mjs api/functions/queues.test.mjs api/functions/email.test.mjs api/functions/vectors.test.mjs api/functions/realtime.test.mjs api/functions/workflows.test.mjs api/functions/images.test.mjs
+node --test api/functions/rules.test.mjs api/functions/handler.test.mjs api/functions/storage.test.mjs api/functions/ai.test.mjs api/functions/access.test.mjs api/functions/security.test.mjs api/functions/cdn.test.mjs api/functions/apps.test.mjs api/functions/tokens.test.mjs api/functions/databases.test.mjs api/functions/queues.test.mjs api/functions/email.test.mjs api/functions/vectors.test.mjs api/functions/realtime.test.mjs api/functions/workflows.test.mjs api/functions/images.test.mjs api/functions/browser.test.mjs
 
 param() {
   aws cloudformation describe-stacks --stack-name lyrcloud-account-api \
@@ -37,7 +37,7 @@ npx esbuild api/functions/image-uploads.mjs --bundle --platform=node --target=no
 python3 - "$work/code.zip" "$work/db-engine.mjs" "$work/vector-engine.mjs" "$work/image-uploads.mjs" <<'PY'
 import sys, zipfile
 with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
-    for name in ['index', 'router', 'rules', 'runtime', 'zip', 'platform', 'storage', 'ai', 'access', 'security', 'apps', 'tokens', 'databases', 'db-routes', 'db-lazy', 'queues', 'queue-service', 'email', 'email-service', 'vectors', 'vector-service', 'vector-lazy', 'realtime', 'realtime-service', 'workflows', 'workflow-service', 'images', 'image-service', 'image-lazy']:
+    for name in ['index', 'router', 'rules', 'runtime', 'zip', 'platform', 'storage', 'ai', 'access', 'security', 'apps', 'tokens', 'databases', 'db-routes', 'db-lazy', 'queues', 'queue-service', 'email', 'email-service', 'vectors', 'vector-service', 'vector-lazy', 'realtime', 'realtime-service', 'workflows', 'workflow-service', 'images', 'image-service', 'image-lazy', 'browser', 'browser-service']:
         z.write(f'api/functions/{name}.mjs', f'functions/{name}.mjs')
     z.write(sys.argv[2], 'functions/db-engine.mjs')
     z.write(sys.argv[3], 'functions/vector-engine.mjs')
@@ -61,13 +61,35 @@ sharp_version="$(node -p "JSON.parse(require('fs').readFileSync('node_modules/sh
 images_key="functions/images-$(sha256sum "$work/images.zip" | cut -d' ' -f1).zip"
 aws s3 cp "$work/images.zip" "s3://$ARTIFACTS_BUCKET/$images_key" --only-show-errors
 
+# The browser Lambda (lyrcloud-browser): browser-handler bundled, plus puppeteer-core and Chromium for x86_64.
+mkdir -p "$work/browser"
+npx esbuild api/functions/browser-handler.mjs --bundle --platform=node --target=node24 --format=esm --minify-syntax \
+  --external:puppeteer-core --external:@sparticuz/chromium --log-level=warning --outfile="$work/browser/browser-handler.mjs" \
+  --banner:js='import{createRequire as __cr}from"node:module";const require=__cr(import.meta.url);'
+pkg_version() { node -p "JSON.parse(require('fs').readFileSync('node_modules/$1/package.json','utf8')).version"; }
+browser_pkgs="puppeteer-core@$(pkg_version puppeteer-core) @sparticuz/chromium@$(pkg_version @sparticuz/chromium)"
+(cd "$work/browser" && echo '{"type":"module"}' > package.json \
+  && npm install --no-save --no-package-lock --omit=dev --os=linux --cpu=x64 $browser_pkgs --silent >/dev/null)
+# Lambda has no fonts and Chromium's package brings only Open Sans (Latin, Greek, Cyrillic). Add Noto for
+# Chinese/Japanese/Korean, Arabic, Bengali, Devanagari, Hebrew, Thai and emoji (Debian/Ubuntu: fonts-noto-core,
+# fonts-noto-cjk, fonts-noto-color-emoji). Chromium reads /var/task/fonts.
+mkdir -p "$work/browser/fonts"
+for font in opentype/noto/NotoSansCJK-Regular.ttc truetype/noto/NotoColorEmoji.ttf \
+  truetype/noto/NotoSans{Arabic,Bengali,Devanagari,Hebrew,Thai}-{Regular,Bold}.ttf; do
+  if [ -f "/usr/share/fonts/$font" ]; then cp "/usr/share/fonts/$font" "$work/browser/fonts/"
+  else echo "warning: /usr/share/fonts/$font not found; pages in that script will render without it" >&2; fi
+done
+(cd "$work/browser" && zip -qr ../browser.zip .)
+browser_key="functions/browser-$(sha256sum "$work/browser.zip" | cut -d' ' -f1).zip"
+aws s3 cp "$work/browser.zip" "s3://$ARTIFACTS_BUCKET/$browser_key" --only-show-errors
+
 aws cloudformation deploy \
   --stack-name "$STACK" \
   --template-file infra/aws/functions.yml \
   --s3-bucket "$ARTIFACTS_BUCKET" --s3-prefix templates \
   --capabilities CAPABILITY_IAM \
   --no-fail-on-empty-changeset \
-  --parameter-overrides "LambdaCodeS3Key=$key" "ImagesCodeS3Key=$images_key" "ArtifactsBucketName=$ARTIFACTS_BUCKET" "FunctionsDomain=$FUNCTIONS_DOMAIN" \
+  --parameter-overrides "LambdaCodeS3Key=$key" "ImagesCodeS3Key=$images_key" "BrowserCodeS3Key=$browser_key" "ArtifactsBucketName=$ARTIFACTS_BUCKET" "FunctionsDomain=$FUNCTIONS_DOMAIN" \
     "UserPoolId=$pool" "UserPoolClientId=$client"
 
 # Issue (or confirm) the *.dev.lyr certificate now rather than on the first deploy.

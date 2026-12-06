@@ -39,7 +39,7 @@ const plans = [
     price: '$0',
     period: '/month',
     blurb: 'For prototypes, personal sites, and early product launches.',
-    items: ['Global CDN', 'Managed TLS', 'Unmetered DDoS protection', '5 edge functions with secrets and rollback', '2 cron triggers per function (every 5 min)', '1 serverless SQL database (0.5 GB)', '5 queues, 100k messages a month', 'Email from your domain: 3,000 a month', '2 vector indexes, 200k writes + queries a month', 'Realtime: 100 connections, 500k messages a month', '10 workflows, 20k steps a month', 'Images: 1,000 stored, 5k transforms a month', 'Community support'],
+    items: ['Global CDN', 'Managed TLS', 'Unmetered DDoS protection', '5 edge functions with secrets and rollback', '2 cron triggers per function (every 5 min)', '1 serverless SQL database (0.5 GB)', '5 queues, 100k messages a month', 'Email from your domain: 3,000 a month', '2 vector indexes, 200k writes + queries a month', 'Realtime: 100 connections, 500k messages a month', '10 workflows, 20k steps a month', 'Images: 1,000 stored, 5k transforms a month', 'Browser rendering: 1 hour a month', 'Community support'],
     cta: ['/sign-up/?plan=launch', 'Start for free'],
   },
   {
@@ -47,7 +47,7 @@ const plans = [
     price: '$29',
     period: '/month',
     blurb: 'For growing businesses that need deeper observability and controls.',
-    items: ['Everything in Launch', 'Managed WAF rulesets', 'Images: 100,000 stored, 100k transforms a month', '50 edge functions, 10 cron triggers each (every minute)', '5 SQL databases, 5 GB, 3M DPU a month', '50 queues, 5M messages a month', '50,000 emails a month', '20 vector indexes, 5M writes + queries a month', 'Realtime: 5,000 connections, 10M messages a month', '100 workflows, 2M steps a month', 'Priority support'],
+    items: ['Everything in Launch', 'Managed WAF rulesets', 'Images: 100,000 stored, 100k transforms a month', 'Browser rendering: 20 hours a month', '50 edge functions, 10 cron triggers each (every minute)', '5 SQL databases, 5 GB, 3M DPU a month', '50 queues, 5M messages a month', '50,000 emails a month', '20 vector indexes, 5M writes + queries a month', 'Realtime: 5,000 connections, 10M messages a month', '100 workflows, 2M steps a month', 'Priority support'],
     cta: ['/sign-up/?plan=scale', 'Choose Scale'],
     highlighted: true,
   },
@@ -55,7 +55,7 @@ const plans = [
     name: 'Enterprise',
     price: 'Custom',
     blurb: 'For mission-critical platforms with compliance and dedicated success needs.',
-    items: ['Everything in Scale', '250 queues, 50M messages a month', '500,000 emails a month', '100 vector indexes, 50M writes + queries a month', 'Realtime: 50,000 connections, 100M messages a month', '1,000 workflows, 20M steps a month', 'Images: 1M stored, 1M transforms a month', 'Private edge networking', '100% uptime SLA', 'Bot management', 'Dedicated onboarding'],
+    items: ['Everything in Scale', '250 queues, 50M messages a month', '500,000 emails a month', '100 vector indexes, 50M writes + queries a month', 'Realtime: 50,000 connections, 100M messages a month', '1,000 workflows, 20M steps a month', 'Images: 1M stored, 1M transforms a month', 'Browser rendering: 200 hours a month', 'Private edge networking', '100% uptime SLA', 'Bot management', 'Dedicated onboarding'],
     cta: ['/contact/', 'Contact sales'],
   },
 ];
@@ -88,7 +88,7 @@ const home = {
     <main>
       <section id="top" class="hero section-grid">
         <div class="hero-copy">
-          <a class="eyebrow announce" href="/products/images/"><span class="announce-tag">New</span> Images: store once, serve any size as AVIF or WebP, plus workflows and realtime <span aria-hidden="true">→</span></a>
+          <a class="eyebrow announce" href="/products/browser/"><span class="announce-tag">New</span> Browser Rendering: screenshots, PDFs and scraping from a headless Chrome, plus image resizing <span aria-hidden="true">→</span></a>
           <h1>Build, secure, and scale on <span class="text-gradient">one cloud</span>.</h1>
           <p class="hero-lede">Lyrcloud brings application delivery, edge compute, Zero Trust access, and AI workflow hosting into a single, elegant control plane for modern teams.</p>
           <div class="cta-row">
@@ -374,6 +374,7 @@ const cliCommands = [
   ['lyrcloud realtime [status]|publish|listen|who|token|disconnect', 'WebSocket channels: send to a channel, watch it live from the terminal, and see who is online.'],
   ['lyrcloud workflows [list]|runs|start|status|event|terminate|resume|delete', 'Durable workflows: start instances, see every step, and send the events they wait for.'],
   ['lyrcloud images [list]|upload|show|url|private|public|delete', 'Images: upload a file or URL, get a link at any size, and make images private.'],
+  ['lyrcloud browser [status]|screenshot|pdf|html|scrape', 'A headless Chrome: save a screenshot or PDF of a URL or HTML file, print rendered HTML, or scrape with CSS selectors.'],
   ['lyrcloud tokens list|create|revoke', 'Deploy tokens for CI: set one as <code>LYRCLOUD_TOKEN</code> and <code>lyrcloud deploy</code> runs without a sign-in.'],
   ['lyrcloud whoami / logout', 'Show who you’re signed in as, or sign out on this computer.'],
   ['lyrcloud kv list|get|put|delete <ns>', 'Read and write a KV namespace your functions use.'],
@@ -701,6 +702,32 @@ await fetch(uploadURL, { method: 'POST', body: form });
         </div>
       </section>
 
+      <section id="browser" class="section">
+        <div class="section-heading compact">
+          <span class="eyebrow">Browser rendering</span>
+          <h2>Screenshots, PDFs and scraping from a headless Chrome</h2>
+          <p>Add <code class="inline">"browser": "BROWSER"</code> to <code class="inline">lyrcloud.json</code>. Every call takes <code class="inline">url</code> or <code class="inline">html</code>, plus <code class="inline">viewport</code>, <code class="inline">waitUntil</code>, <code class="inline">waitForSelector</code>, <code class="inline">timeout</code> (up to 20 s), <code class="inline">userAgent</code>, <code class="inline">headers</code> and <code class="inline">emulateMedia</code>. Screenshots take <code class="inline">type</code>, <code class="inline">quality</code>, <code class="inline">fullPage</code>, <code class="inline">selector</code>; PDFs take <code class="inline">format</code>, <code class="inline">landscape</code>, <code class="inline">margin</code>, <code class="inline">scale</code>, <code class="inline">pageRanges</code>. Results up to 4 MB. Billed per second (at least one per render); past the plan, $0.30 an hour from credit. Try it in the <a href="/dash/#/browser">dashboard</a>.</p>
+        </div>
+        <div class="section-grid">
+          <pre class="snippet"><code>${escape(`// A PDF invoice from HTML
+const pdf = await env.BROWSER.pdf({ html: invoiceHtml, format: 'A4' });
+return new Response(pdf, { headers: { 'content-type': 'application/pdf' } });
+
+// A social preview image of any page
+const png = await env.BROWSER.screenshot({
+  url: 'https://example.com/post/1', viewport: { width: 1200, height: 630 },
+});`)}</code></pre>
+          <pre class="snippet"><code>${escape(`// The page after its scripts ran
+const html = await env.BROWSER.content({ url, waitUntil: 'networkidle0' });
+
+// Text and links by CSS selector
+const { prices } = await env.BROWSER.scrape({ url, selectors: { prices: '.price' } });
+// -> { prices: [{ text: '$10' }, ...] }
+
+// lyrcloud browser pdf invoice.html -o invoice.pdf`)}</code></pre>
+        </div>
+      </section>
+
       <section id="realtime" class="section">
         <div class="section-heading compact">
           <span class="eyebrow">Realtime</span>
@@ -879,6 +906,7 @@ const comparison = [
   ['Edge function requests', '100k / day', '10M / month', 'Custom'],
   ['Managed WAF rulesets', '—', '✓', '✓'],
   ['Images stored (transforms a month)', '1,000 (5k)', '100,000 (100k)', '1M (1M)'],
+  ['Browser rendering (hours a month)', '1', '20', '200'],
   ['Bot management', '—', 'Basic', 'Advanced'],
   ['Zero Trust seats', '5', '50', 'Unlimited'],
   ['Vector indexes (writes + queries a month)', '2 (200k)', '20 (5M)', '100 (50M)'],

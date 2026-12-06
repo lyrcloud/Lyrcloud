@@ -9,6 +9,13 @@ Parameters:
   ArtifactsBucketName:
     Type: String
     Default: lyrcloud-deploy-artifacts
+  BrowserCodeS3Key:
+    Type: String
+    Description: The browser Lambda's zip (browser-handler bundled, with puppeteer-core and @sparticuz/chromium for x86_64).
+  BrowserGlobalCap:
+    Type: Number
+    Default: 3
+    Description: Browser renders at once across Lyrcloud. Raise it after the account's Lambda concurrency goes up.
   ImagesCodeS3Key:
     Type: String
     Description: The images Lambda's zip (images-handler bundled, with sharp for Linux arm64).
@@ -182,6 +189,9 @@ Resources:
                 Action: lambda:InvokeFunction
                 Resource: !Sub 'arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:lyrcloud-images'
               - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !Sub 'arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:lyrcloud-browser'
+              - Effect: Allow
                 Action: cloudfront:CreateInvalidation
                 Resource: !Sub 'arn:aws:cloudfront::${AWS::AccountId}:distribution/${ImagesDistribution}'
               # Realtime: send to and close WebSocket connections.
@@ -246,6 +256,8 @@ Resources:
           IMAGES_URL: !Sub 'https://${ImagesDistribution.DomainName}'
           IMAGES_DISTRIBUTION_ID: !Ref ImagesDistribution
           IMAGES_FUNCTION: lyrcloud-images
+          BROWSER_FUNCTION: lyrcloud-browser
+          BROWSER_GLOBAL_CAP: !Ref BrowserGlobalCap
       Code:
         S3Bucket: !Ref ArtifactsBucketName
         S3Key: !Ref LambdaCodeS3Key
@@ -422,6 +434,9 @@ Resources:
                 Action: lambda:InvokeFunction
                 Resource: !Sub 'arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:lyrcloud-images'
               - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !Sub 'arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:lyrcloud-browser'
+              - Effect: Allow
                 Action: cloudfront:CreateInvalidation
                 Resource: !Sub 'arn:aws:cloudfront::${AWS::AccountId}:distribution/${ImagesDistribution}'
               # Realtime: /realtime/publish and /realtime/disconnect.
@@ -440,6 +455,36 @@ Resources:
     Type: AWS::S3Vectors::VectorBucket
     Properties:
       VectorBucketName: !Sub 'lyrcloud-vectors-${AWS::AccountId}'
+
+  # ---------------------------------------------------------------- browser rendering
+
+  BrowserRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+
+  # Headless Chrome (x86_64: @sparticuz/chromium's npm package carries only x64). Invoked only by the API and
+  # platform functions; it has no AWS permissions beyond its own logs, so a page can't reach anything.
+  BrowserFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: lyrcloud-browser
+      Runtime: nodejs24.x
+      Architectures: [x86_64]
+      Handler: browser-handler.handler
+      Role: !GetAtt BrowserRole.Arn
+      MemorySize: 2048
+      Timeout: 40
+      Code:
+        S3Bucket: !Ref ArtifactsBucketName
+        S3Key: !Ref BrowserCodeS3Key
 
   # ---------------------------------------------------------------- images
 
@@ -838,6 +883,8 @@ Resources:
           IMAGES_URL: !Sub 'https://${ImagesDistribution.DomainName}'
           IMAGES_DISTRIBUTION_ID: !Ref ImagesDistribution
           IMAGES_FUNCTION: lyrcloud-images
+          BROWSER_FUNCTION: lyrcloud-browser
+          BROWSER_GLOBAL_CAP: !Ref BrowserGlobalCap
       Code:
         S3Bucket: !Ref ArtifactsBucketName
         S3Key: !Ref LambdaCodeS3Key
@@ -1014,6 +1061,12 @@ Resources:
   ImagesDeleteRoute:
     Type: AWS::ApiGatewayV2::Route
     Properties: { ApiId: !Ref ControlApi, RouteKey: 'DELETE /images/{proxy+}', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
+  BrowserGetRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref ControlApi, RouteKey: 'GET /browser', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
+  BrowserPostRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref ControlApi, RouteKey: 'POST /browser/{proxy+}', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
   AdminRoute:
     Type: AWS::ApiGatewayV2::Route
     Properties: { ApiId: !Ref ControlApi, RouteKey: 'GET /admin/{proxy+}', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }

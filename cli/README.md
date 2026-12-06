@@ -284,6 +284,23 @@ const { url } = await env.IMAGES.signedUrl(id, { variant: 'small', expiresIn: 36
 
 Named sizes are `public`, `large`, `medium`, `small`, `thumbnail` and `avatar`. From a terminal: `lyrcloud images upload photo.jpg`, `lyrcloud images url <id> w=400`. Launch includes 1,000 images and 5,000 transforms a month; Scale 100,000 and 100,000; Enterprise 1M and 1M. Only the first time a size is made counts: after that it comes from the CDN for free. Past the plan, $0.50 per 1,000 transforms from Lyrcloud credit; with no credit left, new sizes fall back to `public`.
 
+## Browser rendering
+
+A headless Chrome for screenshots, PDFs (invoices, reports, tickets), link previews and scraping. Add `"browser": "BROWSER"` to lyrcloud.json:
+
+```js
+const pdf = await env.BROWSER.pdf({ html: invoiceHtml, format: 'A4', margin: { top: '1cm', bottom: '1cm' } });
+return new Response(pdf, { headers: { 'content-type': 'application/pdf' } });
+
+const png = await env.BROWSER.screenshot({ url: 'https://example.com', viewport: { width: 1200, height: 630 } });
+const html = await env.BROWSER.content({ url: 'https://example.com', waitUntil: 'networkidle0' });
+const { prices } = await env.BROWSER.scrape({ url: 'https://example.com/shop', selectors: { prices: '.price' } });
+```
+
+Every call takes `url` or `html`, plus `viewport`, `waitUntil`, `waitForSelector`, `timeout` (up to 20 s), `userAgent`, `headers` and `emulateMedia`. Screenshots take `type` (png, jpeg, webp), `quality`, `fullPage`, `selector` and `omitBackground`; PDFs take `format`, `landscape`, `margin`, `scale`, `printBackground` and `pageRanges`. Results can be up to 4 MB. Pages can load anything public but never addresses inside a network.
+
+From a terminal: `lyrcloud browser screenshot https://example.com -o shot.png`, `lyrcloud browser pdf invoice.html`, `lyrcloud browser scrape https://example.com title=h1`. Launch includes 1 browser hour a month, Scale 20 and Enterprise 200, billed per second with at least one second per render. Past that, $0.30 an hour from Lyrcloud credit.
+
 ## Deploying from CI
 
 Make a deploy token for one function and keep it as a CI secret:
@@ -327,6 +344,7 @@ A token can deploy, roll back, and read status, releases and logs of its functio
   "realtime": "REALTIME",
   "workflows": { "ORDERS": "orders" },
   "images": "IMAGES",
+  "browser": "BROWSER",
   "exclude": ["fixtures"]
 }
 ```
@@ -357,6 +375,7 @@ A token can deploy, roll back, and read status, releases and logs of its functio
 | `lyrcloud realtime [status]\|publish\|listen\|who\|token\|disconnect` | WebSocket channels: send, watch and see who's online |
 | `lyrcloud workflows [list]\|runs\|start\|status\|event\|terminate\|resume\|delete` | Durable multi-step workflows and their instances |
 | `lyrcloud images [list]\|upload\|show\|url\|private\|public\|delete` | Upload images and get links at any size |
+| `lyrcloud browser [status]\|screenshot\|pdf\|html\|scrape` | Screenshots, PDFs, rendered HTML and scraping from a headless Chrome |
 | `lyrcloud tokens list\|create\|revoke` | Deploy tokens for CI (`LYRCLOUD_TOKEN`) |
 
 ## .lyr addresses
