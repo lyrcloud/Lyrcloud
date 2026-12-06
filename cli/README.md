@@ -209,6 +209,35 @@ await env.EMAIL.send({
 
 Up to 50 recipients a message (`to`, `cc`, `bcc`). Launch includes 3,000 emails a month (200 a day), Scale 50,000 (10,000 a day), Enterprise 500,000; past the monthly allowance it's $1 per 1,000 from Lyrcloud credit. Addresses that bounce or complain are suppressed, and sending pauses if more than 5% of a month's emails bounce or 0.3% are marked as spam. In `lyrcloud dev`, emails are really sent.
 
+## Workflows
+
+Durable multi-step jobs: sign-up flows, order fulfilment, billing runs, AI pipelines. Add `"workflows": { "ORDERS": "orders" }` to lyrcloud.json. This function then runs the workflow, and `env.ORDERS` starts it:
+
+```js
+export default {
+  async fetch(request, env) {
+    const run = await env.ORDERS.create({ params: { orderId: 42 } });   // or { id: 'order-42', params }
+    return Response.json({ id: run.id });
+  },
+  workflows: {
+    async orders(event, step, env) {
+      const order = await step.do('load order', async () => getOrder(event.payload.orderId));
+      await step.do('charge card', { retries: { limit: 5, delay: '30 seconds', backoff: 'exponential' } }, async () => charge(order));
+      await step.sleep('wait for the warehouse', '2 hours');
+      const shipped = await step.waitForEvent('shipped', { type: 'shipped', timeout: '7 days' });
+      await step.do('email the customer', async () => env.EMAIL.send({ /* … */ }));
+      return { tracking: shipped.payload.tracking };
+    },
+  },
+};
+```
+
+Each step's result is saved. When a workflow sleeps, waits, retries a step or crashes, it stops, and nothing runs (or costs) in the meantime. When it's time, the function runs it again from the top: finished steps return their saved results instantly, so it carries on where it left off. Keep side effects inside `step.do`, and give steps names that don't depend on time or randomness. A step that keeps failing throws into your code after its last retry (catch it to handle it); throw an error named `NonRetryableError` to fail at once. Each step must finish within about 20 seconds; split longer work into more steps.
+
+Send events with `env.ORDERS.get(id).sendEvent({ type: 'shipped', payload })`, the API, or `lyrcloud workflows event orders <id> shipped --payload '{}'`. Watch instances with `lyrcloud workflows status orders <id>` or in the dashboard. Under `lyrcloud dev`, workflows run locally in memory with real timers.
+
+Launch includes 10 workflows and 20,000 steps a month, Scale 100 and 2M, Enterprise 1,000 and 20M. Past that it's $2 per 100,000 steps from Lyrcloud credit. Each attempt of each step (and each sleep and wait) counts as a step. Finished instances are kept for 30 days.
+
 ## Realtime
 
 WebSocket channels for chat, live dashboards, notifications and multiplayer. Add `"realtime": "REALTIME"` to lyrcloud.json. Your function hands each browser a short-lived token that says which channels it may join and publish to:
@@ -278,6 +307,7 @@ A token can deploy, roll back, and read status, releases and logs of its functio
   "email": "EMAIL",
   "vectors": { "VECTORS": "docs" },
   "realtime": "REALTIME",
+  "workflows": { "ORDERS": "orders" },
   "exclude": ["fixtures"]
 }
 ```
@@ -306,6 +336,7 @@ A token can deploy, roll back, and read status, releases and logs of its functio
 | `lyrcloud vectors list\|create\|add\|import\|query\|delete` | Vector indexes for semantic search and RAG |
 | `lyrcloud email list\|add\|status\|remove\|send` | Send email from your own domains |
 | `lyrcloud realtime [status]\|publish\|listen\|who\|token\|disconnect` | WebSocket channels: send, watch and see who's online |
+| `lyrcloud workflows [list]\|runs\|start\|status\|event\|terminate\|resume\|delete` | Durable multi-step workflows and their instances |
 | `lyrcloud tokens list\|create\|revoke` | Deploy tokens for CI (`LYRCLOUD_TOKEN`) |
 
 ## .lyr addresses

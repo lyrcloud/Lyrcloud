@@ -73,6 +73,14 @@
 //   GET    /realtime/channels/{channel}  who is in it (presence)
 //   POST   /realtime/disconnect          { user? } close a user's connections (or all of them)
 //
+// Workflows (workflows.mjs, workflow-service.mjs; runs in functions via runtime.mjs; also env.<BINDING>):
+//   GET    /workflows                                  your workflows and this month's steps
+//   GET|DELETE /workflows/{name}                       one workflow and its latest instances / delete it
+//   GET|POST /workflows/{name}/instances               list / start one { id?, params? }
+//   GET    /workflows/{name}/instances/{id}            status, output and every step
+//   POST   /workflows/{name}/instances/{id}/events     { type, payload? } for step.waitForEvent
+//   POST   /workflows/{name}/instances/{id}/terminate|resume
+//
 // Lyrcloud Access (access.mjs):
 //   POST /access/grant              { to } from www.lyrcloud.com/access/: checks the signed-in visitor
 //                                   against the function's allow-list, logs it, returns the ticket URL
@@ -155,6 +163,7 @@ import {
 } from './apps.mjs';
 import { createDbRoutes } from './db-routes.mjs';
 import { createQueueService } from './queue-service.mjs';
+import { createWorkflowService } from './workflow-service.mjs';
 import { createEmailService } from './email-service.mjs';
 import { Route53Client } from '@aws-sdk/client-route-53';
 import { SESv2Client } from '@aws-sdk/client-sesv2';
@@ -211,6 +220,12 @@ const ACCESS_LOG_DAYS = 90;
 // Queues (queue-service.mjs): deploys attach consumers, suspend pauses them, /queues manages them.
 export const queues = createQueueService({
   ddb, lambda, scheduler, dataTable: DATA_TABLE, scheduleGroup: SCHEDULE_GROUP, schedulerRoleArn: SCHEDULER_ROLE_ARN,
+  platformArn: EXEC_ROLE_ARN && PLATFORM_FUNCTION ? `arn:aws:lambda:${env.AWS_REGION}:${EXEC_ROLE_ARN.split(':')[4]}:function:${PLATFORM_FUNCTION}` : null,
+  secret: () => platformSecret(), planOf: (owner) => planOfOwner(owner), functionName: (fn) => lambdaName(fn),
+});
+// Workflows (workflow-service.mjs): deploys register the workflows a function runs, /workflows manages instances.
+export const workflows = createWorkflowService({
+  ddb, lambda, scheduler, dataTable: DATA_TABLE, creditTable: env.CREDIT_TABLE_NAME, scheduleGroup: SCHEDULE_GROUP, schedulerRoleArn: SCHEDULER_ROLE_ARN,
   platformArn: EXEC_ROLE_ARN && PLATFORM_FUNCTION ? `arn:aws:lambda:${env.AWS_REGION}:${EXEC_ROLE_ARN.split(':')[4]}:function:${PLATFORM_FUNCTION}` : null,
   secret: () => platformSecret(), planOf: (owner) => planOfOwner(owner), functionName: (fn) => lambdaName(fn),
 });
@@ -533,7 +548,7 @@ function checkUpload(body, who) {
   if (mainProblem) return error(400, mainProblem);
   const [vars, varsProblem] = cleanVars(body.vars);
   if (varsProblem) return error(400, varsProblem);
-  const [bindings, bindingsProblem] = cleanBindings({ kv: body.kv, buckets: body.buckets, ai: body.ai, databases: body.databases, queues: body.queues, email: body.email, vectors: body.vectors, realtime: body.realtime }, vars);
+  const [bindings, bindingsProblem] = cleanBindings({ kv: body.kv, buckets: body.buckets, ai: body.ai, databases: body.databases, queues: body.queues, email: body.email, vectors: body.vectors, realtime: body.realtime, workflows: body.workflows }, vars);
   if (bindingsProblem) return error(400, bindingsProblem);
   const [consumers, consumersProblem] = cleanConsumers(body.queues);
   if (consumersProblem) return error(400, consumersProblem);
@@ -584,6 +599,19 @@ async function release(name, who, settings, code, { note = null, rollbackOf = nu
   if (DATA_TABLE && (consumers.length || producers.length || item.queueConsumers?.length)) {
     try {
       await queues.syncFunction(who.userId, name, consumers, producers, who.plan, item.suspended === true);
+    } catch (err) {
+      if (err instanceof StorageError) {
+        if (!item.deploys) await ddb.send(new DeleteCommand({ TableName: TABLE, Key: fnKey(name) }));
+        return error(err.status, err.message);
+      }
+      throw err;
+    }
+  }
+
+  // Workflows: this function runs the ones it lists (another function already running one stops the deploy).
+  if (DATA_TABLE) {
+    try {
+      await workflows.syncFunction(who.userId, name, (bindings || []).filter((b) => b.type === 'workflow').map((b) => b.name), who.plan);
     } catch (err) {
       if (err instanceof StorageError) {
         if (!item.deploys) await ddb.send(new DeleteCommand({ TableName: TABLE, Key: fnKey(name) }));
@@ -963,6 +991,7 @@ async function functionRoutes(event, method, path, who) {
     await dropSecretsAndReleases(item);
     await dropTokens(item);
     if (DATA_TABLE && item.queueConsumers?.length) await queues.detachFunction(item.ownerId, name);
+    if (DATA_TABLE) await workflows.detachFunction(item.ownerId, name);
     await removeFunctionResources(name);
     await ddb.send(new DeleteCommand({ TableName: TABLE, Key: fnKey(name) }));
     return json(200, { deleted: name });
@@ -1189,6 +1218,7 @@ export const handler = async (event) => {
     if (path === '/email' || path.startsWith('/email/')) return await email.routes(event, method, path, who, { json, error, parseJson });
     if (path === '/vectors' || path.startsWith('/vectors/')) return await vectors.routes(event, method, path, who, { json, error, parseJson });
     if (path === '/realtime' || path.startsWith('/realtime/')) return await realtime.routes(event, method, path, who, { json, error, parseJson });
+    if (path === '/workflows' || path.startsWith('/workflows/')) return await workflows.routes(event, method, path, who, { json, error, parseJson });
     if (path === '/access/grant' && method === 'POST') return await grantAccess(event, who);
     return error(404, 'not_found');
   } catch (err) {

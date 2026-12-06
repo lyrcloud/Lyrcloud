@@ -5,6 +5,7 @@
 import { dbNameError } from './databases.mjs';
 import { queueNameError } from './queues.mjs';
 import { indexNameError } from './vectors.mjs';
+import { workflowNameError } from './workflows.mjs';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { DeleteObjectCommand, DeleteObjectsCommand, GetObjectCommand, HeadObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
@@ -41,7 +42,7 @@ const BINDING_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 
 // lyrcloud.json "kv": { BINDING: "namespace" } and "buckets": { BINDING: "bucket" } ->
 // [{ binding, type, name }], or a problem. `vars` names can't be reused.
-export function cleanBindings({ kv, buckets, ai, databases, queues, email, vectors, realtime } = {}, vars = {}) {
+export function cleanBindings({ kv, buckets, ai, databases, queues, email, vectors, realtime, workflows } = {}, vars = {}) {
   const out = [];
   // "ai": "AI" puts the AI Gateway on env.AI.
   if (ai !== undefined && ai !== null) {
@@ -105,6 +106,18 @@ export function cleanBindings({ kv, buckets, ai, databases, queues, email, vecto
       const problem = indexNameError(name);
       if (problem) return [null, `${binding}: ${problem}`];
       out.push({ binding, type: 'vectors', name });
+    }
+  }
+  // "workflows": { "SIGNUP": "signup" }: this function runs the workflow `signup`, and env.SIGNUP starts it.
+  if (workflows !== undefined && workflows !== null) {
+    if (typeof workflows !== 'object' || Array.isArray(workflows)) return [null, '"workflows" must map binding names to workflow names, such as { "SIGNUP": "signup" }.'];
+    for (const [binding, name] of Object.entries(workflows)) {
+      if (!BINDING_RE.test(binding)) return [null, `“${binding}” isn’t a valid binding name. Use letters, digits and underscores.`];
+      if (binding in vars || out.some((item) => item.binding === binding)) return [null, `${binding} is used twice. Each binding and variable needs its own name.`];
+      const problem = workflowNameError(name);
+      if (problem) return [null, `${binding}: ${problem}`];
+      if (out.some((item) => item.type === 'workflow' && item.name === name)) return [null, `The workflow ${name} is listed twice.`];
+      out.push({ binding, type: 'workflow', name });
     }
   }
   if (out.length > 20) return [null, 'Functions can have at most 20 storage bindings.'];

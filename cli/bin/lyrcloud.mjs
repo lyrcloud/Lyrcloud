@@ -76,6 +76,15 @@ ${bold('Realtime')} ${dim('(WebSocket channels)')}
   realtime token [--user u] [--channels 'room-*,lobby'] [--publish] [--presence] [--ttl s]   A client token
   realtime disconnect <user> | --all   Close a user's connections (or every connection)
 
+${bold('Workflows')} ${dim('(durable multi-step jobs)')}
+  workflows                        Your workflows, the functions that run them, and this month's steps
+  workflows runs <workflow>        Its latest instances
+  workflows start <workflow> [--params '{}'] [--id x]   Start an instance
+  workflows status <workflow> <id> Status, output and every step
+  workflows event <workflow> <id> <type> [--payload '{}']   Send an event for step.waitForEvent
+  workflows terminate|resume <workflow> <id>   Stop an instance / resume a paused one
+  workflows delete <workflow> [--yes]          Delete a workflow no function runs
+
 ${bold('Email')} ${dim('(send from your domain)')}
   email list                       Sending domains, this month's emails and any pause
   email add <domain>               Add a sending domain and print the DNS records that prove it
@@ -125,7 +134,7 @@ function parseArgs(argv) {
   const positional = [];
   const flags = {};
   const aliases = { f: 'follow', y: 'yes', p: 'port', h: 'help', v: 'version', n: 'name' };
-  const valued = new Set(['port', 'since', 'name', 'prefix', 'ttl', 'file', 'out', 'type', 'system', 'max-tokens', 'month', 'path', 'range', 'message', 'label', 'delay', 'from', 'to', 'subject', 'text', 'html', 'cc', 'reply-to', 'dimensions', 'metric', 'model', 'top-k', 'filter', 'metadata', 'id', 'user', 'channels']);
+  const valued = new Set(['port', 'since', 'name', 'prefix', 'ttl', 'file', 'out', 'type', 'system', 'max-tokens', 'month', 'path', 'range', 'message', 'label', 'delay', 'from', 'to', 'subject', 'text', 'html', 'cc', 'reply-to', 'dimensions', 'metric', 'model', 'top-k', 'filter', 'metadata', 'id', 'user', 'channels', 'params', 'payload', 'limit']);
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--') {
@@ -310,7 +319,7 @@ async function deploy(_, flags) {
   }
   console.log(dim(`Uploading ${files.length} file${files.length === 1 ? '' : 's'} (${formatBytes(projectSize(files))}, ${formatBytes(zip.length)} zipped)…`));
   const started = Date.now();
-  const { function: fn } = await api('PUT', `/functions/${name}`, { body: { code: zip.toString('base64'), main: config.main, vars: config.vars || {}, kv: config.kv, buckets: config.buckets, ai: config.ai, databases: config.databases, queues: config.queues, email: config.email, vectors: config.vectors, realtime: config.realtime, access: config.access, security: config.security, assets: config.assets, crons: config.crons, message: typeof flags.message === 'string' ? flags.message : undefined } });
+  const { function: fn } = await api('PUT', `/functions/${name}`, { body: { code: zip.toString('base64'), main: config.main, vars: config.vars || {}, kv: config.kv, buckets: config.buckets, ai: config.ai, databases: config.databases, queues: config.queues, email: config.email, vectors: config.vectors, realtime: config.realtime, workflows: config.workflows, access: config.access, security: config.security, assets: config.assets, crons: config.crons, message: typeof flags.message === 'string' ? flags.message : undefined } });
   ok(`Deployed ${bold(name)} ${dim(`in ${((Date.now() - started) / 1000).toFixed(1)}s`)}`);
   console.log(`  ${cyan(fn.url)}`);
   if (fn.access) {
@@ -1142,7 +1151,90 @@ async function realtimeCommand([action, ...rest], flags) {
   throw new UsageError('Usage: lyrcloud realtime [status]|publish|listen|who|token|disconnect');
 }
 
-const COMMANDS = { login, logout, whoami, init, dev, deploy, list, ls: list, logs, tail: logs, delete: remove, rm: remove, storage, kv: kvCommand, bucket: bucketCommand, buckets: bucketCommand, ai: aiCommand, access: accessCommand, security: securityCommand, cache: cacheCommand, status, info: status, secrets: secretsCommand, secret: secretsCommand, releases: releasesCommand, rollback: rollbackCommand, suspend: suspendCommand, resume: resumeCommand, metrics: metricsCommand, tokens: tokensCommand, token: tokensCommand, db: dbCommand, database: dbCommand, databases: dbCommand, queues: queuesCommand, queue: queuesCommand, email: emailCommand, mail: emailCommand, vectors: vectorsCommand, vector: vectorsCommand, realtime: realtimeCommand, rt: realtimeCommand };
+const WORKFLOW_COLORS = { complete: green, errored: red, terminated: dim, running: cyan, sleeping: yellow, waiting: yellow, paused: red, queued: dim };
+const workflowStatus = (status) => (WORKFLOW_COLORS[status] || ((x) => x))(status);
+
+async function workflowsCommand([action, workflow, id, type], flags) {
+  const jsonFlag = (flag) => {
+    if (typeof flags[flag] !== 'string') return undefined;
+    try {
+      return JSON.parse(flags[flag]);
+    } catch {
+      throw new UsageError(`--${flag} must be JSON, such as '{"email":"ana@example.com"}'.`);
+    }
+  };
+  const showInstances = (list) => {
+    if (!list.length) return console.log(dim('No instances yet.'));
+    table(list.map((i) => [i.id, workflowStatus(i.status), String(i.steps), i.waitingFor ? `waits for ${i.waitingFor}` : i.wakeAt ? `wakes ${relativeTime(i.wakeAt)}` : i.error ? red(String(i.error).split('\n')[0].slice(0, 50)) : '', relativeTime(i.createdAt)]), ['ID', 'STATUS', 'STEPS', 'NEXT', 'STARTED']);
+  };
+  if (!action || action === 'list' || action === 'ls') {
+    const { workflows, usage, plan } = await api('GET', '/workflows');
+    if (workflows.length) table(workflows.map((w) => [w.name, w.fn || red('no function'), relativeTime(w.createdAt)]), ['WORKFLOW', 'RUNS IN', 'CREATED']);
+    else console.log(`No workflows yet. Add ${bold('"workflows": { "SIGNUP": "signup" }')} to ${CONFIG_FILE}, export workflows.signup(event, step, env), and deploy.`);
+    const l = usage.limits;
+    console.log(dim(`\n${workflows.length} of ${l.workflows} workflows on the ${plan} plan · ${usage.month}: ${compactNumber(usage.steps)} of ${compactNumber(l.steps)} steps, ${compactNumber(usage.instances)} instances started${usage.chargedCents ? ` · ${money(usage.chargedCents)} from credit` : ''}`));
+    return;
+  }
+  need(workflow, `workflows ${action} <workflow>`);
+  const base = `/workflows/${enc(workflow)}`;
+  if (action === 'runs' || action === 'instances') {
+    showInstances((await api('GET', `${base}/instances`)).instances);
+    return;
+  }
+  if (action === 'start' || action === 'run' || action === 'create') {
+    const out = await api('POST', `${base}/instances`, { body: { id: typeof flags.id === 'string' ? flags.id : undefined, params: jsonFlag('params') } });
+    ok(`Started ${bold(out.id)}. Follow it with ${bold(`lyrcloud workflows status ${workflow} ${out.id}`)}.`);
+    return;
+  }
+  if (action === 'delete' || action === 'rm') {
+    if (!flags.yes) {
+      if (!process.stdin.isTTY) throw new UsageError(`Add --yes to delete ${workflow} without a prompt.`);
+      const answer = await ask(`Delete the workflow ${bold(workflow)} and stop its unfinished instances? Type the name to confirm: `);
+      if (answer !== workflow) {
+        console.log('Nothing deleted.');
+        return;
+      }
+    }
+    await api('DELETE', base);
+    ok(`Deleted ${bold(workflow)}.`);
+    return;
+  }
+  need(id, `workflows ${action} ${workflow} <id>`);
+  const path = `${base}/instances/${enc(id)}`;
+  if (action === 'status' || action === 'show') {
+    const { instance: i } = await api('GET', path);
+    console.log(`${bold(i.id)}  ${workflowStatus(i.status)}${i.waitingFor ? dim(` · waits for ${i.waitingFor} until ${new Date(i.wakeAt).toLocaleString()}`) : i.wakeAt ? dim(` · wakes ${new Date(i.wakeAt).toLocaleString()}`) : ''}`);
+    if (i.params !== null) console.log(dim(`params  ${JSON.stringify(i.params).slice(0, 200)}`));
+    if (i.reason) warn(i.reason);
+    if (i.stepLog?.length) {
+      console.log('');
+      const stepColor = (status) => ({ done: green, failed: red }[status] || yellow)(status);
+      table(i.stepLog.map((st) => [st.step, stepColor(st.status), String(st.attempts || ''), st.error ? red(String(st.error).slice(0, 60)) : st.result !== undefined && st.result !== null ? JSON.stringify(st.result).slice(0, 60) : '']), ['STEP', 'STATUS', 'TRIES', 'RESULT']);
+    }
+    if (i.status === 'complete') console.log(`\n${green('output')}  ${JSON.stringify(i.output)}`);
+    if (i.error) console.log(`\n${red('error')}  ${i.error}`);
+    return;
+  }
+  if (action === 'event' || action === 'send') {
+    if (!type) throw new UsageError('Usage: lyrcloud workflows event <workflow> <id> <type> [--payload \'{}\']');
+    await api('POST', `${path}/events`, { body: { type, payload: jsonFlag('payload') } });
+    ok(`Sent ${bold(type)} to ${id}.`);
+    return;
+  }
+  if (action === 'terminate' || action === 'stop') {
+    await api('POST', `${path}/terminate`);
+    ok(`Terminated ${bold(id)}.`);
+    return;
+  }
+  if (action === 'resume') {
+    await api('POST', `${path}/resume`);
+    ok(`Resumed ${bold(id)}.`);
+    return;
+  }
+  throw new UsageError('Usage: lyrcloud workflows [list]|runs|start|status|event|terminate|resume|delete');
+}
+
+const COMMANDS = { login, logout, whoami, init, dev, deploy, list, ls: list, logs, tail: logs, delete: remove, rm: remove, storage, kv: kvCommand, bucket: bucketCommand, buckets: bucketCommand, ai: aiCommand, access: accessCommand, security: securityCommand, cache: cacheCommand, status, info: status, secrets: secretsCommand, secret: secretsCommand, releases: releasesCommand, rollback: rollbackCommand, suspend: suspendCommand, resume: resumeCommand, metrics: metricsCommand, tokens: tokensCommand, token: tokensCommand, db: dbCommand, database: dbCommand, databases: dbCommand, queues: queuesCommand, queue: queuesCommand, email: emailCommand, mail: emailCommand, vectors: vectorsCommand, vector: vectorsCommand, realtime: realtimeCommand, rt: realtimeCommand, workflows: workflowsCommand, workflow: workflowsCommand, wf: workflowsCommand };
 
 // ---------------------------------------------------------------- main
 

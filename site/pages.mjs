@@ -39,7 +39,7 @@ const plans = [
     price: '$0',
     period: '/month',
     blurb: 'For prototypes, personal sites, and early product launches.',
-    items: ['Global CDN', 'Managed TLS', 'Unmetered DDoS protection', '5 edge functions with secrets and rollback', '2 cron triggers per function (every 5 min)', '1 serverless SQL database (0.5 GB)', '5 queues, 100k messages a month', 'Email from your domain: 3,000 a month', '2 vector indexes, 200k writes + queries a month', 'Realtime: 100 connections, 500k messages a month', 'Community support'],
+    items: ['Global CDN', 'Managed TLS', 'Unmetered DDoS protection', '5 edge functions with secrets and rollback', '2 cron triggers per function (every 5 min)', '1 serverless SQL database (0.5 GB)', '5 queues, 100k messages a month', 'Email from your domain: 3,000 a month', '2 vector indexes, 200k writes + queries a month', 'Realtime: 100 connections, 500k messages a month', '10 workflows, 20k steps a month', 'Community support'],
     cta: ['/sign-up/?plan=launch', 'Start for free'],
   },
   {
@@ -47,7 +47,7 @@ const plans = [
     price: '$29',
     period: '/month',
     blurb: 'For growing businesses that need deeper observability and controls.',
-    items: ['Everything in Launch', 'Managed WAF rulesets', 'Image optimization', '50 edge functions, 10 cron triggers each (every minute)', '5 SQL databases, 5 GB, 3M DPU a month', '50 queues, 5M messages a month', '50,000 emails a month', '20 vector indexes, 5M writes + queries a month', 'Realtime: 5,000 connections, 10M messages a month', 'Priority support'],
+    items: ['Everything in Launch', 'Managed WAF rulesets', 'Image optimization', '50 edge functions, 10 cron triggers each (every minute)', '5 SQL databases, 5 GB, 3M DPU a month', '50 queues, 5M messages a month', '50,000 emails a month', '20 vector indexes, 5M writes + queries a month', 'Realtime: 5,000 connections, 10M messages a month', '100 workflows, 2M steps a month', 'Priority support'],
     cta: ['/sign-up/?plan=scale', 'Choose Scale'],
     highlighted: true,
   },
@@ -55,7 +55,7 @@ const plans = [
     name: 'Enterprise',
     price: 'Custom',
     blurb: 'For mission-critical platforms with compliance and dedicated success needs.',
-    items: ['Everything in Scale', '250 queues, 50M messages a month', '500,000 emails a month', '100 vector indexes, 50M writes + queries a month', 'Realtime: 50,000 connections, 100M messages a month', 'Private edge networking', '100% uptime SLA', 'Bot management', 'Dedicated onboarding'],
+    items: ['Everything in Scale', '250 queues, 50M messages a month', '500,000 emails a month', '100 vector indexes, 50M writes + queries a month', 'Realtime: 50,000 connections, 100M messages a month', '1,000 workflows, 20M steps a month', 'Private edge networking', '100% uptime SLA', 'Bot management', 'Dedicated onboarding'],
     cta: ['/contact/', 'Contact sales'],
   },
 ];
@@ -88,7 +88,7 @@ const home = {
     <main>
       <section id="top" class="hero section-grid">
         <div class="hero-copy">
-          <a class="eyebrow announce" href="/products/realtime/"><span class="announce-tag">New</span> Realtime WebSockets for chat and live apps, plus vector search, email and queues <span aria-hidden="true">→</span></a>
+          <a class="eyebrow announce" href="/products/workflows/"><span class="announce-tag">New</span> Workflows: multi-step jobs that retry, sleep and wait, plus realtime and vector search <span aria-hidden="true">→</span></a>
           <h1>Build, secure, and scale on <span class="text-gradient">one cloud</span>.</h1>
           <p class="hero-lede">Lyrcloud brings application delivery, edge compute, Zero Trust access, and AI workflow hosting into a single, elegant control plane for modern teams.</p>
           <div class="cta-row">
@@ -372,6 +372,7 @@ const cliCommands = [
   ['lyrcloud email add|status|send', 'Send email from your own domain: add it, check its DNS records, send a message.'],
   ['lyrcloud vectors list|create|add|import|query|remove|delete', 'Vector indexes for semantic search and RAG: add text or vectors and search by meaning.'],
   ['lyrcloud realtime [status]|publish|listen|who|token|disconnect', 'WebSocket channels: send to a channel, watch it live from the terminal, and see who is online.'],
+  ['lyrcloud workflows [list]|runs|start|status|event|terminate|resume|delete', 'Durable workflows: start instances, see every step, and send the events they wait for.'],
   ['lyrcloud tokens list|create|revoke', 'Deploy tokens for CI: set one as <code>LYRCLOUD_TOKEN</code> and <code>lyrcloud deploy</code> runs without a sign-in.'],
   ['lyrcloud whoami / logout', 'Show who you’re signed in as, or sign out on this computer.'],
   ['lyrcloud kv list|get|put|delete <ns>', 'Read and write a KV namespace your functions use.'],
@@ -643,6 +644,33 @@ const { response } = await env.AI.run('nova-lite', { system: context, prompt: qu
         </div>
       </section>
 
+      <section id="workflows" class="section">
+        <div class="section-heading compact">
+          <span class="eyebrow">Workflows</span>
+          <h2>Multi-step jobs that never lose their place</h2>
+          <p>Add <code class="inline">"workflows": { "ORDERS": "orders" }</code> to <code class="inline">lyrcloud.json</code> and export <code class="inline">workflows.orders(event, step, env)</code>. Each step’s result is saved, so after a sleep, a retry or a crash the code replays and finished steps return instantly: keep side effects inside <code class="inline">step.do</code>. Each step should finish within about 20 seconds. Watch instances in the <a href="/dash/#/workflows">dashboard</a>. Under <code class="inline">lyrcloud dev</code> they run locally.</p>
+        </div>
+        <div class="section-grid">
+          <pre class="snippet"><code>${escape(`workflows: {
+  async orders(event, step, env) {
+    const order = await step.do('charge', {
+      retries: { limit: 5, delay: '30 seconds', backoff: 'exponential' },
+    }, () => charge(event.payload));
+    await step.sleep('pack', '2 hours');
+    const shipped = await step.waitForEvent('shipped', { type: 'shipped', timeout: '7 days' });
+    return { tracking: shipped.payload.tracking };
+  },
+}`)}</code></pre>
+          <pre class="snippet"><code>${escape(`// Start one, check it, send it an event
+const run = await env.ORDERS.create({ id: 'order-42', params: { total: 10 } });
+await run.status();  // { status, output, error, steps, waitingFor, ... }
+await env.ORDERS.get('order-42').sendEvent({ type: 'shipped', payload: { tracking: '1Z…' } });
+
+// lyrcloud workflows start orders --params '{"total":10}'
+// lyrcloud workflows status orders order-42`)}</code></pre>
+        </div>
+      </section>
+
       <section id="realtime" class="section">
         <div class="section-heading compact">
           <span class="eyebrow">Realtime</span>
@@ -825,6 +853,7 @@ const comparison = [
   ['Zero Trust seats', '5', '50', 'Unlimited'],
   ['Vector indexes (writes + queries a month)', '2 (200k)', '20 (5M)', '100 (50M)'],
   ['Realtime connections (messages a month)', '100 (500k)', '5,000 (10M)', '50,000 (100M)'],
+  ['Workflows (steps a month)', '10 (20k)', '100 (2M)', '1,000 (20M)'],
   ['Managed cloud clusters (AWS, Google Cloud, Azure)', '1 serverless', '3', '20'],
   ['Managed container services', '2', '10', '50'],
   ['Kubernetes clusters (EKS, GKE, AKS)', '—', '$49 / month each', '$49 / month each'],

@@ -17,6 +17,7 @@ import { SESv2Client } from '@aws-sdk/client-sesv2';
 import { createEmailService } from './email-service.mjs';
 import { ApiGatewayManagementApiClient, DeleteConnectionCommand, PostToConnectionCommand } from '@aws-sdk/client-apigatewaymanagementapi';
 import { createRealtimeService } from './realtime-service.mjs';
+import { createWorkflowService } from './workflow-service.mjs';
 import { ddb as storageDdb, perform, readToken, StorageError } from './storage.mjs';
 
 // Storage and AI operations for one owner; shared with the API's /storage and /ai routes.
@@ -127,8 +128,20 @@ export const realtime = createRealtimeService({
   planOf: (owner) => planOf(owner), secret: () => platformSecret(), url: () => process.env.REALTIME_URL || null,
 });
 
+// Workflows: env.SIGNUP in functions, the runtime's load/commit, and signed wake-ups from schedules.
+export const workflows = createWorkflowService({
+  ddb: storageDdb, lambda: new LambdaClient({}), scheduler: new SchedulerClient({}),
+  get dataTable() { return process.env.DATA_TABLE_NAME; },
+  get creditTable() { return process.env.CREDIT_TABLE_NAME; },
+  get scheduleGroup() { return process.env.SCHEDULE_GROUP; },
+  get schedulerRoleArn() { return process.env.SCHEDULER_ROLE_ARN; },
+  get platformArn() { return process.env.PLATFORM_FUNCTION_ARN; },
+  secret: () => platformSecret(), planOf: (owner) => planOf(owner), functionName: (fn) => `lyrfn-${fn}`,
+});
+
 export const handler = async (event) => {
   if (event?.lyrcloud === 'queue-release') return queues.release(event);
+  if (event?.lyrcloud === 'workflow-wake') return workflows.wake(event);
   if (event?.requestContext?.eventType && event.requestContext.connectionId) {
     try {
       return await realtime.socket(event);
@@ -144,6 +157,7 @@ export const handler = async (event) => {
     if (event.op === 'email.send') return { ok: true, result: await email.send(who.owner, event.message) };
     if (event.op === 'queue.send') return { ok: true, result: await queues.send(who.owner, event.store, event.messages) };
     if (event.op === 'queue.retry') return { ok: true, result: await queues.retry(who, event.store, event.items) };
+    if (String(event.op).startsWith('workflow.')) return { ok: true, result: await workflows.perform(who, event) };
     return { ok: true, result: await performAny(who.owner, event) };
   } catch (err) {
     if (err instanceof StorageError) return { ok: false, status: err.status, error: err.message };

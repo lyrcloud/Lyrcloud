@@ -2250,3 +2250,12 @@ section.panel > .db-create { justify-content: start; margin: 0 0 8px; }
 .rt-log { list-style: none; margin: 12px 0; padding: 10px 12px; max-height: 280px; overflow-y: auto; border: 1px solid var(--line, rgba(127,127,127,.25)); border-radius: 10px; font-size: .9rem; display: grid; gap: 4px; }
 .rt-log:empty::before { content: 'Waiting for messages…'; color: var(--muted, #888); }
 .rt-log code { white-space: pre-wrap; word-break: break-word; }
+
+/* Workflow step timeline (src/workflows-console.js) */
+.wf-steps { list-style: none; margin: 16px 0; padding: 0; display: grid; gap: 10px; }
+.wf-step { display: grid; grid-template-columns: 28px 1fr; gap: 8px; align-items: start; }
+.wf-step > div { min-width: 0; overflow-wrap: anywhere; }
+.wf-mark { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-size: 13px; background: var(--track, var(--line)); color: var(--muted); }
+.wf-step.done .wf-mark { background: var(--brand); color: #fff; }
+.wf-step.failed .wf-mark { background: #d93d3d; color: #fff; }
+.table tr.selected td { background: var(--track, rgba(127,127,127,.08)); }

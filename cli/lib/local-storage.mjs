@@ -146,5 +146,6 @@ export function bindingsOf(config) {
   for (const [binding, name] of Object.entries(config.databases || {})) out.push({ binding, type: 'db', name });
   for (const [binding, name] of Object.entries(config.queues?.producers || {})) out.push({ binding, type: 'queue', name });
   for (const [binding, name] of Object.entries(config.vectors || {})) out.push({ binding, type: 'vectors', name });
+  for (const [binding, name] of Object.entries(config.workflows || {})) out.push({ binding, type: 'workflow', name });
   return out;
 }

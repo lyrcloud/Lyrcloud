@@ -384,6 +384,48 @@ export class Realtime {
   }
 }
 
+// env.SIGNUP: start and manage instances of a workflow (lyrcloud.json "workflows": { "SIGNUP": "signup" }).
+//   const instance = await env.SIGNUP.create({ params: { email } })   // or { id: 'order-42', params }
+//   await instance.status()  -> { id, status, output, error, steps, wakeAt, waitingFor, ... }
+//   await env.SIGNUP.get('order-42').sendEvent({ type: 'payment', payload: { amount: 10 } })
+//   await env.SIGNUP.get('order-42').terminate()
+export class WorkflowInstance {
+  #call;
+  #workflow;
+  constructor(workflow, id, call) {
+    this.#workflow = workflow;
+    this.#call = call;
+    this.id = id;
+  }
+  status() {
+    return this.#call({ op: 'workflow.status', store: this.#workflow, instance: this.id });
+  }
+  sendEvent(event) {
+    return this.#call({ op: 'workflow.event', store: this.#workflow, instance: this.id, event });
+  }
+  terminate() {
+    return this.#call({ op: 'workflow.terminate', store: this.#workflow, instance: this.id });
+  }
+  resume() {
+    return this.#call({ op: 'workflow.resume', store: this.#workflow, instance: this.id });
+  }
+}
+export class Workflow {
+  #call;
+  #name;
+  constructor(name, call) {
+    this.#name = name;
+    this.#call = call;
+  }
+  async create(options = {}) {
+    const out = await this.#call({ op: 'workflow.create', store: this.#name, options: { id: options.id, params: options.params } });
+    return new WorkflowInstance(this.#name, out.id, this.#call);
+  }
+  get(id) {
+    return new WorkflowInstance(this.#name, String(id), this.#call);
+  }
+}
+
 // Builds `env`: the variables plus one binding object per entry in `bindings` ([{ binding, type, name }]).
 // Secrets (set with `lyrcloud secrets set`) come after the variables, so a secret wins over a var of the same name.
 export function makeEnv(vars, bindings, call, secrets = {}) {
@@ -391,7 +433,8 @@ export function makeEnv(vars, bindings, call, secrets = {}) {
   for (const { binding, type, name } of bindings || []) {
     env[binding] = type === 'kv' ? new KVNamespace(name, call) : type === 'ai' ? new AI(call) : type === 'db' ? new Database(name, call)
       : type === 'queue' ? new Queue(name, call) : type === 'email' ? new Email(call)
-      : type === 'vectors' ? new VectorIndex(name, call) : type === 'realtime' ? new Realtime(call) : new Bucket(name, call);
+      : type === 'vectors' ? new VectorIndex(name, call) : type === 'realtime' ? new Realtime(call)
+      : type === 'workflow' ? new Workflow(name, call) : new Bucket(name, call);
   }
   return Object.freeze(env);
 }
@@ -566,6 +609,192 @@ export async function runQueue(mod, event, envOverride, call = platformCall) {
   return { ok: !failure, acked: (event.messages || []).length - items.length, retried: items.length };
 }
 
+// ---------------------------------------------------------------- workflows
+
+// A workflow run (lyrcloud.json "workflows"): calls the entry file's workflows[name](event, step, env).
+// Every step's result is saved by the platform. A run replays the code from the top: finished steps
+// return their saved results, and the first unfinished one runs. Sleeping, waiting for an event, retrying
+// a step after a delay, or running long (over RUN_BUDGET_MS) stops the run; the platform starts a fresh one
+// when it's time. The same rules live in api/functions/workflows.mjs.
+const WF_RUN_BUDGET_MS = 12_000;
+const WF_INLINE_SLEEP_MS = 3_000;
+const WF_DEFAULT_WAIT_MS = 24 * 3_600_000;
+const WF_UNITS = { ms: 1, millisecond: 1, second: 1_000, sec: 1_000, s: 1_000, minute: 60_000, min: 60_000, m: 60_000, hour: 3_600_000, h: 3_600_000, day: 86_400_000, d: 86_400_000, week: 604_800_000, w: 604_800_000 };
+export function workflowDuration(value) {
+  if (typeof value === 'number' && Number.isFinite(value) && value >= 0) return value;
+  const match = /^\s*(\d+(?:\.\d+)?)\s*([a-z]+)\s*$/i.exec(String(value ?? ''));
+  if (!match) return null;
+  const word = match[2].toLowerCase();
+  const unit = WF_UNITS[word] ?? (word.endsWith('s') ? WF_UNITS[word.slice(0, -1)] : undefined);
+  return unit ? Number(match[1]) * unit : null;
+}
+class WorkflowSuspend extends Error {
+  constructor(outcome) {
+    super('The workflow is pausing here and will continue later.');
+    this.outcome = outcome;
+  }
+}
+const asJson = (value) => (value === undefined ? null : JSON.parse(JSON.stringify(value) ?? 'null'));
+
+export async function runWorkflow(mod, event, envOverride, call = platformCall) {
+  const started = Date.now();
+  const { workflow, instance, version } = event;
+  const state = await call({ op: 'workflow.load', store: workflow, instance, version });
+  if (state.stale) return { ok: true, stale: true };
+  const updates = {};
+  const consumed = [];
+  const commit = (outcome) => call({ op: 'workflow.commit', store: workflow, workflow, instance, version, steps: updates, consumed, outcome });
+  const app = mod?.default ?? mod;
+  const body = app?.workflows?.[workflow];
+  if (typeof body !== 'function') {
+    const error = mod ? `This function has no workflows.${workflow}. Export default { workflows: { ${JSON.stringify(workflow)}: async (event, step, env) => { ... } } }.` : 'This function’s entry file couldn’t load. See lyrcloud logs.';
+    console.error(`Workflow ${workflow}: ${error}`);
+    await commit({ kind: 'errored', error });
+    return { ok: false };
+  }
+  const steps = state.steps || {};
+  const events = [...(state.events || [])].sort((a, b) => a.key.localeCompare(b.key));
+  const seen = new Map();
+  let suspended = null;
+  const keyOf = (name) => {
+    if (typeof name !== 'string' || !name || name.length > 200) throw new Error('Step names must be 1–200 characters.');
+    const n = (seen.get(name) || 0) + 1;
+    seen.set(name, n);
+    return n === 1 ? name : `${name}#${n}`;
+  };
+  const record = (key, rec) => {
+    const full = { ...rec, at: new Date().toISOString() };
+    steps[key] = full;
+    updates[key] = full;
+  };
+  const suspend = (outcome) => {
+    suspended ??= outcome;
+    throw new WorkflowSuspend(suspended);
+  };
+  const stillSuspended = () => {
+    if (suspended) throw new WorkflowSuspend(suspended);
+  };
+  const stepError = (name, message) => Object.assign(new Error(message), { name: 'WorkflowStepError', step: name });
+
+  const step = Object.freeze({
+    // step.do(name, [{ retries: { limit, delay, backoff }, timeout }], async ({ attempt }) => result)
+    async do(name, a, b) {
+      stillSuspended();
+      const fn = typeof a === 'function' ? a : b;
+      const config = typeof a === 'function' ? {} : a || {};
+      if (typeof fn !== 'function') throw new Error('step.do(name, [config], fn) needs a function.');
+      const key = keyOf(name);
+      const rec = steps[key];
+      if (rec?.done) {
+        if (rec.error !== undefined && rec.error !== null) throw stepError(name, rec.error);
+        return rec.result;
+      }
+      if (rec?.retryAt && rec.retryAt > Date.now() + 500) suspend({ kind: 'sleep', until: rec.retryAt });
+      if (Date.now() - started > WF_RUN_BUDGET_MS) suspend({ kind: 'continue' });
+      const r = config.retries || {};
+      const limit = r.limit === undefined ? 3 : Number(r.limit);
+      const delay = r.delay === undefined ? 10_000 : workflowDuration(r.delay) ?? 10_000;
+      const backoff = r.backoff || 'exponential';
+      const timeout = config.timeout === undefined ? null : workflowDuration(config.timeout);
+      const attempt = (rec?.attempts || 0) + 1;
+      try {
+        let work = Promise.resolve(fn({ attempt }));
+        if (timeout) {
+          let timer;
+          work = Promise.race([work, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`Step ${name} took longer than ${timeout} ms.`)), timeout); })]).finally(() => clearTimeout(timer));
+        }
+        const result = asJson(await work);
+        stillSuspended();
+        record(key, { done: true, result, attempts: attempt });
+        return result;
+      } catch (err) {
+        if (err instanceof WorkflowSuspend) throw err;
+        const message = String(err?.message || err).slice(0, 1000);
+        console.error(`Workflow ${workflow} step ${name} failed (attempt ${attempt}):`, err);
+        if (err?.name === 'NonRetryableError' || attempt > limit) {
+          record(key, { done: true, error: message, attempts: attempt });
+          throw stepError(name, message);
+        }
+        const wait = Math.min(86_400_000, backoff === 'constant' ? delay : backoff === 'linear' ? delay * attempt : delay * 2 ** (attempt - 1));
+        const retryAt = Date.now() + wait;
+        record(key, { done: false, attempts: attempt, lastError: message, retryAt });
+        return suspend({ kind: 'sleep', until: retryAt });
+      }
+    },
+    // step.sleep(name, '1 hour' | ms)
+    async sleep(name, duration) {
+      stillSuspended();
+      const key = keyOf(name);
+      const rec = steps[key];
+      if (rec?.done) return;
+      if (rec?.until) {
+        if (rec.until <= Date.now() + 500) return record(key, { done: true });
+        return suspend({ kind: 'sleep', until: rec.until });
+      }
+      const ms = workflowDuration(duration);
+      if (ms === null || ms > 365 * 86_400_000) throw new Error('step.sleep needs a duration up to a year, such as "10 minutes".');
+      if (ms <= WF_INLINE_SLEEP_MS) {
+        await new Promise((resolve) => setTimeout(resolve, ms));
+        return record(key, { done: true });
+      }
+      const until = Date.now() + ms;
+      record(key, { done: false, until });
+      return suspend({ kind: 'sleep', until });
+    },
+    // step.sleepUntil(name, Date | ISO string | ms since 1970)
+    async sleepUntil(name, when) {
+      const at = when instanceof Date ? when.getTime() : typeof when === 'string' ? Date.parse(when) : Number(when);
+      if (!Number.isFinite(at)) throw new Error('step.sleepUntil needs a Date, an ISO time or a timestamp.');
+      return step.sleep(name, Math.max(0, at - Date.now()));
+    },
+    // step.waitForEvent(name, { type, timeout: '24 hours' }) -> { type, payload, timestamp }
+    async waitForEvent(name, options = {}) {
+      stillSuspended();
+      const type = options.type;
+      if (typeof type !== 'string' || !type) throw new Error('step.waitForEvent(name, { type }) needs the event type to wait for.');
+      const key = keyOf(name);
+      const rec = steps[key];
+      if (rec?.done) {
+        if (rec.error !== undefined && rec.error !== null) throw stepError(name, rec.error);
+        return rec.result;
+      }
+      const index = events.findIndex((e) => e.type === type);
+      if (index >= 0) {
+        const [e] = events.splice(index, 1);
+        consumed.push(e.key);
+        const result = { type: e.type, payload: e.payload ?? null, timestamp: e.at };
+        record(key, { done: true, result, attempts: 1 });
+        return result;
+      }
+      if (rec?.timeoutAt) {
+        if (rec.timeoutAt <= Date.now() + 500) {
+          const message = `Timed out waiting for a ${type} event.`;
+          record(key, { done: true, error: message, attempts: 1 });
+          throw stepError(name, message);
+        }
+        return suspend({ kind: 'wait', type, until: rec.timeoutAt });
+      }
+      const ms = options.timeout === undefined ? WF_DEFAULT_WAIT_MS : workflowDuration(options.timeout);
+      if (ms === null || ms > 365 * 86_400_000) throw new Error('waitForEvent timeout must be a duration up to a year, such as "7 days".');
+      const timeoutAt = Date.now() + ms;
+      record(key, { done: false, waiting: type, timeoutAt });
+      return suspend({ kind: 'wait', type, until: timeoutAt });
+    },
+  });
+
+  const workflowEvent = Object.freeze({ payload: state.params ?? null, instanceId: instance, timestamp: new Date(state.createdAt || Date.now()) });
+  let outcome;
+  try {
+    const output = await body.call(app, workflowEvent, step, envOverride || (await envOf()));
+    outcome = suspended || { kind: 'complete', output: asJson(output) };
+  } catch (err) {
+    if (!suspended) console.error(`Workflow ${workflow} (${instance}) failed:`, err);
+    outcome = suspended || { kind: 'errored', error: String(err?.message || err).slice(0, 2000) };
+  }
+  await commit(outcome);
+  return { ok: true, outcome: outcome.kind };
+}
+
 export const handler = async (event) => {
   let mod;
   try {
@@ -575,9 +804,11 @@ export const handler = async (event) => {
     console.error('Couldn’t load your entry file:', err);
     // Queue messages aren't dropped: they go through retries to the dead-letter list.
     if (event?.lyrcloud === 'queue') return runQueue(null, event);
+    if (event?.lyrcloud === 'workflow') return runWorkflow(null, event);
     return plain(500, 'This function couldn’t start. Its owner can see why with `lyrcloud logs`.');
   }
   if (event?.lyrcloud === 'scheduled') return runScheduled(mod, event);
   if (event?.lyrcloud === 'queue') return runQueue(mod, event);
+  if (event?.lyrcloud === 'workflow') return runWorkflow(mod, event);
   return run(mod, event);
 };

@@ -8,7 +8,8 @@ import { pathToFileURL } from 'node:url';
 import { loadProject } from './project.mjs';
 import { api } from './api.mjs';
 import { bindingsOf, localStorage } from './local-storage.mjs';
-import { makeEnv, run, runQueue } from './runtime.mjs';
+import { makeEnv, run, runQueue, runWorkflow } from './runtime.mjs';
+import { localWorkflows } from './local-workflows.mjs';
 
 // Same rule as api/functions/access.mjs isProtected: every path, or paths under the listed prefixes.
 function isProtected(access, path) {
@@ -50,6 +51,8 @@ const call = (request) => {
   if (request.op === 'realtime.publish') return api('POST', '/realtime/publish', { body: { channel: request.channel, data: request.data } });
   if (request.op === 'realtime.presence') return api('GET', `/realtime/channels/${encodeURIComponent(request.channel)}`);
   if (request.op === 'realtime.disconnect') return api('POST', '/realtime/disconnect', { body: { user: request.user } });
+  // Workflows this project runs execute here, in memory (see local-workflows.mjs).
+  if (String(request.op).startsWith('workflow.')) return flows.perform(request);
   if (request.op === 'queue.send') return sendLocal(request);
   if (request.op === 'queue.retry') return retryLocal(request);
   return local(request);
@@ -83,6 +86,7 @@ async function retryLocal({ store, items }) {
   }
   return {};
 }
+const flows = localWorkflows((workflow, instance, version) => runWorkflow(mod, { lyrcloud: 'workflow', workflow, instance, version }, env, call));
 const env = makeEnv(config.vars || {}, bindingsOf(config), call);
 
 let mod;
