@@ -424,6 +424,34 @@ $ lyrcloud monitors page create acme \\
 ✓ Live at lyrcloud.com/status/?p=acme`,
   },
   {
+    slug: 'links',
+    icon: '🔗',
+    name: 'Links',
+    group: 'Developer platform',
+    tagline: 'Short links on your own domain.',
+    summary: 'Turn long URLs into short, branded links such as go.yourbrand.com/spring, with a QR code for each and click stats by day, country, device and referrer. Change where a link goes at any time, even after it is printed. Redirects are served from the edge in milliseconds, with no cookies and no tracking scripts.',
+    features: [
+      ['Your own domain', 'Add go.yourbrand.com with two DNS records. The HTTPS certificate is issued and renewed for you.'],
+      ['Change it after you print it', 'Point a link somewhere new and every visitor goes there within a minute. Query strings such as UTM tags are passed through.'],
+      ['QR codes', 'Every link has a QR code you can download as SVG for posters, menus and packaging.'],
+      ['Privacy-friendly stats', 'Clicks by day, country, device and referrer, counted from the CDN’s logs. No cookies, no scripts, no personal data kept.'],
+      ['Safe by default', 'Links can’t point to private networks or other shorteners, and abuse reports are acted on quickly.'],
+      ['Included in every plan', 'Launch: 1,000 links, 1 domain, 100k clicks a month. Scale: 50,000 links, 10 domains, 5M clicks. Enterprise: 1M links, 100 domains, 50M clicks. Extra clicks are $1 per million.'],
+    ],
+    code: `# Shorten a link on your own domain
+$ lyrcloud links domains add go.acme.com
+  CNAME _3f1….go.acme.com  →  _9c2….acm-validations.aws
+  CNAME go.acme.com        →  d1x….cloudfront.net
+
+$ lyrcloud links create https://acme.com/sale \\
+    --domain go.acme.com --slug spring --qr
+✓ https://go.acme.com/spring → https://acme.com/sale
+
+$ lyrcloud links show spring
+  1,284 clicks in the last 30 days
+  ▁▂▂▃▅▇█▆▄▃▃▂▁▁▂▃▄▅▅▆▇▆▅▄▃▃▂▂▁▁ daily`,
+  },
+  {
     slug: 'zero-trust',
     icon: '🛡',
     name: 'Zero Trust Access',

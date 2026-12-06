@@ -2977,3 +2977,6 @@ nav a, .nav-dropdown > a, .header-actions > * { white-space: nowrap; }
 .status-incidents h2 { font-size: 1.1rem; margin: 6px 0 10px; }
 .status-incidents ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 .status-foot { text-align: center; margin-top: 12px; }
+
+/* Links product page: shown when a visitor arrives from a short link that doesn't exist */
+.link-missing { margin: 12px 0 0; padding: 10px 14px; border-radius: 10px; border: 1px solid rgba(234, 88, 12, 0.45); background: rgba(234, 88, 12, 0.08); font-weight: 600; }

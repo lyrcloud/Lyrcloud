@@ -41,11 +41,11 @@ export function fakeDdb() {
         const row = rows.get(key);
         const values = input.ExpressionAttributeValues || {};
         if (!cond(row, input.ConditionExpression, values)) throw failed();
-        const next = { ...(row || input.Key) };
         const names = input.ExpressionAttributeNames || {};
+        const next = { ...(row || input.Key) };
         const expr = input.UpdateExpression;
         const add = /ADD (.*?)(?: SET .*)?$/.exec(expr);
-        if (add) for (const [, f, v] of add[1].matchAll(/(\w+) (:\w+)/g)) next[f] = (next[f] || 0) + values[v];
+        if (add) for (const [, f, v] of add[1].matchAll(/([#\w]+) (:\w+)/g)) next[names[f] || f] = (next[names[f] || f] || 0) + values[v];
         const set = /SET (.*?)(?: REMOVE (.*))?$/.exec(expr);
         if (set) {
           for (const part of set[1].split(',')) {
@@ -70,14 +70,14 @@ export function fakeS3() {
     async send(cmd) {
       const i = cmd.input;
       const kind = cmd.constructor.name;
-      if (kind === 'PutObjectCommand') return objects.set(i.Key, { body: Buffer.from(i.Body), type: i.ContentType }), {};
+      if (kind === 'PutObjectCommand') return objects.set(i.Key, { body: Buffer.from(i.Body), type: i.ContentType, redirect: i.WebsiteRedirectLocation }), {};
       if (kind === 'GetObjectCommand') {
         const o = objects.get(i.Key);
         if (!o) throw Object.assign(new Error('NoSuchKey'), { name: 'NoSuchKey' });
         return { Body: body(o.body), ContentType: o.type };
       }
       if (kind === 'DeleteObjectCommand') return objects.delete(i.Key), {};
-      if (kind === 'ListObjectsV2Command') return { Contents: [...objects.keys()].filter((k) => k.startsWith(i.Prefix)).map((Key) => ({ Key })) };
+      if (kind === 'ListObjectsV2Command') return { Contents: [...objects.keys()].filter((k) => k.startsWith(i.Prefix || '')).sort().slice(0, i.MaxKeys || 1000).map((Key) => ({ Key })) };
       if (kind === 'DeleteObjectsCommand') return i.Delete.Objects.forEach((o) => objects.delete(o.Key)), {};
       throw new Error(`fake s3: ${kind}`);
     },

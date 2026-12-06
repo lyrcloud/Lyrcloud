@@ -11,7 +11,7 @@ ARTIFACTS_BUCKET="${ARTIFACTS_BUCKET:-$(scripts/lib/artifacts-bucket.sh)}"
 FUNCTIONS_DOMAIN="${FUNCTIONS_DOMAIN:-dev.lyr}"
 
 for f in zip runtime; do cmp -s "api/functions/$f.mjs" "cli/lib/$f.mjs" || { echo "cli/lib/$f.mjs differs from api/functions/$f.mjs" >&2; exit 1; }; done
-node --test api/functions/rules.test.mjs api/functions/handler.test.mjs api/functions/storage.test.mjs api/functions/ai.test.mjs api/functions/access.test.mjs api/functions/security.test.mjs api/functions/cdn.test.mjs api/functions/apps.test.mjs api/functions/tokens.test.mjs api/functions/databases.test.mjs api/functions/queues.test.mjs api/functions/email.test.mjs api/functions/vectors.test.mjs api/functions/realtime.test.mjs api/functions/workflows.test.mjs api/functions/images.test.mjs api/functions/browser.test.mjs api/functions/challenge.test.mjs api/functions/monitors.test.mjs
+node --test api/functions/rules.test.mjs api/functions/handler.test.mjs api/functions/storage.test.mjs api/functions/ai.test.mjs api/functions/access.test.mjs api/functions/security.test.mjs api/functions/cdn.test.mjs api/functions/apps.test.mjs api/functions/tokens.test.mjs api/functions/databases.test.mjs api/functions/queues.test.mjs api/functions/email.test.mjs api/functions/vectors.test.mjs api/functions/realtime.test.mjs api/functions/workflows.test.mjs api/functions/images.test.mjs api/functions/browser.test.mjs api/functions/challenge.test.mjs api/functions/monitors.test.mjs api/functions/links.test.mjs
 
 param() {
   aws cloudformation describe-stacks --stack-name lyrcloud-account-api \
@@ -41,7 +41,7 @@ npx esbuild api/functions/challenge-kvs.mjs --bundle --platform=node --target=no
 python3 - "$work/code.zip" "$work/db-engine.mjs" "$work/vector-engine.mjs" "$work/image-uploads.mjs" "$work/challenge-kvs.mjs" <<'PY'
 import sys, zipfile
 with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
-    for name in ['index', 'router', 'rules', 'runtime', 'zip', 'platform', 'storage', 'ai', 'access', 'security', 'apps', 'tokens', 'databases', 'db-routes', 'db-lazy', 'queues', 'queue-service', 'email', 'email-service', 'vectors', 'vector-service', 'vector-lazy', 'realtime', 'realtime-service', 'workflows', 'workflow-service', 'images', 'image-service', 'image-lazy', 'browser', 'browser-service', 'challenge', 'challenge-service', 'challenge-lazy', 'monitors', 'monitor-service']:
+    for name in ['index', 'router', 'rules', 'runtime', 'zip', 'platform', 'storage', 'ai', 'access', 'security', 'apps', 'tokens', 'databases', 'db-routes', 'db-lazy', 'queues', 'queue-service', 'email', 'email-service', 'vectors', 'vector-service', 'vector-lazy', 'realtime', 'realtime-service', 'workflows', 'workflow-service', 'images', 'image-service', 'image-lazy', 'browser', 'browser-service', 'challenge', 'challenge-service', 'challenge-lazy', 'monitors', 'monitor-service', 'links', 'link-service']:
         z.write(f'api/functions/{name}.mjs', f'functions/{name}.mjs')
     z.write(sys.argv[2], 'functions/db-engine.mjs')
     z.write(sys.argv[3], 'functions/vector-engine.mjs')
@@ -91,6 +91,8 @@ aws s3 cp "$work/browser.zip" "s3://$ARTIFACTS_BUCKET/$browser_key" --only-show-
 # The challenge CDN's CloudFront Function, without comments and indentation (a stack parameter holds 4 KB).
 challenge_edge="$(grep -v '^[[:space:]]*//' api/functions/challenge-edge.js | sed 's/^[[:space:]]*//' | grep -v '^$')"
 [ "${#challenge_edge}" -lt 4000 ] || { echo "challenge-edge.js is over 4 KB once stripped" >&2; exit 1; }
+links_edge="$(grep -v '^[[:space:]]*//' api/functions/links-edge.js | sed 's/^[[:space:]]*//' | grep -v '^$')"
+[ "${#links_edge}" -lt 4000 ] || { echo "links-edge.js is over 4 KB once stripped" >&2; exit 1; }
 
 aws cloudformation deploy \
   --stack-name "$STACK" \
@@ -98,8 +100,16 @@ aws cloudformation deploy \
   --s3-bucket "$ARTIFACTS_BUCKET" --s3-prefix templates \
   --capabilities CAPABILITY_IAM \
   --no-fail-on-empty-changeset \
-  --parameter-overrides "LambdaCodeS3Key=$key" "ImagesCodeS3Key=$images_key" "BrowserCodeS3Key=$browser_key" "ChallengeEdgeCode=$challenge_edge" "ArtifactsBucketName=$ARTIFACTS_BUCKET" "FunctionsDomain=$FUNCTIONS_DOMAIN" \
+  --parameter-overrides "LambdaCodeS3Key=$key" "ImagesCodeS3Key=$images_key" "BrowserCodeS3Key=$browser_key" "ChallengeEdgeCode=$challenge_edge" "LinksEdgeCode=$links_edge" "LinksAlias=${LINKS_ALIAS:-}" "LinksCertificateArn=${LINKS_CERT_ARN:-}" "ArtifactsBucketName=$ARTIFACTS_BUCKET" "FunctionsDomain=$FUNCTIONS_DOMAIN" \
     "UserPoolId=$pool" "UserPoolClientId=$client"
+
+# Links: the shared domain's home page and the not-found page are redirects too.
+links_bucket="$(aws cloudformation describe-stacks --stack-name "$STACK" --query "Stacks[0].Outputs[?OutputKey=='LinksBucketName'].OutputValue" --output text)"
+if [ -n "$links_bucket" ] && [ "$links_bucket" != "None" ]; then
+  : > "$work/empty"
+  aws s3api put-object --bucket "$links_bucket" --key s/index.html --body "$work/empty" --content-type text/plain --website-redirect-location https://www.lyrcloud.com/products/links/ >/dev/null
+  aws s3api put-object --bucket "$links_bucket" --key 404.html --body "$work/empty" --content-type text/plain --website-redirect-location https://www.lyrcloud.com/products/links/?missing=1 >/dev/null
+fi
 
 # Issue (or confirm) the *.dev.lyr certificate now rather than on the first deploy.
 aws lambda invoke --function-name lyrcloud-functions --cli-binary-format raw-in-base64-out \

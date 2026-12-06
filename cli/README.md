@@ -346,6 +346,21 @@ Checks run every 1 to 60 minutes with `--expect` status codes (`200-299` by defa
 
 Launch includes 10 monitors checked every 5 minutes and 1 status page, Scale 50 monitors every minute and 10 pages, Enterprise 500 and 100.
 
+## Short links
+
+Short, branded links with QR codes and click stats. Redirects are served from the edge; clicks are counted from the CDN's logs, with no cookies or scripts.
+
+```sh
+lyrcloud links create https://shop.example.com/sale --slug spring --qr
+lyrcloud links                          # every link and its clicks
+lyrcloud links show spring --days 30    # by day, country, device and referrer
+lyrcloud links update spring --to https://shop.example.com/summer
+lyrcloud links domains add go.example.com   # then add the two CNAME records it shows
+lyrcloud links create https://example.com --domain go.example.com --slug hi
+```
+
+Launch includes 1,000 links, 1 domain and 100k clicks a month, Scale 50,000 links, 10 domains and 5M clicks, Enterprise 1M links, 100 domains and 50M clicks. Extra clicks are $1 per million from your credit.
+
 ## Deploying from CI
 
 Make a deploy token for one function and keep it as a CI secret:
@@ -424,6 +439,7 @@ A token can deploy, roll back, and read status, releases and logs of its functio
 | `lyrcloud browser [status]\|screenshot\|pdf\|html\|scrape` | Screenshots, PDFs, rendered HTML and scraping from a headless Chrome |
 | `lyrcloud challenge [list]\|create\|update\|rotate\|snippet\|verify\|delete` | Bot challenge sites for your forms: keys, secrets and verifications |
 | `lyrcloud monitors [list]\|add\|show\|update\|pause\|resume\|test\|incidents\|delete\|pages\|page` | Uptime monitors, alerts and public status pages |
+| `lyrcloud links [list]\|create\|show\|qr\|update\|delete\|domains` | Short links on the shared domain or yours, QR codes and click stats |
 | `lyrcloud tokens list\|create\|revoke` | Deploy tokens for CI (`LYRCLOUD_TOKEN`) |
 
 ## .lyr addresses

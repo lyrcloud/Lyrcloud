@@ -39,7 +39,7 @@ const plans = [
     price: '$0',
     period: '/month',
     blurb: 'For prototypes, personal sites, and early product launches.',
-    items: ['Global CDN', 'Managed TLS', 'Unmetered DDoS protection', '5 edge functions with secrets and rollback', '2 cron triggers per function (every 5 min)', '1 serverless SQL database (0.5 GB)', '5 queues, 100k messages a month', 'Email from your domain: 3,000 a month', '2 vector indexes, 200k writes + queries a month', 'Realtime: 100 connections, 500k messages a month', '10 workflows, 20k steps a month', 'Images: 1,000 stored, 5k transforms a month', 'Browser rendering: 1 hour a month', 'Bot challenge: 3 sites, 100k checks a month', 'Uptime monitors: 10 every 5 min, 1 status page', 'Community support'],
+    items: ['Global CDN', 'Managed TLS', 'Unmetered DDoS protection', '5 edge functions with secrets and rollback', '2 cron triggers per function (every 5 min)', '1 serverless SQL database (0.5 GB)', '5 queues, 100k messages a month', 'Email from your domain: 3,000 a month', '2 vector indexes, 200k writes + queries a month', 'Realtime: 100 connections, 500k messages a month', '10 workflows, 20k steps a month', 'Images: 1,000 stored, 5k transforms a month', 'Browser rendering: 1 hour a month', 'Bot challenge: 3 sites, 100k checks a month', 'Uptime monitors: 10 every 5 min, 1 status page', 'Short links: 1,000 links, 1 domain, 100k clicks a month', 'Community support'],
     cta: ['/sign-up/?plan=launch', 'Start for free'],
   },
   {
@@ -47,7 +47,7 @@ const plans = [
     price: '$29',
     period: '/month',
     blurb: 'For growing businesses that need deeper observability and controls.',
-    items: ['Everything in Launch', 'Managed WAF rulesets', 'Images: 100,000 stored, 100k transforms a month', 'Browser rendering: 20 hours a month', 'Bot challenge: 50 sites, 2M checks a month', 'Uptime monitors: 50 every minute, 10 status pages', '50 edge functions, 10 cron triggers each (every minute)', '5 SQL databases, 5 GB, 3M DPU a month', '50 queues, 5M messages a month', '50,000 emails a month', '20 vector indexes, 5M writes + queries a month', 'Realtime: 5,000 connections, 10M messages a month', '100 workflows, 2M steps a month', 'Priority support'],
+    items: ['Everything in Launch', 'Managed WAF rulesets', 'Images: 100,000 stored, 100k transforms a month', 'Browser rendering: 20 hours a month', 'Bot challenge: 50 sites, 2M checks a month', 'Uptime monitors: 50 every minute, 10 status pages', 'Short links: 50,000 links, 10 domains, 5M clicks a month', '50 edge functions, 10 cron triggers each (every minute)', '5 SQL databases, 5 GB, 3M DPU a month', '50 queues, 5M messages a month', '50,000 emails a month', '20 vector indexes, 5M writes + queries a month', 'Realtime: 5,000 connections, 10M messages a month', '100 workflows, 2M steps a month', 'Priority support'],
     cta: ['/sign-up/?plan=scale', 'Choose Scale'],
     highlighted: true,
   },
@@ -55,7 +55,7 @@ const plans = [
     name: 'Enterprise',
     price: 'Custom',
     blurb: 'For mission-critical platforms with compliance and dedicated success needs.',
-    items: ['Everything in Scale', '250 queues, 50M messages a month', '500,000 emails a month', '100 vector indexes, 50M writes + queries a month', 'Realtime: 50,000 connections, 100M messages a month', '1,000 workflows, 20M steps a month', 'Images: 1M stored, 1M transforms a month', 'Browser rendering: 200 hours a month', 'Bot challenge: 500 sites, 20M checks a month', 'Uptime monitors: 500 every minute, 100 status pages', 'Private edge networking', '100% uptime SLA', 'Bot management', 'Dedicated onboarding'],
+    items: ['Everything in Scale', '250 queues, 50M messages a month', '500,000 emails a month', '100 vector indexes, 50M writes + queries a month', 'Realtime: 50,000 connections, 100M messages a month', '1,000 workflows, 20M steps a month', 'Images: 1M stored, 1M transforms a month', 'Browser rendering: 200 hours a month', 'Bot challenge: 500 sites, 20M checks a month', 'Uptime monitors: 500 every minute, 100 status pages', 'Short links: 1M links, 100 domains, 50M clicks a month', 'Private edge networking', '100% uptime SLA', 'Bot management', 'Dedicated onboarding'],
     cta: ['/contact/', 'Contact sales'],
   },
 ];
@@ -88,7 +88,7 @@ const home = {
     <main>
       <section id="top" class="hero section-grid">
         <div class="hero-copy">
-          <a class="eyebrow announce" href="/products/monitors/"><span class="announce-tag">New</span> Uptime Monitors and status pages, plus a privacy-first bot check for your forms <span aria-hidden="true">→</span></a>
+          <a class="eyebrow announce" href="/products/links/"><span class="announce-tag">New</span> Branded short links with QR codes and click stats, plus uptime monitors and status pages <span aria-hidden="true">→</span></a>
           <h1>Build, secure, and scale on <span class="text-gradient">one cloud</span>.</h1>
           <p class="hero-lede">Lyrcloud brings application delivery, edge compute, Zero Trust access, and AI workflow hosting into a single, elegant control plane for modern teams.</p>
           <div class="cta-row">
@@ -288,6 +288,8 @@ const productPages = products.filter((product) => !product.href).map((product) =
       <section class="hero section-grid product-hero">
         <div>
           <a class="eyebrow" href="/products/">${product.group}</a>
+${product.slug === 'links' ? `          <p class="link-missing" hidden>That short link doesn’t exist or was deleted. Check it with whoever shared it.</p>
+          <script>if (/[?&]missing=1/.test(location.search)) document.querySelector('.link-missing').hidden = false;</script>` : ''}
           <h1 class="product-title">${product.tagline}</h1>
           <p class="hero-lede">${escape(product.summary)}</p>
           <div class="cta-row">
@@ -396,6 +398,7 @@ const cliCommands = [
   ['lyrcloud browser [status]|screenshot|pdf|html|scrape', 'A headless Chrome: save a screenshot or PDF of a URL or HTML file, print rendered HTML, or scrape with CSS selectors.'],
   ['lyrcloud challenge [list]|create|update|rotate|snippet|verify|delete', 'Bot challenge sites for your forms: make a sitekey and secret, change hosts or difficulty, rotate the secret, print the snippet or check a token.'],
   ['lyrcloud monitors [list]|add|show|update|pause|resume|test|incidents|delete|pages|page', 'Uptime monitors: watch a URL every 1 to 60 minutes, see uptime and outages, check now, and publish public status pages.'],
+  ['lyrcloud links [list]|create|show|qr|update|delete|domains', 'Short links: shorten a URL on the shared domain or your own, print a QR code, see clicks by day, country, device and referrer, and change where a link goes.'],
   ['lyrcloud tokens list|create|revoke', 'Deploy tokens for CI: set one as <code>LYRCLOUD_TOKEN</code> and <code>lyrcloud deploy</code> runs without a sign-in.'],
   ['lyrcloud whoami / logout', 'Show who you’re signed in as, or sign out on this computer.'],
   ['lyrcloud kv list|get|put|delete <ns>', 'Read and write a KV namespace your functions use.'],
@@ -776,6 +779,29 @@ https://d2h5lrq5vx7ndf.cloudfront.net/status/acme/badge.svg`)}</code></pre>
         </div>
       </section>
 
+      <section id="links" class="section">
+        <div class="section-heading compact">
+          <span class="eyebrow">Links</span>
+          <h2>Short links and redirects</h2>
+          <p>Shorten a URL with <code class="inline">lyrcloud links create https://example.com/page</code> or in the <a href="/dash/#/links">dashboard</a>. Options: <code class="inline">slug</code> (letters, digits, <code class="inline">-</code> and <code class="inline">_</code>, up to 64; random if left out), <code class="inline">domain</code> (one of your live link domains; the shared domain if left out) and <code class="inline">title</code>. Visitors get a <code class="inline">302</code> to the target with their query string added, so UTM tags pass through; a changed target applies within a minute. Clicks are counted from the CDN’s logs every 15 minutes, by day, country, device and referrer, and kept 90 days; bots and link previews count as the device <code class="inline">bot</code>. To use your own domain, add it, create the two CNAME records it shows (one proves ownership for the HTTPS certificate, one routes visitors), and it goes live within minutes. Pick a subdomain you don’t use for anything else. Targets must be public <code class="inline">http(s)</code> addresses and can’t be another link shortener.</p>
+        </div>
+        <div class="section-grid">
+          <pre class="snippet"><code>${escape(`lyrcloud links create https://shop.example.com/sale \
+  --slug spring --title "Spring sale" --qr
+lyrcloud links                       # every link and its clicks
+lyrcloud links show spring --days 90 # by day, country, device, referrer
+lyrcloud links update spring --to https://shop.example.com/summer`)}</code></pre>
+          <pre class="snippet"><code>${escape(`# Your own short domain
+lyrcloud links domains add go.example.com
+# -> two CNAME records to add at your DNS host
+lyrcloud links domains show go.example.com   # waiting / live
+lyrcloud links domains root go.example.com --to https://example.com
+
+# The API (signed in)
+POST /links { "target": "https://…", "slug": "spring", "domain": "go.example.com" }`)}</code></pre>
+        </div>
+      </section>
+
       <section id="challenge" class="section">
         <div class="section-heading compact">
           <span class="eyebrow">Bot challenge</span>
@@ -982,6 +1008,7 @@ const comparison = [
   ['Browser rendering (hours a month)', '1', '20', '200'],
   ['Bot challenge sites (checks a month)', '3 (100k)', '50 (2M)', '500 (20M)'],
   ['Uptime monitors (fastest check)', '10 (5 min)', '50 (1 min)', '500 (1 min)'],
+  ['Short links (domains, clicks a month)', '1,000 (1, 100k)', '50,000 (10, 5M)', '1M (100, 50M)'],
   ['Bot management', '—', 'Basic', 'Advanced'],
   ['Zero Trust seats', '5', '50', 'Unlimited'],
   ['Vector indexes (writes + queries a month)', '2 (200k)', '20 (5M)', '100 (50M)'],

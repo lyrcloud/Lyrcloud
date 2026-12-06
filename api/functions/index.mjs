@@ -109,6 +109,15 @@
 //   POST   /monitors/pages               { slug, title?, monitors } a public status page; POST|DELETE /monitors/pages/{slug}
 //   GET    /status/{slug}[/badge.svg]    the public status page's data (no sign-in; cached at the edge)
 //
+// Links (links.mjs, link-service.mjs; redirects served by the links CDN and links-edge.js; clicks counted by
+// { task: 'links-stats' } every 15 minutes from the CDN's logs):
+//   GET    /links                        your links, domains, this month's clicks and the plan's limits
+//   POST   /links                        { target, slug?, domain?, title? } a short link
+//   GET|POST|DELETE /links/{id}          ?days=7|30|90 one link and its clicks / { target?, title? } / delete it
+//   POST   /links/domains                { domain } your own short domain -> the DNS records to add
+//   GET|DELETE /links/domains/{domain}   its status (moves it along) / remove it (once it has no links)
+//   POST   /links/domains/{domain}/root  { target } where the bare domain goes
+//
 // Lyrcloud Access (access.mjs):
 //   POST /access/grant              { to } from www.lyrcloud.com/access/: checks the signed-in visitor
 //                                   against the function's allow-list, logs it, returns the ticket URL
@@ -194,6 +203,8 @@ import { createQueueService } from './queue-service.mjs';
 import { createWorkflowService } from './workflow-service.mjs';
 import { createEmailService } from './email-service.mjs';
 import { createMonitorService } from './monitor-service.mjs';
+import { createLinkService } from './link-service.mjs';
+import { CloudFrontClient } from '@aws-sdk/client-cloudfront';
 import { Route53Client } from '@aws-sdk/client-route-53';
 import { SESv2Client } from '@aws-sdk/client-sesv2';
 import { cleanConsumers } from './queues.mjs';
@@ -270,6 +281,13 @@ export const monitors = createMonitorService({
   ddb, ses, dataTable: DATA_TABLE, mailFrom: env.MONITOR_MAIL_FROM || 'Lyrcloud Monitors <no-reply@lyrcloud.com>',
   planOf: (owner) => planOfOwner(owner),
   emailOf: async (owner) => (await ddb.send(new GetCommand({ TableName: USERS_TABLE, Key: { userId: owner } }))).Item?.email || null,
+});
+// Links (link-service.mjs): short links as S3 website redirects behind the links CDN, customer domains as
+// CloudFront tenants, and clicks counted from the CDN's logs by { task: 'links-stats' }.
+export const links = createLinkService({
+  ddb, s3, acm: new ACMClient({ region: 'us-east-1' }), cloudfront: new CloudFrontClient({ region: 'us-east-1' }),
+  dataTable: DATA_TABLE, creditTable: env.CREDIT_TABLE_NAME, bucket: env.LINKS_BUCKET, logsBucket: env.LINKS_LOGS_BUCKET,
+  sharedUrl: env.LINKS_URL, tenantDistribution: env.LINKS_TENANT_DIST, planOf: (owner) => planOfOwner(owner),
 });
 const getItem = async (key, table = TABLE) => (await ddb.send(new GetCommand({ TableName: table, Key: key }))).Item;
 const isConditionFailure = (err) => err?.name === 'ConditionalCheckFailedException';
@@ -1231,6 +1249,7 @@ async function planOfOwner(userId) {
 
 export const handler = async (event) => {
   if (event.task === 'monitor-run') return monitors.run();
+  if (event.task === 'links-stats') return links.stats();
   if (event.task === 'db-meter') return databases.meter({ planOf: planOfOwner });
   if (event.source === 'aws.ses') return email.onEvent(event);
   if (event.task === 'renew-certificate' || event.source === 'aws.events') {
@@ -1261,6 +1280,7 @@ export const handler = async (event) => {
     if (path === '/browser' || path.startsWith('/browser/')) return await browser.routes(event, method, path, who, { json, error, parseJson });
     if (path === '/challenge' || path.startsWith('/challenge/')) return await challenge.routes(event, method, path, who, { json, error, parseJson });
     if (path === '/monitors' || path.startsWith('/monitors/')) return await monitors.routes(event, method, path, who, { json, error, parseJson });
+    if (path === '/links' || path.startsWith('/links/')) return await links.routes(event, method, path, who, { json, error, parseJson });
     if (path === '/access/grant' && method === 'POST') return await grantAccess(event, who);
     return error(404, 'not_found');
   } catch (err) {

@@ -9,6 +9,17 @@ Parameters:
   ArtifactsBucketName:
     Type: String
     Default: lyrcloud-deploy-artifacts
+  LinksEdgeCode:
+    Type: String
+    Description: The links CDN's CloudFront Function (api/functions/links-edge.js), passed in by deploy-functions.sh.
+  LinksAlias:
+    Type: String
+    Default: ''
+    Description: Optional short domain for shared links (go.lyrcloud.com) once its CNAME and certificate exist.
+  LinksCertificateArn:
+    Type: String
+    Default: ''
+    Description: ACM certificate (us-east-1) for LinksAlias.
   ChallengeEdgeCode:
     Type: String
     Description: The challenge CDN's CloudFront Function (api/functions/challenge-edge.js), passed in by deploy-functions.sh.
@@ -59,6 +70,9 @@ Parameters:
   AllowedOrigins:
     Type: CommaDelimitedList
     Default: 'https://www.lyrcloud.com,http://localhost:5173'
+
+Conditions:
+  HasLinksAlias: !And [!Not [!Equals [!Ref LinksAlias, '']], !Not [!Equals [!Ref LinksCertificateArn, '']]]
 
 Resources:
   # ---------------------------------------------------------------- data
@@ -263,6 +277,10 @@ Resources:
           BROWSER_GLOBAL_CAP: !Ref BrowserGlobalCap
           CHALLENGE_KVS_ARN: !GetAtt ChallengeKvs.Arn
           CHALLENGE_URL: !Sub 'https://${ChallengeDistribution.DomainName}'
+          LINKS_BUCKET: !Ref LinksBucket
+          LINKS_LOGS_BUCKET: !Ref LinksLogsBucket
+          LINKS_URL: !If [HasLinksAlias, !Sub 'https://${LinksAlias}', !Sub 'https://${LinksDistribution.DomainName}']
+          LINKS_TENANT_DIST: !Ref LinksTenantDistribution
       Code:
         S3Bucket: !Ref ArtifactsBucketName
         S3Key: !Ref LambdaCodeS3Key
@@ -444,6 +462,27 @@ Resources:
               - Effect: Allow
                 Action: cloudfront:CreateInvalidation
                 Resource: !Sub 'arn:aws:cloudfront::${AWS::AccountId}:distribution/${ImagesDistribution}'
+              # Links: redirect objects, the CDN's click logs, and customer domains (certificates + CloudFront tenants).
+              - Effect: Allow
+                Action: [s3:PutObject, s3:DeleteObject, s3:GetObject]
+                Resource: !Sub '${LinksBucket.Arn}/*'
+              - Effect: Allow
+                Action: [s3:GetObject, s3:DeleteObject]
+                Resource: !Sub '${LinksLogsBucket.Arn}/*'
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt LinksLogsBucket.Arn
+              - Effect: Allow
+                Action: [acm:RequestCertificate, acm:DeleteCertificate]
+                Resource: '*'
+              - Effect: Allow
+                Action: [cloudfront:CreateDistributionTenant, cloudfront:GetDistributionTenant, cloudfront:UpdateDistributionTenant, cloudfront:DeleteDistributionTenant, cloudfront:TagResource]
+                Resource:
+                  - !Sub 'arn:aws:cloudfront::${AWS::AccountId}:distribution/${LinksTenantDistribution}'
+                  - !Sub 'arn:aws:cloudfront::${AWS::AccountId}:distribution-tenant/*'
+              - Effect: Allow
+                Action: [cloudfront:ListConnectionGroups, cloudfront:GetConnectionGroup]
+                Resource: '*'
               # Challenge: copy site settings to the edge's KeyValueStore.
               - Effect: Allow
                 Action: [cloudfront-keyvaluestore:DescribeKeyValueStore, cloudfront-keyvaluestore:GetKey, cloudfront-keyvaluestore:PutKey, cloudfront-keyvaluestore:DeleteKey]
@@ -526,6 +565,183 @@ Resources:
           FunctionAssociations:
             - EventType: viewer-request
               FunctionARN: !GetAtt ChallengeEdgeFunction.FunctionMetadata.FunctionARN
+
+  # ---------------------------------------------------------------- links (short links and redirects)
+
+  # Every link is an empty object with a website redirect. Only the links CDN may read it: the website endpoint
+  # can't use origin access control, so the CDN sends a secret Referer and the policy requires it.
+  LinksBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub 'lyrcloud-links-${AWS::AccountId}'
+      # A missing link (S3 says 403 without list access, 404 with it) goes to the "link not found" page.
+      WebsiteConfiguration:
+        IndexDocument: index.html
+        ErrorDocument: 404.html
+        RoutingRules:
+          - RoutingRuleCondition: { HttpErrorCodeReturnedEquals: '404' }
+            RedirectRule: { Protocol: https, HostName: www.lyrcloud.com, ReplaceKeyWith: 'products/links/?missing=1', HttpRedirectCode: '302' }
+          - RoutingRuleCondition: { HttpErrorCodeReturnedEquals: '403' }
+            RedirectRule: { Protocol: https, HostName: www.lyrcloud.com, ReplaceKeyWith: 'products/links/?missing=1', HttpRedirectCode: '302' }
+      OwnershipControls: { Rules: [{ ObjectOwnership: BucketOwnerEnforced }] }
+      PublicAccessBlockConfiguration: { BlockPublicAcls: true, IgnorePublicAcls: true, BlockPublicPolicy: false, RestrictPublicBuckets: false }
+  LinksBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref LinksBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: '*'
+            Action: s3:GetObject
+            Resource: !Sub '${LinksBucket.Arn}/*'
+            Condition:
+              StringEquals:
+                aws:Referer: !Select [2, !Split ['/', !Ref 'AWS::StackId']]
+
+  # The CDN's access logs (JSON lines), counted into clicks every 15 minutes and then deleted.
+  LinksLogsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub 'lyrcloud-links-logs-${AWS::AccountId}'
+      OwnershipControls: { Rules: [{ ObjectOwnership: BucketOwnerEnforced }] }
+      PublicAccessBlockConfiguration: { BlockPublicAcls: true, IgnorePublicAcls: true, BlockPublicPolicy: true, RestrictPublicBuckets: true }
+      LifecycleConfiguration:
+        Rules:
+          - { Id: expire, Status: Enabled, ExpirationInDays: 7 }
+  LinksLogsBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref LinksLogsBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: delivery.logs.amazonaws.com }
+            Action: s3:PutObject
+            Resource: !Sub '${LinksLogsBucket.Arn}/AWSLogs/${AWS::AccountId}/*'
+            Condition:
+              StringEquals: { 's3:x-amz-acl': bucket-owner-full-control, 'aws:SourceAccount': !Ref 'AWS::AccountId' }
+              ArnLike: { 'aws:SourceArn': !Sub 'arn:aws:logs:${AWS::Region}:${AWS::AccountId}:delivery-source:*' }
+
+  LinksEdgeFunction:
+    Type: AWS::CloudFront::Function
+    Properties:
+      Name: !Sub 'lyrcloud-links-${AWS::AccountId}'
+      AutoPublish: true
+      FunctionCode: !Ref LinksEdgeCode
+      FunctionConfig:
+        Comment: Lyrcloud Links - host to folder, 301 to uncached 302
+        Runtime: cloudfront-js-2.0
+
+  # A link edit shows within a minute; redirects are cached per link at each edge, not per visitor query.
+  LinksCachePolicy:
+    Type: AWS::CloudFront::CachePolicy
+    Properties:
+      CachePolicyConfig:
+        Name: !Sub 'lyrcloud-links-${AWS::AccountId}'
+        MinTTL: 0
+        DefaultTTL: 60
+        MaxTTL: 60
+        ParametersInCacheKeyAndForwardedToOrigin:
+          EnableAcceptEncodingGzip: false
+          CookiesConfig: { CookieBehavior: none }
+          HeadersConfig: { HeaderBehavior: none }
+          QueryStringsConfig: { QueryStringBehavior: none }
+
+  # The shared short domain (go.lyrcloud.com once LinksAlias is set; the CloudFront name until then).
+  LinksDistribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Comment: Lyrcloud Links (shared domain)
+        Enabled: true
+        HttpVersion: http2and3
+        IPV6Enabled: true
+        PriceClass: PriceClass_100
+        Aliases: !If [HasLinksAlias, [!Ref LinksAlias], !Ref 'AWS::NoValue']
+        ViewerCertificate: !If
+          - HasLinksAlias
+          - { AcmCertificateArn: !Ref LinksCertificateArn, SslSupportMethod: sni-only, MinimumProtocolVersion: TLSv1.2_2021 }
+          - { CloudFrontDefaultCertificate: true }
+        Origins:
+          - Id: links
+            DomainName: !Select [2, !Split ['/', !GetAtt LinksBucket.WebsiteURL]]
+            CustomOriginConfig: { OriginProtocolPolicy: http-only, HTTPPort: 80, HTTPSPort: 443 }
+            OriginCustomHeaders:
+              - { HeaderName: Referer, HeaderValue: !Select [2, !Split ['/', !Ref 'AWS::StackId']] }
+        DefaultCacheBehavior:
+          TargetOriginId: links
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD]
+          CachedMethods: [GET, HEAD]
+          CachePolicyId: !Ref LinksCachePolicy
+          FunctionAssociations:
+            - { EventType: viewer-request, FunctionARN: !GetAtt LinksEdgeFunction.FunctionMetadata.FunctionARN }
+            - { EventType: viewer-response, FunctionARN: !GetAtt LinksEdgeFunction.FunctionMetadata.FunctionARN }
+
+  # Customers' own short domains: one tenant each, with its own certificate (link-service.mjs).
+  LinksTenantDistribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Comment: Lyrcloud Links (customer domains)
+        ConnectionMode: tenant-only
+        Enabled: true
+        HttpVersion: http2and3
+        Origins:
+          - Id: links
+            DomainName: !Select [2, !Split ['/', !GetAtt LinksBucket.WebsiteURL]]
+            CustomOriginConfig: { OriginProtocolPolicy: http-only, HTTPPort: 80, HTTPSPort: 443 }
+            OriginCustomHeaders:
+              - { HeaderName: Referer, HeaderValue: !Select [2, !Split ['/', !Ref 'AWS::StackId']] }
+        DefaultCacheBehavior:
+          TargetOriginId: links
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD]
+          CachedMethods: [GET, HEAD]
+          CachePolicyId: !Ref LinksCachePolicy
+          FunctionAssociations:
+            - { EventType: viewer-request, FunctionARN: !GetAtt LinksEdgeFunction.FunctionMetadata.FunctionARN }
+            - { EventType: viewer-response, FunctionARN: !GetAtt LinksEdgeFunction.FunctionMetadata.FunctionARN }
+        ViewerCertificate:
+          CloudFrontDefaultCertificate: true
+          SslSupportMethod: sni-only
+          MinimumProtocolVersion: TLSv1.2_2021
+
+  LinksLogDestination:
+    Type: AWS::Logs::DeliveryDestination
+    DependsOn: LinksLogsBucketPolicy
+    Properties:
+      Name: lyrcloud-links-logs
+      DestinationResourceArn: !GetAtt LinksLogsBucket.Arn
+      OutputFormat: json
+  LinksLogSource:
+    Type: AWS::Logs::DeliverySource
+    Properties:
+      Name: lyrcloud-links-shared
+      LogType: ACCESS_LOGS
+      ResourceArn: !Sub 'arn:aws:cloudfront::${AWS::AccountId}:distribution/${LinksDistribution}'
+  LinksLogDelivery:
+    Type: AWS::Logs::Delivery
+    Properties:
+      DeliverySourceName: !Ref LinksLogSource
+      RecordFields: [date, cs-method, x-host-header, cs-uri-stem, sc-status, cs(Referer), cs(User-Agent), c-country]
+      DeliveryDestinationArn: !GetAtt LinksLogDestination.Arn
+  LinksTenantLogSource:
+    Type: AWS::Logs::DeliverySource
+    Properties:
+      Name: lyrcloud-links-domains
+      LogType: ACCESS_LOGS
+      ResourceArn: !Sub 'arn:aws:cloudfront::${AWS::AccountId}:distribution/${LinksTenantDistribution}'
+  LinksTenantLogDelivery:
+    Type: AWS::Logs::Delivery
+    DependsOn: LinksLogDelivery
+    Properties:
+      DeliverySourceName: !Ref LinksTenantLogSource
+      RecordFields: [date, cs-method, x-host-header, cs-uri-stem, sc-status, cs(Referer), cs(User-Agent), c-country]
+      DeliveryDestinationArn: !GetAtt LinksLogDestination.Arn
 
   # Follows the API's Cache-Control (60 s for status data), at most 5 minutes; nothing from the viewer is forwarded.
   StatusCachePolicy:
@@ -974,6 +1190,10 @@ Resources:
           BROWSER_GLOBAL_CAP: !Ref BrowserGlobalCap
           CHALLENGE_KVS_ARN: !GetAtt ChallengeKvs.Arn
           CHALLENGE_URL: !Sub 'https://${ChallengeDistribution.DomainName}'
+          LINKS_BUCKET: !Ref LinksBucket
+          LINKS_LOGS_BUCKET: !Ref LinksLogsBucket
+          LINKS_URL: !If [HasLinksAlias, !Sub 'https://${LinksAlias}', !Sub 'https://${LinksDistribution.DomainName}']
+          LINKS_TENANT_DIST: !Ref LinksTenantDistribution
       Code:
         S3Bucket: !Ref ArtifactsBucketName
         S3Key: !Ref LambdaCodeS3Key
@@ -1186,6 +1406,21 @@ Resources:
   MonitorsDeleteRoute:
     Type: AWS::ApiGatewayV2::Route
     Properties: { ApiId: !Ref ControlApi, RouteKey: 'DELETE /monitors/{proxy+}', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
+  LinksGetRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref ControlApi, RouteKey: 'GET /links', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
+  LinksPostRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref ControlApi, RouteKey: 'POST /links', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
+  LinksGetAnyRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref ControlApi, RouteKey: 'GET /links/{proxy+}', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
+  LinksPostAnyRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref ControlApi, RouteKey: 'POST /links/{proxy+}', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
+  LinksDeleteRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref ControlApi, RouteKey: 'DELETE /links/{proxy+}', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
   StatusPublicRoute:
     Type: AWS::ApiGatewayV2::Route
     Properties: { ApiId: !Ref ControlApi, RouteKey: 'GET /status/{proxy+}', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: NONE }
@@ -1210,6 +1445,23 @@ Resources:
       FunctionName: !Ref ApiFunction
       Principal: apigateway.amazonaws.com
       SourceArn: !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${ControlApi}/*/*'
+
+  # Links: counts clicks from the links CDN's logs every 15 minutes (link-service.mjs).
+  LinksStats:
+    Type: AWS::Events::Rule
+    Properties:
+      ScheduleExpression: rate(15 minutes)
+      Targets:
+        - Arn: !GetAtt ApiFunction.Arn
+          Id: links-stats
+          Input: '{"task":"links-stats"}'
+  LinksStatsPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref ApiFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt LinksStats.Arn
 
   # Uptime monitors: one run a minute checks every monitor due that minute (monitor-service.mjs).
   MonitorRun:
@@ -1379,6 +1631,12 @@ Resources:
       InvokedViaFunctionUrl: true
 
 Outputs:
+  LinksUrl:
+    Value: !If [HasLinksAlias, !Sub 'https://${LinksAlias}', !Sub 'https://${LinksDistribution.DomainName}']
+  LinksDistributionDomain:
+    Value: !GetAtt LinksDistribution.DomainName
+  LinksBucketName:
+    Value: !Ref LinksBucket
   RouterUrl:
     Value: !GetAtt RouterUrl.FunctionUrl
   FunctionsApiBaseUrl:

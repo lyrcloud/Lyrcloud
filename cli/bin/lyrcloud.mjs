@@ -109,6 +109,16 @@ ${bold('Challenge')} ${dim('(a privacy-first "I\'m human" check for your forms)'
   challenge verify <token>         Check a token from your own site (no secret needed while signed in)
   challenge delete <sitekey> [--yes]
 
+${bold('Links')} ${dim('(short links and redirects, on our domain or yours)')}
+  links                            Your links and this month's clicks
+  links create <url> [--slug spring] [--domain go.you.com] [--title text] [--qr]   A short link
+  links show <slug|id> [--days 7|30|90]   Clicks by day, country, device and referrer
+  links qr <slug|id>               Print a QR code for it
+  links update <slug|id> --to <url> [--title text]   Point it somewhere else
+  links delete <slug|id> [--yes]
+  links domains [add|show|remove] <domain>   Your own short domain (HTTPS included)
+  links domains root <domain> --to <url>   Where the bare domain goes
+
 ${bold('Monitors')} ${dim('(uptime checks, alerts and public status pages)')}
   monitors                         Your monitors: status, 24 h uptime and response time
   monitors add <url> [--name] [--interval 5] [--expect 200-299] [--keyword text] [--absent] [--method HEAD] [--timeout 10] [--emails a@x,b@y] [--webhook https://…]
@@ -171,7 +181,7 @@ function parseArgs(argv) {
   const positional = [];
   const flags = {};
   const aliases = { f: 'follow', y: 'yes', p: 'port', h: 'help', v: 'version', n: 'name', o: 'out' };
-  const valued = new Set(['port', 'since', 'name', 'prefix', 'ttl', 'file', 'out', 'type', 'system', 'max-tokens', 'month', 'path', 'range', 'message', 'label', 'delay', 'from', 'to', 'subject', 'text', 'html', 'cc', 'reply-to', 'dimensions', 'metric', 'model', 'top-k', 'filter', 'metadata', 'id', 'user', 'channels', 'params', 'payload', 'limit', 'expires', 'width', 'height', 'format', 'wait', 'selector', 'output', 'hosts', 'difficulty', 'interval', 'keyword', 'expect', 'method', 'timeout', 'emails', 'webhook', 'title', 'monitors']);
+  const valued = new Set(['port', 'since', 'name', 'prefix', 'ttl', 'file', 'out', 'type', 'system', 'max-tokens', 'month', 'path', 'range', 'message', 'label', 'delay', 'from', 'to', 'subject', 'text', 'html', 'cc', 'reply-to', 'dimensions', 'metric', 'model', 'top-k', 'filter', 'metadata', 'id', 'user', 'channels', 'params', 'payload', 'limit', 'expires', 'width', 'height', 'format', 'wait', 'selector', 'output', 'hosts', 'difficulty', 'interval', 'keyword', 'expect', 'method', 'timeout', 'emails', 'webhook', 'title', 'monitors', 'slug', 'domain', 'days']);
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--') {
@@ -1627,7 +1637,140 @@ async function monitorsCommand([action, target, ...rest], flags) {
   throw new UsageError('Usage: lyrcloud monitors [list]|add|show|update|pause|resume|test|incidents|delete|pages|page');
 }
 
-const COMMANDS = { login, logout, whoami, init, dev, deploy, list, ls: list, logs, tail: logs, delete: remove, rm: remove, storage, kv: kvCommand, bucket: bucketCommand, buckets: bucketCommand, ai: aiCommand, access: accessCommand, security: securityCommand, cache: cacheCommand, status, info: status, secrets: secretsCommand, secret: secretsCommand, releases: releasesCommand, rollback: rollbackCommand, suspend: suspendCommand, resume: resumeCommand, metrics: metricsCommand, tokens: tokensCommand, token: tokensCommand, db: dbCommand, database: dbCommand, databases: dbCommand, queues: queuesCommand, queue: queuesCommand, email: emailCommand, mail: emailCommand, vectors: vectorsCommand, vector: vectorsCommand, realtime: realtimeCommand, rt: realtimeCommand, workflows: workflowsCommand, workflow: workflowsCommand, wf: workflowsCommand, images: imagesCommand, image: imagesCommand, img: imagesCommand, browser: browserCommand, render: browserCommand, challenge: challengeCommand, captcha: challengeCommand, monitors: monitorsCommand, monitor: monitorsCommand, uptime: monitorsCommand };
+// Lyrcloud Links: short links on the shared domain or your own, with click counts.
+function printQr(text) {
+  return import('../lib/qrcode.mjs').then(({ default: qrcode }) => {
+    const qr = qrcode(0, 'M');
+    qr.addData(text);
+    qr.make();
+    const n = qr.getModuleCount();
+    const dark = (r, c) => r >= 0 && c >= 0 && r < n && c < n && qr.isDark(r, c);
+    for (let r = -2; r < n + 2; r += 2) {
+      let line = '  ';
+      for (let c = -2; c < n + 2; c += 1) {
+        const top = dark(r, c);
+        const bottom = dark(r + 1, c);
+        line += top && bottom ? ' ' : top ? '▄' : bottom ? '▀' : '█';
+      }
+      console.log(line);
+    }
+  });
+}
+async function linkIdOf(target, usage) {
+  need(target, usage);
+  if (/^lk_/.test(target)) return target;
+  const { links } = await api('GET', '/links');
+  const bare = target.replace(/^https?:\/\//, '');
+  const found = links.find((l) => l.slug === target || l.url.replace(/^https?:\/\//, '') === bare);
+  if (!found) throw new UsageError(`No link ${target}. See ${bold('lyrcloud links')}.`);
+  return found.id;
+}
+const domainStatus = (status) => (status === 'live' ? green(`● ${status}`) : status === 'failed' ? red(`● ${status}`) : dim(`◌ ${status}`));
+const linkBar = (n, max, width = 24) => '█'.repeat(max ? Math.max(n ? 1 : 0, Math.round((n / max) * width)) : 0);
+
+async function linksCommand([action, target, ...rest], flags) {
+  const str = (key) => (typeof flags[key] === 'string' ? flags[key] : undefined);
+  if (!action || action === 'list' || action === 'ls') {
+    const { links, domains, usage, plan } = await api('GET', '/links');
+    const { limits } = usage;
+    console.log(`${links.length} of ${limits.links.toLocaleString()} links on the ${plan} plan ${dim(`· ${usage.clicks.toLocaleString()} of ${limits.clicks.toLocaleString()} clicks this month`)}`);
+    if (!links.length) console.log(dim(`Make one: ${bold('lyrcloud links create https://example.com/a/very/long/page')}`));
+    for (const l of links) console.log(`  ${bold(l.url.replace(/^https:\/\//, ''))}  ${String(l.clicks).padStart(6)} ${dim('clicks')}  ${dim('→')} ${l.target.length > 60 ? `${l.target.slice(0, 59)}…` : l.target}  ${dim(l.id)}`);
+    if (domains.length) {
+      console.log(bold('\nDomains'));
+      for (const d of domains) console.log(`  ${d.domain}  ${domainStatus(d.status)}`);
+    }
+    return;
+  }
+  if (action === 'create' || action === 'add' || action === 'new' || action === 'shorten') {
+    const { link } = await api('POST', '/links', { body: { target: need(target, 'links create <url> [--slug name] [--domain go.you.com]'), slug: str('slug'), domain: str('domain'), title: str('title') } });
+    ok(`${bold(link.url)} → ${link.target}`);
+    if (flags.qr) await printQr(link.url);
+    return;
+  }
+  if (action === 'show' || action === 'get' || action === 'stats' || action === 'info') {
+    const id = await linkIdOf(target, 'links show <slug|id>');
+    const days = Number(str('days') || str('range')?.replace(/d$/, '') || 30);
+    const { link, stats } = await api('GET', `/links/${encodeURIComponent(id)}?days=${days}`);
+    console.log(`${bold(link.url)}  ${dim('→')} ${link.target}${link.title ? dim(`  “${link.title}”`) : ''}`);
+    console.log(`  ${bold(link.clicks.toLocaleString())} clicks in all · ${bold(stats.clicks.toLocaleString())} in the last ${days} days ${dim('(counted every 15 minutes)')}`);
+    const max = Math.max(...stats.byDay.map((d) => d.clicks));
+    if (max) console.log(`  ${stats.byDay.map((d) => (d.clicks ? '▁▂▃▄▅▆▇█'[Math.min(7, Math.floor((d.clicks / max) * 7.99))] : dim('·'))).join('')} ${dim('daily')}`);
+    for (const [label, list] of [['Countries', stats.countries], ['Devices', stats.devices], ['Referrers', stats.referrers]]) {
+      if (!list.length) continue;
+      console.log(bold(`  ${label}`));
+      const top = list[0].clicks;
+      for (const item of list.slice(0, 5)) console.log(`    ${item.name.padEnd(22).slice(0, 22)} ${String(item.clicks).padStart(6)} ${dim(linkBar(item.clicks, top))}`);
+    }
+    return;
+  }
+  if (action === 'qr') {
+    const id = await linkIdOf(target, 'links qr <slug|id>');
+    const { link } = await api('GET', `/links/${encodeURIComponent(id)}?days=7`);
+    await printQr(link.url);
+    console.log(`  ${bold(link.url)}`);
+    return;
+  }
+  if (action === 'update' || action === 'set' || action === 'edit') {
+    const id = await linkIdOf(target, 'links update <slug|id> --to https://…');
+    const body = { ...(str('to') || str('target') ? { target: str('to') || str('target') } : {}), ...(str('title') !== undefined ? { title: str('title') } : {}) };
+    if (!Object.keys(body).length) throw new UsageError('Give something to change: --to https://new.example.com or --title "Spring sale".');
+    const { link } = await api('POST', `/links/${encodeURIComponent(id)}`, { body });
+    ok(`${bold(link.url)} → ${link.target} ${dim('(live within a minute)')}`);
+    return;
+  }
+  if (action === 'delete' || action === 'rm' || action === 'remove') {
+    const id = await linkIdOf(target, 'links delete <slug|id>');
+    if (!flags.yes) {
+      if (!process.stdin.isTTY) throw new UsageError(`Add --yes to delete ${target} without a prompt.`);
+      const answer = await ask(`Delete ${bold(target)}? Visitors will land on a "link not found" page. Type ${bold('yes')}: `);
+      if (answer !== 'yes') return console.log('Nothing deleted.');
+    }
+    await api('DELETE', `/links/${encodeURIComponent(id)}`);
+    ok(`Deleted ${bold(target)}.`);
+    return;
+  }
+  if (action === 'domains' || action === 'domain') {
+    const [name] = rest;
+    const sub = target || 'list';
+    const printDomain = (d) => {
+      console.log(`${bold(d.domain)}  ${domainStatus(d.status)}${d.message ? `  ${d.message}` : ''}`);
+      if (d.records.length && d.status !== 'live') {
+        console.log(dim('  Add these DNS records where the domain is hosted:'));
+        for (const r of d.records) console.log(`    ${r.type}  ${r.name}  →  ${r.value}  ${dim(r.purpose)}`);
+      }
+    };
+    if (sub === 'list' || sub === 'ls') {
+      const { domains, sharedDomain } = await api('GET', '/links');
+      console.log(dim(`Shared domain: ${sharedDomain}`));
+      if (!domains.length) return console.log(dim(`Use your own: ${bold('lyrcloud links domains add go.yourbrand.com')}`));
+      for (const d of domains) printDomain(d);
+      return;
+    }
+    const path = () => `/links/domains/${encodeURIComponent(need(name, `links domains ${sub} <domain>`))}`;
+    if (sub === 'add') {
+      const { domain } = await api('POST', '/links/domains', { body: { domain: need(name, 'links domains add <domain>') } });
+      printDomain(domain);
+      console.log(dim(`Check progress with ${bold(`lyrcloud links domains show ${domain.domain}`)} — certificates usually take a few minutes once the records exist.`));
+      return;
+    }
+    if (sub === 'show' || sub === 'status') return printDomain((await api('GET', path())).domain);
+    if (sub === 'root') {
+      const result = await api('POST', `${path()}/root`, { body: { target: str('to') || rest[1] || null } });
+      ok(result.root ? `${name} now goes to ${result.root}` : `${name} no longer redirects its home page.`);
+      return;
+    }
+    if (sub === 'remove' || sub === 'delete' || sub === 'rm') {
+      await api('DELETE', path());
+      ok(`Removing ${bold(name)} (its certificate and CDN tenant go within a few minutes).`);
+      return;
+    }
+    throw new UsageError('Usage: lyrcloud links domains [list]|add|show|root|remove <domain>');
+  }
+  throw new UsageError('Usage: lyrcloud links [list]|create|show|qr|update|delete|domains');
+}
+
+const COMMANDS = { login, logout, whoami, init, dev, deploy, list, ls: list, logs, tail: logs, delete: remove, rm: remove, storage, kv: kvCommand, bucket: bucketCommand, buckets: bucketCommand, ai: aiCommand, access: accessCommand, security: securityCommand, cache: cacheCommand, status, info: status, secrets: secretsCommand, secret: secretsCommand, releases: releasesCommand, rollback: rollbackCommand, suspend: suspendCommand, resume: resumeCommand, metrics: metricsCommand, tokens: tokensCommand, token: tokensCommand, db: dbCommand, database: dbCommand, databases: dbCommand, queues: queuesCommand, queue: queuesCommand, email: emailCommand, mail: emailCommand, vectors: vectorsCommand, vector: vectorsCommand, realtime: realtimeCommand, rt: realtimeCommand, workflows: workflowsCommand, workflow: workflowsCommand, wf: workflowsCommand, images: imagesCommand, image: imagesCommand, img: imagesCommand, browser: browserCommand, render: browserCommand, challenge: challengeCommand, captcha: challengeCommand, monitors: monitorsCommand, monitor: monitorsCommand, uptime: monitorsCommand, links: linksCommand, link: linksCommand, short: linksCommand };
 
 // ---------------------------------------------------------------- main
 
