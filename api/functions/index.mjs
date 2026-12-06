@@ -66,6 +66,13 @@
 //   POST   /email/send                   { from, to, cc?, bcc?, replyTo?, subject, text?, html? }
 //   DELETE /email/pause                  { userId } staff: lift a bounce/complaint pause
 //
+// Realtime (realtime.mjs, realtime-service.mjs; WebSockets on the platform function; also env.REALTIME):
+//   GET    /realtime                     the WebSocket URL, open connections, busy channels, this month's use
+//   POST   /realtime/token               { user?, channels?, publish?, info?, presence?, ttl? } -> { url, token }
+//   POST   /realtime/publish             { channel, data } send to everyone in a channel
+//   GET    /realtime/channels/{channel}  who is in it (presence)
+//   POST   /realtime/disconnect          { user? } close a user's connections (or all of them)
+//
 // Lyrcloud Access (access.mjs):
 //   POST /access/grant              { to } from www.lyrcloud.com/access/: checks the signed-in visitor
 //                                   against the function's allow-list, logs it, returns the ticket URL
@@ -155,7 +162,7 @@ import { cleanConsumers } from './queues.mjs';
 import { engine as dbEngine } from './db-lazy.mjs';
 import { labelError, MAX_TOKENS, newToken, parseToken, secretMatches, tokenKey, tokenMayCall, tokensPk } from './tokens.mjs';
 import { cleanSecurity } from './security.mjs';
-import { performAny, platformSecret, vectors } from './platform.mjs';
+import { performAny, platformSecret, realtime, vectors } from './platform.mjs';
 import { cleanBindings, perform, signToken, StorageError } from './storage.mjs';
 import { addZipEntry, listZip, ZipError } from './zip.mjs';
 
@@ -526,7 +533,7 @@ function checkUpload(body, who) {
   if (mainProblem) return error(400, mainProblem);
   const [vars, varsProblem] = cleanVars(body.vars);
   if (varsProblem) return error(400, varsProblem);
-  const [bindings, bindingsProblem] = cleanBindings({ kv: body.kv, buckets: body.buckets, ai: body.ai, databases: body.databases, queues: body.queues, email: body.email, vectors: body.vectors }, vars);
+  const [bindings, bindingsProblem] = cleanBindings({ kv: body.kv, buckets: body.buckets, ai: body.ai, databases: body.databases, queues: body.queues, email: body.email, vectors: body.vectors, realtime: body.realtime }, vars);
   if (bindingsProblem) return error(400, bindingsProblem);
   const [consumers, consumersProblem] = cleanConsumers(body.queues);
   if (consumersProblem) return error(400, consumersProblem);
@@ -1181,6 +1188,7 @@ export const handler = async (event) => {
     if (path === '/queues' || path.startsWith('/queues/')) return await queues.routes(event, method, path, who, { json, error, parseJson });
     if (path === '/email' || path.startsWith('/email/')) return await email.routes(event, method, path, who, { json, error, parseJson });
     if (path === '/vectors' || path.startsWith('/vectors/')) return await vectors.routes(event, method, path, who, { json, error, parseJson });
+    if (path === '/realtime' || path.startsWith('/realtime/')) return await realtime.routes(event, method, path, who, { json, error, parseJson });
     if (path === '/access/grant' && method === 'POST') return await grantAccess(event, who);
     return error(404, 'not_found');
   } catch (err) {

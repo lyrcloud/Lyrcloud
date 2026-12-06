@@ -41,7 +41,7 @@ const BINDING_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 
 // lyrcloud.json "kv": { BINDING: "namespace" } and "buckets": { BINDING: "bucket" } ->
 // [{ binding, type, name }], or a problem. `vars` names can't be reused.
-export function cleanBindings({ kv, buckets, ai, databases, queues, email, vectors } = {}, vars = {}) {
+export function cleanBindings({ kv, buckets, ai, databases, queues, email, vectors, realtime } = {}, vars = {}) {
   const out = [];
   // "ai": "AI" puts the AI Gateway on env.AI.
   if (ai !== undefined && ai !== null) {
@@ -54,6 +54,12 @@ export function cleanBindings({ kv, buckets, ai, databases, queues, email, vecto
     if (typeof email !== 'string' || !BINDING_RE.test(email)) return [null, '"email" must be a binding name, such as "EMAIL".'];
     if (email in vars || out.some((item) => item.binding === email)) return [null, `${email} is used twice. Each binding and variable needs its own name.`];
     out.push({ binding: email, type: 'email', name: 'email' });
+  }
+  // "realtime": "REALTIME" puts Lyrcloud Realtime (WebSocket channels) on env.REALTIME.
+  if (realtime !== undefined && realtime !== null) {
+    if (typeof realtime !== 'string' || !BINDING_RE.test(realtime)) return [null, '"realtime" must be a binding name, such as "REALTIME".'];
+    if (realtime in vars || out.some((item) => item.binding === realtime)) return [null, `${realtime} is used twice. Each binding and variable needs its own name.`];
+    out.push({ binding: realtime, type: 'realtime', name: 'realtime' });
   }
   for (const [type, map] of [['kv', kv], ['bucket', buckets]]) {
     if (map === undefined || map === null) continue;

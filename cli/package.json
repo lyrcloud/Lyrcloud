@@ -1,10 +1,14 @@
 {
   "name": "lyrcloud",
-  "version": "0.12.0",
+  "version": "0.13.0",
   "description": "The Lyrcloud CLI: build and deploy edge functions to <name>.dev.lyr",
   "type": "module",
   "bin": {
     "lyrcloud": "bin/lyrcloud.mjs"
+  },
+  "exports": {
+    "./realtime": "./lib/realtime-client.mjs",
+    "./package.json": "./package.json"
   },
   "files": [
     "bin",

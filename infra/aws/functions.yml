@@ -168,6 +168,10 @@ Resources:
                 Resource:
                   - !Sub 'arn:aws:s3vectors:${AWS::Region}:${AWS::AccountId}:bucket/lyrcloud-vectors-${AWS::AccountId}'
                   - !Sub 'arn:aws:s3vectors:${AWS::Region}:${AWS::AccountId}:bucket/lyrcloud-vectors-${AWS::AccountId}/index/*'
+              # Realtime: send to and close WebSocket connections.
+              - Effect: Allow
+                Action: execute-api:ManageConnections
+                Resource: !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${RealtimeApi}/live/*/@connections/*'
               # Email: env.EMAIL.send() from verified domains (the code checks the sender owns the domain).
               - Effect: Allow
                 Action: ses:SendEmail
@@ -217,6 +221,8 @@ Resources:
           CREDIT_TABLE_NAME: !Ref CreditTableName
           EMAIL_CONFIG_SET: !Ref EmailConfigSet
           VECTOR_BUCKET: !Sub 'lyrcloud-vectors-${AWS::AccountId}'
+          REALTIME_ENDPOINT: !Sub 'https://${RealtimeApi}.execute-api.${AWS::Region}.amazonaws.com/live'
+          REALTIME_URL: !Sub 'wss://${RealtimeApi}.execute-api.${AWS::Region}.amazonaws.com/live'
       Code:
         S3Bucket: !Ref ArtifactsBucketName
         S3Key: !Ref LambdaCodeS3Key
@@ -382,6 +388,10 @@ Resources:
                 Condition:
                   ForAllValues:StringLike:
                     dynamodb:LeadingKeys: ['site#*']
+              # Realtime: /realtime/publish and /realtime/disconnect.
+              - Effect: Allow
+                Action: execute-api:ManageConnections
+                Resource: !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${RealtimeApi}/live/*/@connections/*'
               # Metrics in the dashboard (AWS/Lambda requests, errors, duration).
               - Effect: Allow
                 Action: cloudwatch:GetMetricData
@@ -394,6 +404,49 @@ Resources:
     Type: AWS::S3Vectors::VectorBucket
     Properties:
       VectorBucketName: !Sub 'lyrcloud-vectors-${AWS::AccountId}'
+
+  # ---------------------------------------------------------------- realtime
+
+  # One WebSocket API for every customer; the platform function handles all three routes (realtime-service.mjs).
+  # The integration names the function by ARN (not !GetAtt) so the function's env can point back at the API.
+  RealtimeApi:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: lyrcloud-realtime
+      ProtocolType: WEBSOCKET
+      RouteSelectionExpression: '$request.body.type'
+  RealtimeIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref RealtimeApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub 'arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:lyrcloud-functions-platform/invocations'
+  RealtimeConnectRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref RealtimeApi, RouteKey: '$connect', Target: !Sub 'integrations/${RealtimeIntegration}' }
+  RealtimeDisconnectRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref RealtimeApi, RouteKey: '$disconnect', Target: !Sub 'integrations/${RealtimeIntegration}' }
+  RealtimeDefaultRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref RealtimeApi, RouteKey: '$default', Target: !Sub 'integrations/${RealtimeIntegration}' }
+  RealtimeStage:
+    Type: AWS::ApiGatewayV2::Stage
+    DependsOn: [RealtimeConnectRoute, RealtimeDisconnectRoute, RealtimeDefaultRoute]
+    Properties:
+      ApiId: !Ref RealtimeApi
+      StageName: live
+      AutoDeploy: true
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 1000
+        ThrottlingRateLimit: 500
+  RealtimeInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref PlatformFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${RealtimeApi}/*'
 
   # ---------------------------------------------------------------- email sending
 
@@ -501,6 +554,8 @@ Resources:
           SCHEDULER_ROLE_ARN: !GetAtt SchedulerRole.Arn
           EMAIL_CONFIG_SET: !Ref EmailConfigSet
           VECTOR_BUCKET: !Sub 'lyrcloud-vectors-${AWS::AccountId}'
+          REALTIME_ENDPOINT: !Sub 'https://${RealtimeApi}.execute-api.${AWS::Region}.amazonaws.com/live'
+          REALTIME_URL: !Sub 'wss://${RealtimeApi}.execute-api.${AWS::Region}.amazonaws.com/live'
       Code:
         S3Bucket: !Ref ArtifactsBucketName
         S3Key: !Ref LambdaCodeS3Key
@@ -641,6 +696,15 @@ Resources:
   VectorDeleteRoute:
     Type: AWS::ApiGatewayV2::Route
     Properties: { ApiId: !Ref ControlApi, RouteKey: 'DELETE /vectors/{proxy+}', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
+  RealtimeOverviewRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref ControlApi, RouteKey: 'GET /realtime', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
+  RealtimeGetRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref ControlApi, RouteKey: 'GET /realtime/{proxy+}', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
+  RealtimePostRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref ControlApi, RouteKey: 'POST /realtime/{proxy+}', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
   AdminRoute:
     Type: AWS::ApiGatewayV2::Route
     Properties: { ApiId: !Ref ControlApi, RouteKey: 'GET /admin/{proxy+}', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
@@ -822,3 +886,5 @@ Outputs:
     Value: !Ref IngressApi
   FunctionsDomain:
     Value: !Ref FunctionsDomain
+  RealtimeUrl:
+    Value: !Sub 'wss://${RealtimeApi}.execute-api.${AWS::Region}.amazonaws.com/live'

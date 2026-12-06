@@ -224,6 +224,41 @@ export default {
 // $ lyrcloud vectors query docs "how long is a refund?"`,
   },
   {
+    slug: 'realtime',
+    icon: '⇄',
+    name: 'Realtime',
+    group: 'Developer platform',
+    tagline: 'Live chat, dashboards and multiplayer over WebSockets.',
+    summary: 'Push updates to every open browser the moment something happens: chat messages, order status, live scores, cursors, notifications. Channels, presence and permissions are built in, the client reconnects by itself, and you pay for messages and connected time with nothing idle to run.',
+    features: [
+      ['Channels with permissions', 'Your function gives each browser a signed token naming the channels it may join and publish to, with wildcards like <code>room-*</code>.'],
+      ['Send from anywhere', '<code>env.REALTIME.publish()</code> in a function, <code>rt.publish()</code> in the browser, the API, or <code>lyrcloud realtime publish</code>.'],
+      ['Presence', 'See who is in a channel, and get join and leave events with each user’s name or avatar.'],
+      ['A client that copes', 'One script tag or <code>lyrcloud/realtime</code>. It reconnects with a fresh token, rejoins its channels and keeps the connection alive.'],
+      ['Scales without servers', 'Thousands of connections on managed WebSockets, with no sockets server to size, patch or keep warm.'],
+      ['Included in every plan', 'Launch: 100 connections, 500,000 messages a month. Scale: 5,000 and 10M. Enterprise: 50,000 and 100M. Past that, $1.50 per million messages from Lyrcloud credit.'],
+    ],
+    code: `// lyrcloud.json: "realtime": "REALTIME"
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    // The browser asks for a token after your own sign-in
+    if (url.pathname === '/realtime-token') {
+      return Response.json(await env.REALTIME.token({
+        user: 'ana', channels: ['room-*'], publish: true, presence: true,
+      }));
+    }
+    // Something happened: tell everyone in the room
+    await env.REALTIME.publish('room-1', { text: 'Order #42 shipped' });
+    return new Response('ok');
+  },
+};
+
+// <script src="https://www.lyrcloud.com/realtime.js"></script>
+// const rt = new LyrRealtime({ auth: () => fetch('/realtime-token').then((r) => r.json()) });
+// rt.subscribe('room-1', (data, msg) => console.log(msg.from, data));`,
+  },
+  {
     slug: 'zero-trust',
     icon: '🛡',
     name: 'Zero Trust Access',

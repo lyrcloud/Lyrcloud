@@ -10,6 +10,7 @@ import { credentialsPath, deleteCredentials, DOCS_URL, FUNCTIONS_DOMAIN, LYR_SET
 import { CONFIG_FILE, collectFiles, loadProject, nameError, ProjectError, projectSize } from '../lib/project.mjs';
 import { ask, bold, cyan, dim, fail, formatBytes, green, ok, red, relativeTime, table, warn, yellow } from '../lib/ui.mjs';
 import { createZip } from '../lib/zip.mjs';
+import { LyrRealtime } from '../lib/realtime-client.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const { version } = JSON.parse(readFileSync(path.join(here, '..', 'package.json'), 'utf8'));
@@ -67,6 +68,14 @@ ${bold('Vectors')} ${dim('(semantic search and RAG)')}
   vectors remove <name> <id…>      Remove items by id
   vectors delete <name> [--yes]    Delete an index and everything in it
 
+${bold('Realtime')} ${dim('(WebSocket channels)')}
+  realtime                         Your WebSocket URL, open connections, busy channels and this month's use
+  realtime publish <channel> <json|text>   Send to everyone in a channel
+  realtime listen <channel…>       Join channels and print what arrives; type a line to send it
+  realtime who <channel>           Who is in a channel (presence)
+  realtime token [--user u] [--channels 'room-*,lobby'] [--publish] [--presence] [--ttl s]   A client token
+  realtime disconnect <user> | --all   Close a user's connections (or every connection)
+
 ${bold('Email')} ${dim('(send from your domain)')}
   email list                       Sending domains, this month's emails and any pause
   email add <domain>               Add a sending domain and print the DNS records that prove it
@@ -116,7 +125,7 @@ function parseArgs(argv) {
   const positional = [];
   const flags = {};
   const aliases = { f: 'follow', y: 'yes', p: 'port', h: 'help', v: 'version', n: 'name' };
-  const valued = new Set(['port', 'since', 'name', 'prefix', 'ttl', 'file', 'out', 'type', 'system', 'max-tokens', 'month', 'path', 'range', 'message', 'label', 'delay', 'from', 'to', 'subject', 'text', 'html', 'cc', 'reply-to', 'dimensions', 'metric', 'model', 'top-k', 'filter', 'metadata', 'id']);
+  const valued = new Set(['port', 'since', 'name', 'prefix', 'ttl', 'file', 'out', 'type', 'system', 'max-tokens', 'month', 'path', 'range', 'message', 'label', 'delay', 'from', 'to', 'subject', 'text', 'html', 'cc', 'reply-to', 'dimensions', 'metric', 'model', 'top-k', 'filter', 'metadata', 'id', 'user', 'channels']);
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--') {
@@ -301,7 +310,7 @@ async function deploy(_, flags) {
   }
   console.log(dim(`Uploading ${files.length} file${files.length === 1 ? '' : 's'} (${formatBytes(projectSize(files))}, ${formatBytes(zip.length)} zipped)…`));
   const started = Date.now();
-  const { function: fn } = await api('PUT', `/functions/${name}`, { body: { code: zip.toString('base64'), main: config.main, vars: config.vars || {}, kv: config.kv, buckets: config.buckets, ai: config.ai, databases: config.databases, queues: config.queues, email: config.email, vectors: config.vectors, access: config.access, security: config.security, assets: config.assets, crons: config.crons, message: typeof flags.message === 'string' ? flags.message : undefined } });
+  const { function: fn } = await api('PUT', `/functions/${name}`, { body: { code: zip.toString('base64'), main: config.main, vars: config.vars || {}, kv: config.kv, buckets: config.buckets, ai: config.ai, databases: config.databases, queues: config.queues, email: config.email, vectors: config.vectors, realtime: config.realtime, access: config.access, security: config.security, assets: config.assets, crons: config.crons, message: typeof flags.message === 'string' ? flags.message : undefined } });
   ok(`Deployed ${bold(name)} ${dim(`in ${((Date.now() - started) / 1000).toFixed(1)}s`)}`);
   console.log(`  ${cyan(fn.url)}`);
   if (fn.access) {
@@ -1037,7 +1046,103 @@ async function vectorsCommand([action, name, ...rest], flags) {
   throw new UsageError('Usage: lyrcloud vectors list|create|add|import|query|remove|delete');
 }
 
-const COMMANDS = { login, logout, whoami, init, dev, deploy, list, ls: list, logs, tail: logs, delete: remove, rm: remove, storage, kv: kvCommand, bucket: bucketCommand, buckets: bucketCommand, ai: aiCommand, access: accessCommand, security: securityCommand, cache: cacheCommand, status, info: status, secrets: secretsCommand, secret: secretsCommand, releases: releasesCommand, rollback: rollbackCommand, suspend: suspendCommand, resume: resumeCommand, metrics: metricsCommand, tokens: tokensCommand, token: tokensCommand, db: dbCommand, database: dbCommand, databases: dbCommand, queues: queuesCommand, queue: queuesCommand, email: emailCommand, mail: emailCommand, vectors: vectorsCommand, vector: vectorsCommand };
+async function realtimeCommand([action, ...rest], flags) {
+  const dataOf = (text) => {
+    try {
+      return JSON.parse(text);
+    } catch {
+      return text;
+    }
+  };
+  if (!action || action === 'status' || action === 'list' || action === 'ls') {
+    const { url, connections, channels, usage, plan } = await api('GET', '/realtime');
+    const l = usage.limits;
+    console.log(`${bold('WebSocket URL')}  ${cyan(url)}`);
+    console.log(`${bold('Open now')}       ${connections} of ${compactNumber(l.connections)} connections`);
+    if (channels.length) {
+      console.log('');
+      table(channels.map((c) => [c.channel, String(c.connections)]), ['CHANNEL', 'CONNECTIONS']);
+    }
+    console.log(dim(`\n${plan} plan · ${usage.month}: ${compactNumber(usage.messages)} of ${compactNumber(l.messages)} messages, ${compactNumber(usage.minutes)} of ${compactNumber(l.minutes)} connection-minutes${usage.chargedCents ? ` · ${money(usage.chargedCents)} from credit` : ''}`));
+    if (usage.blocked) warn('New connections are paused until you add Lyrcloud credit.');
+    if (!channels.length && !connections) console.log(dim(`Try it: ${bold('lyrcloud realtime listen room-1')} here, and ${bold('lyrcloud realtime publish room-1 hello')} in another terminal.`));
+    return;
+  }
+  if (action === 'publish' || action === 'send') {
+    const [channel, ...words] = rest;
+    if (!channel || !words.length) throw new UsageError('Usage: lyrcloud realtime publish <channel> <json|text>');
+    const out = await api('POST', '/realtime/publish', { body: { channel, data: dataOf(words.join(' ')) } });
+    ok(`Delivered to ${out.delivered} connection${out.delivered === 1 ? '' : 's'} in ${bold(channel)}.`);
+    return;
+  }
+  if (action === 'who' || action === 'presence') {
+    const [channel] = rest;
+    need(channel, 'realtime who <channel>');
+    const out = await api('GET', `/realtime/channels/${enc(channel)}`);
+    if (!out.connections) {
+      console.log(`Nobody is in ${bold(channel)}.`);
+      return;
+    }
+    if (out.members.length) table(out.members.map((m) => [m.user, String(m.connections), m.info ? JSON.stringify(m.info).slice(0, 60) : '']), ['USER', 'CONNECTIONS', 'INFO']);
+    console.log(dim(`${out.connections} connection${out.connections === 1 ? '' : 's'}${out.anonymous ? `, ${out.anonymous} without a user` : ''}`));
+    return;
+  }
+  if (action === 'token') {
+    const body = {
+      user: typeof flags.user === 'string' ? flags.user : undefined,
+      channels: typeof flags.channels === 'string' ? flags.channels.split(',').map((c) => c.trim()).filter(Boolean) : undefined,
+      publish: flags.publish === true ? true : undefined,
+      presence: flags.presence === true ? true : undefined,
+      ttl: flags.ttl ? Number(flags.ttl) : undefined,
+    };
+    const out = await api('POST', '/realtime/token', { body });
+    console.log(JSON.stringify({ url: out.url, token: out.token, expiresAt: out.expiresAt }, null, 2));
+    console.log(dim(`\nIn a page: new LyrRealtime({ url, token }) from <script src="https://www.lyrcloud.com/realtime.js">. In production, make tokens in your function with env.REALTIME.token().`));
+    return;
+  }
+  if (action === 'listen' || action === 'join') {
+    if (!rest.length) throw new UsageError('Usage: lyrcloud realtime listen <channel…>');
+    const user = typeof flags.user === 'string' ? flags.user : 'cli';
+    const rt = new LyrRealtime({ auth: () => api('POST', '/realtime/token', { body: { user, channels: rest, publish: true, presence: true } }) });
+    rt.on('status', (status) => console.log(dim(status === 'open' ? `Connected as ${user}. Listening to ${rest.join(', ')}.${process.stdin.isTTY ? ' Type a line to send it; Ctrl+C to stop.' : ''}` : `(${status})`)));
+    rt.on('join', (e) => console.log(dim(`${e.user} joined ${e.channel}`)));
+    rt.on('leave', (e) => console.log(dim(`${e.user} left ${e.channel}`)));
+    rt.on('error', (err) => warn(err.message));
+    for (const channel of rest) {
+      rt.subscribe(channel, (data, message) => {
+        const time = new Date(message.at || Date.now()).toLocaleTimeString();
+        console.log(`${dim(time)} ${cyan(channel)} ${message.from ? bold(message.from) : dim('server')}  ${typeof data === 'string' ? data : JSON.stringify(data)}`);
+      });
+    }
+    if (process.stdin.isTTY) {
+      process.stdin.setEncoding('utf8');
+      let buffer = '';
+      process.stdin.on('data', (chunk) => {
+        buffer += chunk;
+        let nl;
+        while ((nl = buffer.indexOf('\n')) >= 0) {
+          const line = buffer.slice(0, nl).trim();
+          buffer = buffer.slice(nl + 1);
+          if (line) rt.publish(rest[0], dataOf(line)).catch((err) => warn(err.message));
+        }
+      });
+    }
+    await new Promise((resolve) => process.once('SIGINT', resolve));
+    rt.close();
+    console.log('');
+    return;
+  }
+  if (action === 'disconnect' || action === 'kick') {
+    const [user] = rest;
+    if (!user && !flags.all) throw new UsageError('Usage: lyrcloud realtime disconnect <user>, or --all to close every connection');
+    const out = await api('POST', '/realtime/disconnect', { body: { user: user || null } });
+    ok(`Closed ${out.closed} connection${out.closed === 1 ? '' : 's'}.`);
+    return;
+  }
+  throw new UsageError('Usage: lyrcloud realtime [status]|publish|listen|who|token|disconnect');
+}
+
+const COMMANDS = { login, logout, whoami, init, dev, deploy, list, ls: list, logs, tail: logs, delete: remove, rm: remove, storage, kv: kvCommand, bucket: bucketCommand, buckets: bucketCommand, ai: aiCommand, access: accessCommand, security: securityCommand, cache: cacheCommand, status, info: status, secrets: secretsCommand, secret: secretsCommand, releases: releasesCommand, rollback: rollbackCommand, suspend: suspendCommand, resume: resumeCommand, metrics: metricsCommand, tokens: tokensCommand, token: tokensCommand, db: dbCommand, database: dbCommand, databases: dbCommand, queues: queuesCommand, queue: queuesCommand, email: emailCommand, mail: emailCommand, vectors: vectorsCommand, vector: vectorsCommand, realtime: realtimeCommand, rt: realtimeCommand };
 
 // ---------------------------------------------------------------- main
 

@@ -30,6 +30,11 @@ await mkdir('dist', { recursive: true });
 await cp('src', join('dist', assetBase), { recursive: true });
 // public/ holds root-level files (favicons, logo, manifest) that need stable URLs.
 await cp('public', 'dist', { recursive: true });
+// The Lyrcloud Realtime browser client, as a classic script (no CORS needed): <script src="/realtime.js">.
+const realtimeClient = (await readFile('cli/lib/realtime-client.mjs', 'utf8'))
+  .replace(/^export default LyrRealtime;\s*$/m, '')
+  .replace(/^export class /m, 'class ');
+await writeFile(join('dist', 'realtime.js'), `/* Lyrcloud Realtime client: https://www.lyrcloud.com/developers/#realtime */\n(() => {\n${realtimeClient}\nglobalThis.LyrRealtime = LyrRealtime;\n})();\n`);
 // The iOS/macOS DNS profile points at this account's resolver.
 const profile = join('dist', 'lyr.mobileconfig');
 await writeFile(profile, (await readFile(profile, 'utf8')).replace('__LYR_RESOLVER__', LYR_RESOLVER));

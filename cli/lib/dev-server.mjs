@@ -45,6 +45,11 @@ const call = (request) => {
     if (request.op === 'vectors.delete') return api('POST', `${path}/delete`, { body: { ids: request.ids } });
     if (request.op === 'vectors.describe') return api('GET', path).then((out) => out.index);
   }
+  // Realtime uses the real WebSocket channels on Lyrcloud, through the API as you.
+  if (request.op === 'realtime.token') return api('POST', '/realtime/token', { body: request.options || {} });
+  if (request.op === 'realtime.publish') return api('POST', '/realtime/publish', { body: { channel: request.channel, data: request.data } });
+  if (request.op === 'realtime.presence') return api('GET', `/realtime/channels/${encodeURIComponent(request.channel)}`);
+  if (request.op === 'realtime.disconnect') return api('POST', '/realtime/disconnect', { body: { user: request.user } });
   if (request.op === 'queue.send') return sendLocal(request);
   if (request.op === 'queue.retry') return retryLocal(request);
   return local(request);

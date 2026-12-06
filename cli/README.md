@@ -209,6 +209,34 @@ await env.EMAIL.send({
 
 Up to 50 recipients a message (`to`, `cc`, `bcc`). Launch includes 3,000 emails a month (200 a day), Scale 50,000 (10,000 a day), Enterprise 500,000; past the monthly allowance it's $1 per 1,000 from Lyrcloud credit. Addresses that bounce or complain are suppressed, and sending pauses if more than 5% of a month's emails bounce or 0.3% are marked as spam. In `lyrcloud dev`, emails are really sent.
 
+## Realtime
+
+WebSocket channels for chat, live dashboards, notifications and multiplayer. Add `"realtime": "REALTIME"` to lyrcloud.json. Your function hands each browser a short-lived token that says which channels it may join and publish to:
+
+```js
+// GET /realtime-token: who the user is comes from your own sign-in
+const { url, token } = await env.REALTIME.token({ user: 'ana', channels: ['room-*'], publish: true, presence: true, info: { name: 'Ana' } });
+return Response.json({ url, token });
+
+// Anywhere in your function: send to everyone in a channel
+await env.REALTIME.publish('room-1', { text: 'Order shipped' });   // -> { delivered }
+await env.REALTIME.presence('room-1');                             // -> { connections, members }
+```
+
+In the browser (or Node 22+, `import { LyrRealtime } from 'lyrcloud/realtime'`):
+
+```html
+<script src="https://www.lyrcloud.com/realtime.js"></script>
+<script>
+  const rt = new LyrRealtime({ auth: () => fetch('/realtime-token').then((r) => r.json()) });
+  rt.subscribe('room-1', (data, message) => console.log(message.from, data));
+  rt.on('join', (e) => console.log(e.user, 'joined'));
+  rt.publish('room-1', { text: 'Hi!' }).then(({ delivered }) => console.log('sent to', delivered));
+</script>
+```
+
+The client reconnects by itself with a fresh token, joins its channels again and keeps the connection alive. Try it from a terminal: `lyrcloud realtime listen room-1` in one, `lyrcloud realtime publish room-1 hello` in another. Launch includes 100 open connections, 500,000 messages and 1M connection-minutes a month; Scale 5,000, 10M and 20M; Enterprise 50,000, 100M and 200M. Past that, $1.50 per million messages and $0.50 per million connection-minutes from Lyrcloud credit. Each frame delivered to each connection is one message; keep-alives are free.
+
 ## Deploying from CI
 
 Make a deploy token for one function and keep it as a CI secret:
@@ -249,6 +277,7 @@ A token can deploy, roll back, and read status, releases and logs of its functio
   "queues": { "producers": { "JOBS": "jobs" }, "consumers": ["jobs"] },
   "email": "EMAIL",
   "vectors": { "VECTORS": "docs" },
+  "realtime": "REALTIME",
   "exclude": ["fixtures"]
 }
 ```
@@ -276,6 +305,7 @@ A token can deploy, roll back, and read status, releases and logs of its functio
 | `lyrcloud queues list\|create\|send\|dead\|replay\|purge\|delete` | Queues for background jobs |
 | `lyrcloud vectors list\|create\|add\|import\|query\|delete` | Vector indexes for semantic search and RAG |
 | `lyrcloud email list\|add\|status\|remove\|send` | Send email from your own domains |
+| `lyrcloud realtime [status]\|publish\|listen\|who\|token\|disconnect` | WebSocket channels: send, watch and see who's online |
 | `lyrcloud tokens list\|create\|revoke` | Deploy tokens for CI (`LYRCLOUD_TOKEN`) |
 
 ## .lyr addresses

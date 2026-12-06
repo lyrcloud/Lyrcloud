@@ -2245,3 +2245,8 @@ section.panel > .db-create { justify-content: start; margin: 0 0 8px; }
 
 /* Queues console */
 .q-code { text-align: left; margin: 12px auto; max-width: 640px; }
+
+/* Realtime tester (src/realtime-console.js) */
+.rt-log { list-style: none; margin: 12px 0; padding: 10px 12px; max-height: 280px; overflow-y: auto; border: 1px solid var(--line, rgba(127,127,127,.25)); border-radius: 10px; font-size: .9rem; display: grid; gap: 4px; }
+.rt-log:empty::before { content: 'Waiting for messages…'; color: var(--muted, #888); }
+.rt-log code { white-space: pre-wrap; word-break: break-word; }

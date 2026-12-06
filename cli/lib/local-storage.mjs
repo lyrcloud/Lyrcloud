@@ -140,6 +140,7 @@ export function bindingsOf(config) {
   const out = [];
   if (typeof config.ai === 'string') out.push({ binding: config.ai, type: 'ai', name: 'ai' });
   if (typeof config.email === 'string') out.push({ binding: config.email, type: 'email', name: 'email' });
+  if (typeof config.realtime === 'string') out.push({ binding: config.realtime, type: 'realtime', name: 'realtime' });
   for (const [binding, name] of Object.entries(config.kv || {})) out.push({ binding, type: 'kv', name });
   for (const [binding, name] of Object.entries(config.buckets || {})) out.push({ binding, type: 'bucket', name });
   for (const [binding, name] of Object.entries(config.databases || {})) out.push({ binding, type: 'db', name });

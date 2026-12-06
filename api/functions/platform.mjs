@@ -15,6 +15,8 @@ import { SchedulerClient } from '@aws-sdk/client-scheduler';
 import { createQueueService } from './queue-service.mjs';
 import { SESv2Client } from '@aws-sdk/client-sesv2';
 import { createEmailService } from './email-service.mjs';
+import { ApiGatewayManagementApiClient, DeleteConnectionCommand, PostToConnectionCommand } from '@aws-sdk/client-apigatewaymanagementapi';
+import { createRealtimeService } from './realtime-service.mjs';
 import { ddb as storageDdb, perform, readToken, StorageError } from './storage.mjs';
 
 // Storage and AI operations for one owner; shared with the API's /storage and /ai routes.
@@ -24,6 +26,7 @@ export async function performAny(owner, request) {
   if (request.op === 'ai.embed') return runEmbed(owner, request.model || undefined, request.input, request.options || {});
   if (request.op === 'ai.models') return listModels(await planOf(owner));
   if (String(request.op).startsWith('vectors.')) return vectors.perform(owner, request);
+  if (String(request.op).startsWith('realtime.')) return realtime.perform(owner, request);
   return perform(owner, request);
 }
 
@@ -96,8 +99,44 @@ export const email = createEmailService({
   planOf: (owner) => planOf(owner),
 });
 
+// Realtime: the WebSocket API's $connect/$disconnect/$default events, env.REALTIME and the API's /realtime routes.
+let wsClient;
+const sockets = {
+  client: () => (wsClient ??= new ApiGatewayManagementApiClient({ endpoint: process.env.REALTIME_ENDPOINT })),
+  async post(id, text) {
+    try {
+      await sockets.client().send(new PostToConnectionCommand({ ConnectionId: id, Data: Buffer.from(text) }));
+      return true;
+    } catch (err) {
+      if (err.name === 'GoneException' || err.$metadata?.httpStatusCode === 410) return false;
+      throw err;
+    }
+  },
+  async close(id) {
+    try {
+      await sockets.client().send(new DeleteConnectionCommand({ ConnectionId: id }));
+    } catch (err) {
+      if (err.name !== 'GoneException') throw err;
+    }
+  },
+};
+export const realtime = createRealtimeService({
+  ddb: storageDdb, sockets,
+  get dataTable() { return process.env.DATA_TABLE_NAME; },
+  get creditTable() { return process.env.CREDIT_TABLE_NAME; },
+  planOf: (owner) => planOf(owner), secret: () => platformSecret(), url: () => process.env.REALTIME_URL || null,
+});
+
 export const handler = async (event) => {
   if (event?.lyrcloud === 'queue-release') return queues.release(event);
+  if (event?.requestContext?.eventType && event.requestContext.connectionId) {
+    try {
+      return await realtime.socket(event);
+    } catch (err) {
+      console.error('Realtime event failed', event.requestContext.eventType, err);
+      return { statusCode: 500 };
+    }
+  }
   const who = readToken(await platformSecret(), event?.token);
   if (!who) return { ok: false, status: 401, error: 'This function’s storage token isn’t valid. Deploy it again.' };
   try {

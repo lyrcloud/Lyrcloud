@@ -359,6 +359,31 @@ export class VectorIndex {
   }
 }
 
+// env.REALTIME: Lyrcloud Realtime WebSocket channels (lyrcloud.json "realtime": "REALTIME").
+//   const { url, token } = await env.REALTIME.token({ user: 'ana', channels: ['room-1'], publish: true, presence: true })
+//     -> hand both to the browser: new LyrRealtime({ url, token }) from https://www.lyrcloud.com/realtime.js
+//   await env.REALTIME.publish('room-1', { text: 'Hello' })  -> { channel, delivered }
+//   await env.REALTIME.presence('room-1')                     -> { connections, members: [{ user, info, connections }] }
+//   await env.REALTIME.disconnect('ana')                      -> { closed }
+export class Realtime {
+  #call;
+  constructor(call) {
+    this.#call = call;
+  }
+  token(options = {}) {
+    return this.#call({ op: 'realtime.token', options });
+  }
+  publish(channel, data) {
+    return this.#call({ op: 'realtime.publish', channel, data });
+  }
+  presence(channel) {
+    return this.#call({ op: 'realtime.presence', channel });
+  }
+  disconnect(user) {
+    return this.#call({ op: 'realtime.disconnect', user: user ?? null });
+  }
+}
+
 // Builds `env`: the variables plus one binding object per entry in `bindings` ([{ binding, type, name }]).
 // Secrets (set with `lyrcloud secrets set`) come after the variables, so a secret wins over a var of the same name.
 export function makeEnv(vars, bindings, call, secrets = {}) {
@@ -366,7 +391,7 @@ export function makeEnv(vars, bindings, call, secrets = {}) {
   for (const { binding, type, name } of bindings || []) {
     env[binding] = type === 'kv' ? new KVNamespace(name, call) : type === 'ai' ? new AI(call) : type === 'db' ? new Database(name, call)
       : type === 'queue' ? new Queue(name, call) : type === 'email' ? new Email(call)
-      : type === 'vectors' ? new VectorIndex(name, call) : new Bucket(name, call);
+      : type === 'vectors' ? new VectorIndex(name, call) : type === 'realtime' ? new Realtime(call) : new Bucket(name, call);
   }
   return Object.freeze(env);
 }

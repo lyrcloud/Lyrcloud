@@ -39,7 +39,7 @@ const plans = [
     price: '$0',
     period: '/month',
     blurb: 'For prototypes, personal sites, and early product launches.',
-    items: ['Global CDN', 'Managed TLS', 'Unmetered DDoS protection', '5 edge functions with secrets and rollback', '2 cron triggers per function (every 5 min)', '1 serverless SQL database (0.5 GB)', '5 queues, 100k messages a month', 'Email from your domain: 3,000 a month', '2 vector indexes, 200k writes + queries a month', 'Community support'],
+    items: ['Global CDN', 'Managed TLS', 'Unmetered DDoS protection', '5 edge functions with secrets and rollback', '2 cron triggers per function (every 5 min)', '1 serverless SQL database (0.5 GB)', '5 queues, 100k messages a month', 'Email from your domain: 3,000 a month', '2 vector indexes, 200k writes + queries a month', 'Realtime: 100 connections, 500k messages a month', 'Community support'],
     cta: ['/sign-up/?plan=launch', 'Start for free'],
   },
   {
@@ -47,7 +47,7 @@ const plans = [
     price: '$29',
     period: '/month',
     blurb: 'For growing businesses that need deeper observability and controls.',
-    items: ['Everything in Launch', 'Managed WAF rulesets', 'Image optimization', '50 edge functions, 10 cron triggers each (every minute)', '5 SQL databases, 5 GB, 3M DPU a month', '50 queues, 5M messages a month', '50,000 emails a month', '20 vector indexes, 5M writes + queries a month', 'Priority support'],
+    items: ['Everything in Launch', 'Managed WAF rulesets', 'Image optimization', '50 edge functions, 10 cron triggers each (every minute)', '5 SQL databases, 5 GB, 3M DPU a month', '50 queues, 5M messages a month', '50,000 emails a month', '20 vector indexes, 5M writes + queries a month', 'Realtime: 5,000 connections, 10M messages a month', 'Priority support'],
     cta: ['/sign-up/?plan=scale', 'Choose Scale'],
     highlighted: true,
   },
@@ -55,7 +55,7 @@ const plans = [
     name: 'Enterprise',
     price: 'Custom',
     blurb: 'For mission-critical platforms with compliance and dedicated success needs.',
-    items: ['Everything in Scale', '250 queues, 50M messages a month', '500,000 emails a month', '100 vector indexes, 50M writes + queries a month', 'Private edge networking', '100% uptime SLA', 'Bot management', 'Dedicated onboarding'],
+    items: ['Everything in Scale', '250 queues, 50M messages a month', '500,000 emails a month', '100 vector indexes, 50M writes + queries a month', 'Realtime: 50,000 connections, 100M messages a month', 'Private edge networking', '100% uptime SLA', 'Bot management', 'Dedicated onboarding'],
     cta: ['/contact/', 'Contact sales'],
   },
 ];
@@ -88,7 +88,7 @@ const home = {
     <main>
       <section id="top" class="hero section-grid">
         <div class="hero-copy">
-          <a class="eyebrow announce" href="/products/vectors/"><span class="announce-tag">New</span> Vector search for semantic search and RAG, plus email, queues and Postgres <span aria-hidden="true">→</span></a>
+          <a class="eyebrow announce" href="/products/realtime/"><span class="announce-tag">New</span> Realtime WebSockets for chat and live apps, plus vector search, email and queues <span aria-hidden="true">→</span></a>
           <h1>Build, secure, and scale on <span class="text-gradient">one cloud</span>.</h1>
           <p class="hero-lede">Lyrcloud brings application delivery, edge compute, Zero Trust access, and AI workflow hosting into a single, elegant control plane for modern teams.</p>
           <div class="cta-row">
@@ -371,6 +371,7 @@ const cliCommands = [
   ['lyrcloud queues list|send|dead|replay|purge', 'Queues for background jobs: send a test message, see failed messages and send them again.'],
   ['lyrcloud email add|status|send', 'Send email from your own domain: add it, check its DNS records, send a message.'],
   ['lyrcloud vectors list|create|add|import|query|remove|delete', 'Vector indexes for semantic search and RAG: add text or vectors and search by meaning.'],
+  ['lyrcloud realtime [status]|publish|listen|who|token|disconnect', 'WebSocket channels: send to a channel, watch it live from the terminal, and see who is online.'],
   ['lyrcloud tokens list|create|revoke', 'Deploy tokens for CI: set one as <code>LYRCLOUD_TOKEN</code> and <code>lyrcloud deploy</code> runs without a sign-in.'],
   ['lyrcloud whoami / logout', 'Show who you’re signed in as, or sign out on this computer.'],
   ['lyrcloud kv list|get|put|delete <ns>', 'Read and write a KV namespace your functions use.'],
@@ -642,6 +643,35 @@ const { response } = await env.AI.run('nova-lite', { system: context, prompt: qu
         </div>
       </section>
 
+      <section id="realtime" class="section">
+        <div class="section-heading compact">
+          <span class="eyebrow">Realtime</span>
+          <h2>Push live updates over WebSockets</h2>
+          <p>Add <code class="inline">"realtime": "REALTIME"</code> to <code class="inline">lyrcloud.json</code>. Your function gives each browser a signed token naming the channels it may join and publish to; the browser connects with <code class="inline">https://www.lyrcloud.com/realtime.js</code> (or <code class="inline">import { LyrRealtime } from 'lyrcloud/realtime'</code>). Watch channels in the <a href="/dash/#/realtime">dashboard</a>. Past the plan: $1.50 per million messages and $0.50 per million connection-minutes from credit.</p>
+        </div>
+        <div class="section-grid">
+          <pre class="snippet"><code>${escape(`// In your function
+const { url, token } = await env.REALTIME.token({
+  user: 'ana', channels: ['room-*'], publish: true, presence: true,
+});
+await env.REALTIME.publish('room-1', { text: 'Order shipped' });
+await env.REALTIME.presence('room-1'); // { connections, members }
+
+// From a terminal
+// lyrcloud realtime listen room-1
+// lyrcloud realtime publish room-1 hello`)}</code></pre>
+          <pre class="snippet"><code>${escape(`<script src="https://www.lyrcloud.com/realtime.js"></script>
+<script>
+  const rt = new LyrRealtime({
+    auth: () => fetch('/realtime-token').then((r) => r.json()),
+  });
+  rt.subscribe('room-1', (data, msg) => show(msg.from, data));
+  rt.on('join', (e) => console.log(e.user, 'joined'));
+  rt.publish('room-1', { text: 'Hi!' });
+</script>`)}</code></pre>
+        </div>
+      </section>
+
       <section id="ci" class="section">
         <div class="section-heading compact">
           <span class="eyebrow">CI/CD</span>
@@ -794,6 +824,7 @@ const comparison = [
   ['Bot management', '—', 'Basic', 'Advanced'],
   ['Zero Trust seats', '5', '50', 'Unlimited'],
   ['Vector indexes (writes + queries a month)', '2 (200k)', '20 (5M)', '100 (50M)'],
+  ['Realtime connections (messages a month)', '100 (500k)', '5,000 (10M)', '50,000 (100M)'],
   ['Managed cloud clusters (AWS, Google Cloud, Azure)', '1 serverless', '3', '20'],
   ['Managed container services', '2', '10', '50'],
   ['Kubernetes clusters (EKS, GKE, AKS)', '—', '$49 / month each', '$49 / month each'],
