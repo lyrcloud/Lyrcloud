@@ -11,7 +11,7 @@ ARTIFACTS_BUCKET="${ARTIFACTS_BUCKET:-$(scripts/lib/artifacts-bucket.sh)}"
 FUNCTIONS_DOMAIN="${FUNCTIONS_DOMAIN:-dev.lyr}"
 
 for f in zip runtime; do cmp -s "api/functions/$f.mjs" "cli/lib/$f.mjs" || { echo "cli/lib/$f.mjs differs from api/functions/$f.mjs" >&2; exit 1; }; done
-node --test api/functions/rules.test.mjs api/functions/handler.test.mjs api/functions/storage.test.mjs api/functions/ai.test.mjs api/functions/access.test.mjs api/functions/security.test.mjs api/functions/cdn.test.mjs api/functions/apps.test.mjs api/functions/tokens.test.mjs api/functions/databases.test.mjs
+node --test api/functions/rules.test.mjs api/functions/handler.test.mjs api/functions/storage.test.mjs api/functions/ai.test.mjs api/functions/access.test.mjs api/functions/security.test.mjs api/functions/cdn.test.mjs api/functions/apps.test.mjs api/functions/tokens.test.mjs api/functions/databases.test.mjs api/functions/queues.test.mjs
 
 param() {
   aws cloudformation describe-stacks --stack-name lyrcloud-account-api \
@@ -29,7 +29,7 @@ npx esbuild api/functions/db-engine.mjs --bundle --platform=node --target=node24
 python3 - "$work/code.zip" "$work/db-engine.mjs" <<'PY'
 import sys, zipfile
 with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
-    for name in ['index', 'router', 'rules', 'runtime', 'zip', 'platform', 'storage', 'ai', 'access', 'security', 'apps', 'tokens', 'databases', 'db-routes', 'db-lazy']:
+    for name in ['index', 'router', 'rules', 'runtime', 'zip', 'platform', 'storage', 'ai', 'access', 'security', 'apps', 'tokens', 'databases', 'db-routes', 'db-lazy', 'queues', 'queue-service']:
         z.write(f'api/functions/{name}.mjs', f'functions/{name}.mjs')
     z.write(sys.argv[2], 'functions/db-engine.mjs')
     for name in ['roles', 'phone']:

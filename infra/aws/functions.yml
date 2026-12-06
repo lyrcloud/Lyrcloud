@@ -162,6 +162,18 @@ Resources:
               - Effect: Allow
                 Action: dsql:DbConnectAdmin
                 Resource: !Sub 'arn:aws:dsql:${AWS::Region}:${AWS::AccountId}:cluster/*'
+              # Queues: deliver to consumer functions, and schedule delayed batches (released back to this function).
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !Sub 'arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:lyrfn-*'
+              - Effect: Allow
+                Action: scheduler:CreateSchedule
+                Resource: !Sub 'arn:aws:scheduler:${AWS::Region}:${AWS::AccountId}:schedule/${ScheduleGroup}/lyrq-*'
+              - Effect: Allow
+                Action: iam:PassRole
+                Resource: !GetAtt SchedulerRole.Arn
+                Condition:
+                  StringEquals: { 'iam:PassedToService': scheduler.amazonaws.com }
 
   # Called by deployed functions' env bindings.
   PlatformFunction:
@@ -181,6 +193,9 @@ Resources:
           PLATFORM_SECRET_NAME: !Ref PlatformSecret
           USERS_TABLE_NAME: !Ref UsersTableName
           AI_CLAUDE_ENABLED: !Ref AiClaudeEnabled
+          SCHEDULE_GROUP: !Ref ScheduleGroup
+          SCHEDULER_ROLE_ARN: !GetAtt SchedulerRole.Arn
+          PLATFORM_FUNCTION_ARN: !Sub 'arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:lyrcloud-functions-platform'
       Code:
         S3Bucket: !Ref ArtifactsBucketName
         S3Key: !Ref LambdaCodeS3Key
@@ -249,6 +264,7 @@ Resources:
                   - lambda:GetFunctionConfiguration
                   - lambda:DeleteFunction
                   - lambda:TagResource
+                  - lambda:InvokeFunction
                 Resource: !Sub 'arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:lyrfn-*'
               - Effect: Allow
                 Action: iam:PassRole
@@ -350,7 +366,10 @@ Resources:
             Statement:
               - Effect: Allow
                 Action: lambda:InvokeFunction
-                Resource: !Sub 'arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:lyrfn-*'
+                Resource:
+                  - !Sub 'arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:lyrfn-*'
+                  # Queues: delayed batches are released by the platform function.
+                  - !Sub 'arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:lyrcloud-functions-platform'
 
   ApiFunction:
     Type: AWS::Lambda::Function
@@ -475,6 +494,21 @@ Resources:
   DbDeleteRoute:
     Type: AWS::ApiGatewayV2::Route
     Properties: { ApiId: !Ref ControlApi, RouteKey: 'DELETE /databases/{proxy+}', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
+  QueueListRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref ControlApi, RouteKey: 'GET /queues', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
+  QueueGetRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref ControlApi, RouteKey: 'GET /queues/{proxy+}', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
+  QueuePutRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref ControlApi, RouteKey: 'PUT /queues/{proxy+}', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
+  QueuePostRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref ControlApi, RouteKey: 'POST /queues/{proxy+}', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
+  QueueDeleteRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref ControlApi, RouteKey: 'DELETE /queues/{proxy+}', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
   AdminRoute:
     Type: AWS::ApiGatewayV2::Route
     Properties: { ApiId: !Ref ControlApi, RouteKey: 'GET /admin/{proxy+}', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }

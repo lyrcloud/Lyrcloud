@@ -40,6 +40,16 @@
 //   POST /ai/run                    { model?, input: { prompt | messages, system?, max_tokens? }, options?: { cache? } }
 //   POST /ai/embed                  { model?, input: text | [texts], options?: { dimensions? } }
 //
+// Queues (queues.mjs, queue-service.mjs; also env.QUEUE.send() in functions):
+//   GET    /queues                       your queues, this month's messages and the plan's allowance
+//   PUT    /queues/{name}                create a queue (deploys also create the ones lyrcloud.json names)
+//   GET    /queues/{name}                one queue and its latest dead letters
+//   DELETE /queues/{name}                delete it (once no function consumes it)
+//   POST   /queues/{name}/messages       { body, contentType?, delaySeconds? } or { messages: [...] }
+//   GET    /queues/{name}/dead           messages that failed every retry
+//   POST   /queues/{name}/replay         send the dead letters again
+//   DELETE /queues/{name}/dead           drop the dead letters
+//
 // Lyrcloud Access (access.mjs):
 //   POST /access/grant              { to } from www.lyrcloud.com/access/: checks the signed-in visitor
 //                                   against the function's allow-list, logs it, returns the ticket URL
@@ -121,6 +131,8 @@ import {
   secretValueError,
 } from './apps.mjs';
 import { createDbRoutes } from './db-routes.mjs';
+import { createQueueService } from './queue-service.mjs';
+import { cleanConsumers } from './queues.mjs';
 import { engine as dbEngine } from './db-lazy.mjs';
 import { labelError, MAX_TOKENS, newToken, parseToken, secretMatches, tokenKey, tokenMayCall, tokensPk } from './tokens.mjs';
 import { cleanSecurity } from './security.mjs';
@@ -170,6 +182,12 @@ const OBJECTS_BUCKET = env.OBJECTS_BUCKET; // also keeps each function's last re
 const SCHEDULE_GROUP = env.SCHEDULE_GROUP;
 const SCHEDULER_ROLE_ARN = env.SCHEDULER_ROLE_ARN;
 const ACCESS_LOG_DAYS = 90;
+// Queues (queue-service.mjs): deploys attach consumers, suspend pauses them, /queues manages them.
+export const queues = createQueueService({
+  ddb, lambda, scheduler, dataTable: DATA_TABLE, scheduleGroup: SCHEDULE_GROUP, schedulerRoleArn: SCHEDULER_ROLE_ARN,
+  platformArn: EXEC_ROLE_ARN && PLATFORM_FUNCTION ? `arn:aws:lambda:${env.AWS_REGION}:${EXEC_ROLE_ARN.split(':')[4]}:function:${PLATFORM_FUNCTION}` : null,
+  secret: () => platformSecret(), planOf: (owner) => planOfOwner(owner), functionName: (fn) => lambdaName(fn),
+});
 const getItem = async (key, table = TABLE) => (await ddb.send(new GetCommand({ TableName: table, Key: key }))).Item;
 const isConditionFailure = (err) => err?.name === 'ConditionalCheckFailedException';
 
@@ -209,6 +227,7 @@ const publicFunction = (item) => ({
   suspended: item.suspended === true,
   main: item.main || null,
   crons: (item.crons || []).map((entry) => entry.cron),
+  consumes: (item.queueConsumers || []).map((c) => c.queue),
   secrets: item.secretCount || 0,
   // Deployed before secrets existed: its runtime can't read them until the next deploy.
   needsRedeploy: (item.runtime || 1) < RUNTIME_VERSION,
@@ -481,8 +500,11 @@ function checkUpload(body, who) {
   if (mainProblem) return error(400, mainProblem);
   const [vars, varsProblem] = cleanVars(body.vars);
   if (varsProblem) return error(400, varsProblem);
-  const [bindings, bindingsProblem] = cleanBindings({ kv: body.kv, buckets: body.buckets, ai: body.ai, databases: body.databases }, vars);
+  const [bindings, bindingsProblem] = cleanBindings({ kv: body.kv, buckets: body.buckets, ai: body.ai, databases: body.databases, queues: body.queues }, vars);
   if (bindingsProblem) return error(400, bindingsProblem);
+  const [consumers, consumersProblem] = cleanConsumers(body.queues);
+  if (consumersProblem) return error(400, consumersProblem);
+  if ((consumers.length || bindings.some((b) => b.type === 'queue')) && !DATA_TABLE) return error(503, 'Queues aren’t switched on yet.');
   const [access, accessProblem] = cleanAccess(body.access);
   if (accessProblem) return error(400, accessProblem);
   const [security, securityProblem] = cleanSecurity(body.security);
@@ -502,12 +524,12 @@ function checkUpload(body, who) {
   }
   const archiveProblem = archiveError(entries, main, assets?.dir);
   if (archiveProblem) return error(400, archiveProblem);
-  return { settings: { main, vars, bindings, access, security, assets, crons }, code };
+  return { settings: { main, vars, bindings, access, security, assets, crons, consumers }, code };
 }
 
 // Puts `code` live with `settings` as the function's next release, and keeps a copy for rollback.
 async function release(name, who, settings, code, { note = null, rollbackOf = null } = {}) {
-  const { main, vars, bindings, access, security, assets, crons } = settings;
+  const { main, vars, bindings, access, security, assets, crons, consumers = [] } = settings;
   let item = await getItem(fnKey(name));
   if (item && item.ownerId !== who.userId) return error(409, `${hostFor(name, DOMAIN)} is taken. Choose another name in lyrcloud.json.`);
   if (item?.disabled && !isStaff(who.role)) return error(403, 'This function has been disabled by Lyrcloud. Contact support.');
@@ -520,6 +542,20 @@ async function release(name, who, settings, code, { note = null, rollbackOf = nu
       await ddb.send(new PutCommand({ TableName: TABLE, Item: item, ConditionExpression: 'attribute_not_exists(pk)' }));
     } catch (err) {
       if (isConditionFailure(err)) return error(409, `${hostFor(name, DOMAIN)} was just taken. Choose another name.`);
+      throw err;
+    }
+  }
+
+  // Queues first: a queue that another function already consumes stops the deploy before anything changes.
+  const producers = (bindings || []).filter((b) => b.type === 'queue').map((b) => b.name);
+  if (DATA_TABLE && (consumers.length || producers.length || item.queueConsumers?.length)) {
+    try {
+      await queues.syncFunction(who.userId, name, consumers, producers, who.plan, item.suspended === true);
+    } catch (err) {
+      if (err instanceof StorageError) {
+        if (!item.deploys) await ddb.send(new DeleteCommand({ TableName: TABLE, Key: fnKey(name) }));
+        return error(err.status, err.message);
+      }
       throw err;
     }
   }
@@ -539,7 +575,7 @@ async function release(name, who, settings, code, { note = null, rollbackOf = nu
   const version = (item.deploys || 0) + 1;
   const saved = {
     ...item, status: 'live', main, vars, bindings, access: access || undefined, security: security || undefined, assets: assets || undefined,
-    crons: crons?.length ? crons : undefined, codeBytes: code.length, deploys: version, updatedAt: now(), lastError: undefined,
+    crons: crons?.length ? crons : undefined, queueConsumers: consumers.length ? consumers : undefined, codeBytes: code.length, deploys: version, updatedAt: now(), lastError: undefined,
     runtime: RUNTIME_VERSION,
   };
   delete saved.lastError;
@@ -559,7 +595,7 @@ async function keepRelease(item, code, { version, by, note, rollbackOf }) {
     Item: {
       pk: releasesPk(ownerId, name), sk: releaseSk(version), version, at: now(), by: by || null, note: note || null, rollbackOf: rollbackOf || null,
       codeBytes: code.length,
-      settings: { main: item.main ?? null, vars: item.vars || {}, bindings: item.bindings || [], access: item.access || null, security: item.security || null, assets: item.assets || null, crons: item.crons || [] },
+      settings: { main: item.main ?? null, vars: item.vars || {}, bindings: item.bindings || [], access: item.access || null, security: item.security || null, assets: item.assets || null, crons: item.crons || [], consumers: item.queueConsumers || [] },
     },
   }));
   // Only the newest few are kept.
@@ -785,6 +821,8 @@ async function setSuspended(item, suspended) {
   if (!suspended) delete saved.suspended;
   await ddb.send(new PutCommand({ TableName: TABLE, Item: saved }));
   await syncSchedules(item.name, item.crons || [], suspended);
+  // Queue messages wait while the consumer is suspended and are delivered when it resumes.
+  if (DATA_TABLE && item.queueConsumers?.length) await queues.setConsumerPaused(item.ownerId, item.name, suspended);
   return json(200, { function: publicFunction(saved) });
 }
 
@@ -891,6 +929,7 @@ async function functionRoutes(event, method, path, who) {
     await syncSchedules(name, [], true);
     await dropSecretsAndReleases(item);
     await dropTokens(item);
+    if (DATA_TABLE && item.queueConsumers?.length) await queues.detachFunction(item.ownerId, name);
     await removeFunctionResources(name);
     await ddb.send(new DeleteCommand({ TableName: TABLE, Key: fnKey(name) }));
     return json(200, { deleted: name });
@@ -1112,6 +1151,7 @@ export const handler = async (event) => {
     if (path === '/storage' || path.startsWith('/storage/')) return await storageRoutes(event, method, who);
     if (path.startsWith('/ai/')) return await aiRoutes(event, method, path, who);
     if (path === '/databases' || path.startsWith('/databases/')) return await databases.routes(event, method, path, who);
+    if (path === '/queues' || path.startsWith('/queues/')) return await queues.routes(event, method, path, who, { json, error, parseJson });
     if (path === '/access/grant' && method === 'POST') return await grantAccess(event, who);
     return error(404, 'not_found');
   } catch (err) {

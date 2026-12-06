@@ -1,13 +1,14 @@
 // `lyrcloud dev` runs this in a child process (restarted when files change). It serves the project on
 // localhost through runtime.mjs, the same runtime deployed functions use (an identical copy of
 // api/functions/runtime.mjs), by turning each request into the event API Gateway would send.
+import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { loadProject } from './project.mjs';
 import { api } from './api.mjs';
 import { bindingsOf, localStorage } from './local-storage.mjs';
-import { makeEnv, run } from './runtime.mjs';
+import { makeEnv, run, runQueue } from './runtime.mjs';
 
 // Same rule as api/functions/access.mjs isProtected: every path, or paths under the listed prefixes.
 function isProtected(access, path) {
@@ -25,6 +26,7 @@ if (config.assets) process.env.LYR_ASSETS = JSON.stringify(typeof config.assets 
 // KV namespaces and buckets are kept in .lyrcloud/storage/ while developing. AI calls go to the real
 // Lyrcloud AI Gateway as you (there's no local model), and count against your plan. Databases are the
 // real ones on Lyrcloud (there's no local Postgres to match), reached through the API as you.
+// Queue messages to queues this project consumes are delivered locally (see below).
 const local = localStorage(root);
 const call = (request) => {
   if (request.op === 'ai.models') return api('GET', '/ai/models').then((out) => out.models);
@@ -32,8 +34,39 @@ const call = (request) => {
     return api('POST', request.op === 'ai.run' ? '/ai/run' : '/ai/embed', { body: { model: request.model, input: request.input, options: request.options } });
   }
   if (request.op === 'db.query') return api('POST', `/databases/${encodeURIComponent(request.store)}/query`, { body: { sql: request.sql, params: request.params } });
+  if (request.op === 'queue.send') return sendLocal(request);
+  if (request.op === 'queue.retry') return retryLocal(request);
   return local(request);
 };
+
+// Queues: a queue this project consumes is delivered here, in-process, to its queue() handler (with
+// delays and retries). Any other queue gets the message on Lyrcloud, through the API as you.
+const consumers = (config.queues?.consumers || []).map((c) => (typeof c === 'string' ? { queue: c } : c));
+const consumerOf = (queue) => consumers.find((c) => c.queue === queue);
+function deliverLocal(queue, messages, delaySeconds = 0) {
+  setTimeout(async () => {
+    const out = await runQueue(mod, { lyrcloud: 'queue', queue, messages }, env, call);
+    console.log(`QUEUE ${queue} ${messages.length} message${messages.length === 1 ? '' : 's'} ${out.ok ? 'done' : '\x1b[31mfailed\x1b[0m'}${out.retried ? ` · ${out.retried} to retry` : ''}`);
+  }, delaySeconds * 1000);
+}
+async function sendLocal({ store, messages }) {
+  if (!consumerOf(store)) return api('POST', `/queues/${encodeURIComponent(store)}/messages`, { body: { messages } });
+  const ids = [];
+  for (const m of messages) {
+    const id = randomBytes(10).toString('hex');
+    ids.push(id);
+    deliverLocal(store, [{ id, body: m.body, contentType: m.contentType || 'json', timestamp: Date.now(), attempts: 1 }], m.delaySeconds || 0);
+  }
+  return { ids, queued: ids.length };
+}
+async function retryLocal({ store, items }) {
+  const max = consumerOf(store)?.maxRetries ?? 3;
+  for (const { message, delaySeconds, error } of items) {
+    if (message.attempts > max) console.log(`\x1b[31mQUEUE ${store} message ${message.id} failed ${message.attempts} times and would go to the dead-letter list\x1b[0m${error ? `: ${String(error).split('\n')[0]}` : ''}`);
+    else deliverLocal(store, [{ ...message, attempts: message.attempts + 1 }], delaySeconds || consumerOf(store)?.retryDelay || 0);
+  }
+  return {};
+}
 const env = makeEnv(config.vars || {}, bindingsOf(config), call);
 
 let mod;

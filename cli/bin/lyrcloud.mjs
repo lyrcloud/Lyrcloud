@@ -49,6 +49,15 @@ ${bold('Databases')} ${dim('(serverless Postgres)')}
   db resume                        Pay what's owed from credit and start paused databases
   db delete <name> [--yes]         Delete a database and all its data
 
+${bold('Queues')} ${dim('(background jobs)')}
+  queues list                      Your queues, consumers, dead letters and this month's messages
+  queues create <name>             Make a queue (deploys also make the ones lyrcloud.json names)
+  queues send <name> <json|text> [--delay s]   Send a message (JSON if it parses, else text)
+  queues dead <name>               Messages that failed every retry
+  queues replay <name>             Send the dead letters again
+  queues purge <name> [--yes]      Drop the dead letters
+  queues delete <name> [--yes]     Delete a queue no function consumes
+
 ${bold('CI')}
   tokens list [name]               Deploy tokens for a function
   tokens create [--label l] [--name n]   Make a token for CI (shown once); set it as LYRCLOUD_TOKEN
@@ -276,7 +285,7 @@ async function deploy(_, flags) {
   }
   console.log(dim(`Uploading ${files.length} file${files.length === 1 ? '' : 's'} (${formatBytes(projectSize(files))}, ${formatBytes(zip.length)} zipped)…`));
   const started = Date.now();
-  const { function: fn } = await api('PUT', `/functions/${name}`, { body: { code: zip.toString('base64'), main: config.main, vars: config.vars || {}, kv: config.kv, buckets: config.buckets, ai: config.ai, databases: config.databases, access: config.access, security: config.security, assets: config.assets, crons: config.crons, message: typeof flags.message === 'string' ? flags.message : undefined } });
+  const { function: fn } = await api('PUT', `/functions/${name}`, { body: { code: zip.toString('base64'), main: config.main, vars: config.vars || {}, kv: config.kv, buckets: config.buckets, ai: config.ai, databases: config.databases, queues: config.queues, access: config.access, security: config.security, assets: config.assets, crons: config.crons, message: typeof flags.message === 'string' ? flags.message : undefined } });
   ok(`Deployed ${bold(name)} ${dim(`in ${((Date.now() - started) / 1000).toFixed(1)}s`)}`);
   console.log(`  ${cyan(fn.url)}`);
   if (fn.access) {
@@ -295,6 +304,7 @@ async function deploy(_, flags) {
     if (parts.length) console.log(`  ${dim(`Security: ${parts.join(' · ')}`)}`);
   }
   if (fn.crons?.length) console.log(`  ${dim(`Crons (UTC): ${fn.crons.join(' · ')}`)}`);
+  if (fn.consumes?.length) console.log(`  ${dim(`Consumes queue${fn.consumes.length === 1 ? '' : 's'}: ${fn.consumes.join(', ')}`)}`);
   if (fn.suspended) warn(`${name} is suspended. Run ${bold(`lyrcloud resume ${name}`)} to start answering again.`);
   if (fn.deploys === 1) {
     console.log(dim('\n  New addresses take about a minute to start answering.'));
@@ -574,6 +584,7 @@ async function status(args, flags) {
     ['Secrets', `${fn.secrets}${dim(` of ${limits.secrets}`)}`],
     ['Bindings', fn.bindings.length ? fn.bindings.map((b) => `${b.binding} (${b.type})`).join(', ') : dim('none')],
     ['Crons (UTC)', fn.crons.length ? fn.crons.join(' · ') : dim(`none · up to ${limits.crons.perFunction}`)],
+    ['Consumes', fn.consumes?.length ? fn.consumes.join(', ') : dim('no queues')],
     ['Access', fn.access ? (fn.access.allow.join(', ') || 'only you') : dim('public')],
   ];
   if (fn.lastError) rows.push(['Last error', red(fn.lastError)]);
@@ -779,7 +790,79 @@ async function dbCommand([action, name, ...rest], flags) {
   throw new UsageError('Usage: lyrcloud db list|create|query|connect|resume|delete');
 }
 
-const COMMANDS = { login, logout, whoami, init, dev, deploy, list, ls: list, logs, tail: logs, delete: remove, rm: remove, storage, kv: kvCommand, bucket: bucketCommand, buckets: bucketCommand, ai: aiCommand, access: accessCommand, security: securityCommand, cache: cacheCommand, status, info: status, secrets: secretsCommand, secret: secretsCommand, releases: releasesCommand, rollback: rollbackCommand, suspend: suspendCommand, resume: resumeCommand, metrics: metricsCommand, tokens: tokensCommand, token: tokensCommand, db: dbCommand, database: dbCommand, databases: dbCommand };
+async function queuesCommand([action, name, ...rest], flags) {
+  if (!action || action === 'list' || action === 'ls') {
+    const { queues, usage, plan } = await api('GET', '/queues');
+    if (queues.length) {
+      table(queues.map((q) => [
+        q.name, q.consumer ? (q.paused ? yellow(`${q.consumer} (suspended)`) : q.consumer) : dim('none'), compactNumber(q.sent),
+        q.held ? yellow(String(q.held)) : dim('0'), q.dead ? red(String(q.dead)) : dim('0'), `${q.maxRetries}${q.retryDelay ? dim(` · ${q.retryDelay}s`) : ''}`,
+      ]), ['NAME', 'CONSUMER', 'SENT', 'WAITING', 'DEAD', 'RETRIES']);
+    } else {
+      console.log(`No queues yet. Add ${bold('"queues": { "producers": { "JOBS": "jobs" }, "consumers": ["jobs"] }')} to ${CONFIG_FILE} and deploy.`);
+    }
+    console.log(dim(`\n${queues.length} of ${usage.limits.queues} queues on the ${plan} plan · ${usage.month}: ${compactNumber(usage.messages)} of ${compactNumber(usage.limits.messages)} messages`));
+    return;
+  }
+  need(name, `queues ${action} <name>`);
+  if (action === 'create' || action === 'new') {
+    await api('PUT', `/queues/${enc(name)}`);
+    ok(`Made ${bold(name)}. Send to it with ${bold(`"queues": { "producers": { "JOBS": "${name}" } }`)} and consume it with ${bold(`"consumers": ["${name}"]`)}.`);
+    return;
+  }
+  if (action === 'send') {
+    const text = rest.join(' ');
+    if (!text) throw new UsageError('Usage: lyrcloud queues send <name> <json|text> [--delay seconds]');
+    let message;
+    try {
+      message = { body: JSON.parse(text), contentType: 'json' };
+    } catch {
+      message = { body: text, contentType: 'text' };
+    }
+    if (flags.delay !== undefined) message.delaySeconds = Number(flags.delay);
+    const out = await api('POST', `/queues/${enc(name)}/messages`, { body: { messages: [message] } });
+    ok(`Queued ${out.ids[0]}${message.delaySeconds ? ` (in ${message.delaySeconds}s)` : ''}.`);
+    return;
+  }
+  if (action === 'dead') {
+    const { messages } = await api('GET', `/queues/${enc(name)}/dead`);
+    if (!messages.length) {
+      console.log(`No dead letters in ${name}.`);
+      return;
+    }
+    const show = (m) => (m.contentType === 'json' ? JSON.stringify(m.body) : m.contentType === 'bytes' ? dim(`${m.body.length} base64 chars`) : String(m.body));
+    table(messages.map((m) => [m.id, relativeTime(m.failedAt), String(m.attempts), show(m).slice(0, 60), (m.error || '').split('\n')[0].slice(0, 60)]), ['ID', 'FAILED', 'TRIES', 'BODY', 'ERROR']);
+    console.log(dim(`\nSend them again with lyrcloud queues replay ${name}. Dead letters are kept 14 days.`));
+    return;
+  }
+  if (action === 'replay') {
+    const out = await api('POST', `/queues/${enc(name)}/replay`);
+    ok(`Sent ${out.replayed} message${out.replayed === 1 ? '' : 's'} again.`);
+    return;
+  }
+  if (action === 'purge' || action === 'delete' || action === 'rm') {
+    const what = action === 'purge' ? `the dead letters in ${bold(name)}` : `the queue ${bold(name)} and any messages waiting in it`;
+    if (!flags.yes) {
+      if (!process.stdin.isTTY) throw new UsageError(`Add --yes to drop ${name} without a prompt.`);
+      const answer = await ask(`Drop ${what}? Type the name to confirm: `);
+      if (answer !== name) {
+        console.log('Nothing changed.');
+        return;
+      }
+    }
+    if (action === 'purge') {
+      const out = await api('DELETE', `/queues/${enc(name)}/dead`);
+      ok(`Dropped ${out.purged} dead letter${out.purged === 1 ? '' : 's'}.`);
+    } else {
+      await api('DELETE', `/queues/${enc(name)}`);
+      ok(`Deleted ${bold(name)}.`);
+    }
+    return;
+  }
+  throw new UsageError('Usage: lyrcloud queues list|create|send|dead|replay|purge|delete');
+}
+
+const COMMANDS = { login, logout, whoami, init, dev, deploy, list, ls: list, logs, tail: logs, delete: remove, rm: remove, storage, kv: kvCommand, bucket: bucketCommand, buckets: bucketCommand, ai: aiCommand, access: accessCommand, security: securityCommand, cache: cacheCommand, status, info: status, secrets: secretsCommand, secret: secretsCommand, releases: releasesCommand, rollback: rollbackCommand, suspend: suspendCommand, resume: resumeCommand, metrics: metricsCommand, tokens: tokensCommand, token: tokensCommand, db: dbCommand, database: dbCommand, databases: dbCommand, queues: queuesCommand, queue: queuesCommand };
 
 // ---------------------------------------------------------------- main
 

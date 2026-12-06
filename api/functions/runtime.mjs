@@ -6,7 +6,7 @@
 //
 // (or a bare function), hands it a standard Request and turns the Response it returns back into an
 // API Gateway result. `env` holds the function's variables (LYR_VARS) and bindings (LYR_BINDINGS: KV
-// namespaces, object buckets and the AI Gateway, which call the platform function with this function's token), and
+// namespaces, object buckets, queues, SQL databases and the AI Gateway, which call the platform function with this function's token), and
 // nothing from Lambda's own environment. ctx.waitUntil(promise) work finishes before the invocation ends.
 import { createHash } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
@@ -277,12 +277,48 @@ class Database {
   }
 }
 
+// env.JOBS: a Lyrcloud queue (lyrcloud.json "queues.producers"). Bodies are JSON by default.
+//   await env.JOBS.send({ userId: 42 })                        -> { ids }
+//   await env.JOBS.send('hello', { contentType: 'text', delaySeconds: 60 })
+//   await env.JOBS.sendBatch([{ body: 1 }, { body: 2, delaySeconds: 30 }])
+function queueMessage(body, options = {}) {
+  let contentType = options.contentType || 'json';
+  let value = body;
+  if (contentType === 'bytes' || body instanceof ArrayBuffer || ArrayBuffer.isView(body)) {
+    contentType = 'bytes';
+    value = body instanceof ArrayBuffer ? Buffer.from(body).toString('base64')
+      : ArrayBuffer.isView(body) ? Buffer.from(body.buffer, body.byteOffset, body.byteLength).toString('base64') : String(body);
+  } else if (contentType === 'text') {
+    value = String(body);
+  } else if (contentType === 'json') {
+    value = body === undefined ? null : JSON.parse(JSON.stringify(body));
+  }
+  return { body: value, contentType, delaySeconds: options.delaySeconds };
+}
+
+export class Queue {
+  #call;
+  #name;
+  constructor(name, call) {
+    this.#name = name;
+    this.#call = call;
+  }
+  send(body, options = {}) {
+    return this.#call({ op: 'queue.send', store: this.#name, messages: [queueMessage(body, options)] });
+  }
+  sendBatch(messages, options = {}) {
+    const list = [...messages].map((m) => queueMessage(m.body, { contentType: m.contentType, delaySeconds: m.delaySeconds ?? options.delaySeconds }));
+    return this.#call({ op: 'queue.send', store: this.#name, messages: list });
+  }
+}
+
 // Builds `env`: the variables plus one binding object per entry in `bindings` ([{ binding, type, name }]).
 // Secrets (set with `lyrcloud secrets set`) come after the variables, so a secret wins over a var of the same name.
 export function makeEnv(vars, bindings, call, secrets = {}) {
   const env = { ...vars, ...secrets };
   for (const { binding, type, name } of bindings || []) {
-    env[binding] = type === 'kv' ? new KVNamespace(name, call) : type === 'ai' ? new AI(call) : type === 'db' ? new Database(name, call) : new Bucket(name, call);
+    env[binding] = type === 'kv' ? new KVNamespace(name, call) : type === 'ai' ? new AI(call) : type === 'db' ? new Database(name, call)
+      : type === 'queue' ? new Queue(name, call) : new Bucket(name, call);
   }
   return Object.freeze(env);
 }
@@ -414,6 +450,49 @@ export async function runScheduled(mod, event, envOverride) {
   return { ok: true };
 }
 
+// A queue delivery (lyrcloud.json "queues.consumers"): calls the entry file's queue(batch, env, ctx).
+// Messages are acknowledged when queue() returns, unless retried; if it throws, every message not yet
+// acknowledged is retried. Retries and dead-lettering go through the platform (`call`).
+export async function runQueue(mod, event, envOverride, call = platformCall) {
+  const app = mod?.default ?? mod;
+  const consume = app?.queue;
+  const states = new Map(); // id -> { retry: true, delaySeconds } | { ack: true }
+  const decodeBody = (m) => (m.contentType === 'bytes' ? (() => { const b = Buffer.from(m.body || '', 'base64'); return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength); })() : m.body);
+  const messages = (event.messages || []).map((m) => Object.freeze({
+    id: m.id, body: decodeBody(m), timestamp: new Date(m.timestamp), attempts: m.attempts,
+    ack() { if (!states.has(m.id)) states.set(m.id, { ack: true }); },
+    retry(options = {}) { if (!states.has(m.id)) states.set(m.id, { retry: true, delaySeconds: options.delaySeconds }); },
+  }));
+  const batch = Object.freeze({
+    queue: event.queue, messages,
+    ackAll() { for (const m of messages) m.ack(); },
+    retryAll(options = {}) { for (const m of messages) m.retry(options); },
+  });
+  let failure = null;
+  if (typeof consume !== 'function') {
+    failure = 'This function has no queue handler. Export default { queue(batch, env, ctx) { ... } }.';
+    console.error(`Queue ${event.queue}: ${failure}`);
+  } else {
+    const pending = [];
+    const ctx = { waitUntil(promise) { pending.push(Promise.resolve(promise).catch((err) => console.error('waitUntil task failed:', err))); } };
+    try {
+      await consume.call(app, batch, envOverride || (await envOf()), ctx);
+    } catch (err) {
+      console.error(`Uncaught error in queue (${event.queue}):`, err);
+      failure = String(err?.stack || err).slice(0, 500);
+    }
+    await Promise.all(pending);
+  }
+  const items = [];
+  for (const m of event.messages || []) {
+    const state = states.get(m.id);
+    if (state?.retry) items.push({ message: m, delaySeconds: state.delaySeconds, error: 'Retried by the queue handler' });
+    else if (failure && !state?.ack) items.push({ message: m, error: failure });
+  }
+  if (items.length) await call({ op: 'queue.retry', store: event.queue, items });
+  return { ok: !failure, acked: (event.messages || []).length - items.length, retried: items.length };
+}
+
 export const handler = async (event) => {
   let mod;
   try {
@@ -421,8 +500,11 @@ export const handler = async (event) => {
   } catch (err) {
     loaded = undefined;
     console.error('Couldn’t load your entry file:', err);
+    // Queue messages aren't dropped: they go through retries to the dead-letter list.
+    if (event?.lyrcloud === 'queue') return runQueue(null, event);
     return plain(500, 'This function couldn’t start. Its owner can see why with `lyrcloud logs`.');
   }
   if (event?.lyrcloud === 'scheduled') return runScheduled(mod, event);
+  if (event?.lyrcloud === 'queue') return runQueue(mod, event);
   return run(mod, event);
 };

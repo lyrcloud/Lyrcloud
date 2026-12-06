@@ -12,6 +12,7 @@ import { endSession, getSession } from './session.js';
 import { claimReferral } from './referral.js';
 import { createFunctionsConsole } from './functions-console.js';
 import { createDatabasesConsole } from './databases-console.js';
+import { createQueuesConsole } from './queues-console.js';
 
 const STORE_KEY = 'lyrcloud.dash.v1';
 const app = document.getElementById('app');
@@ -218,7 +219,7 @@ function bindCharts() {
 
 const icons = {
   home: '⌂', sites: '◎', workers: '{}', projects: '⇪', workspace: '⌨', settings: '⚙', overview: '▤', analytics: '📈',
-  databases: '⛁', dns: '☍', ssl: '🔒', security: '🛡', caching: '⚡', add: '+', users: '👥', plans: '★', domains: '🌐', cloud: '☁', partners: '🤝',
+  databases: '⛁', queues: '⇶', dns: '☍', ssl: '🔒', security: '🛡', caching: '⚡', add: '+', users: '👥', plans: '★', domains: '🌐', cloud: '☁', partners: '🤝',
 };
 
 const ROLE_LABELS = { superadmin: 'Super admin', admin: 'Admin', user: 'User' };
@@ -248,6 +249,7 @@ function sidebar(route) {
     ['#/workspace', 'Workspace', icons.workspace, route.view === 'workspace'],
     ['#/workers', 'Edge Functions', icons.workers, route.view.startsWith('worker')],
     ['#/databases', 'Databases', icons.databases, route.view === 'databases' || route.view === 'database'],
+    ['#/queues', 'Queues', icons.queues, route.view === 'queues' || route.view === 'queue'],
     ['#/settings', 'Account settings', icons.settings, route.view === 'settings'],
   ];
   accountLinks.splice(3, 0, ['#/plans', 'Plans', icons.plans, route.view === 'plans']);
@@ -557,6 +559,14 @@ const views = {
 
   database(route) {
     return databasesConsole.detailView(route);
+  },
+
+  queues() {
+    return queuesConsole.listView();
+  },
+
+  queue(route) {
+    return queuesConsole.detailView(route);
   },
 
   settings() {
@@ -4010,6 +4020,7 @@ function parseRoute() {
   if (parts[0] === 'zones' && parts[1]) return { view: 'zone', zone: parts[1], tab: parts[2] || 'overview', params };
   if (parts[0] === 'workers' && parts[1]) return { view: 'worker', worker: parts[1], params };
   if (parts[0] === 'databases' && parts[1]) return { view: 'database', db: parts[1], params };
+  if (parts[0] === 'queues' && parts[1]) return { view: 'queue', queue: decodeURIComponent(parts[1]), params };
   if (parts[0] === 'projects' && parts[1]) return { view: 'project', projectId: parts[1], params };
   if (parts[0] === 'domains' && parts[1] === 'buy') return { view: 'domain-buy', params };
   if (parts[0] === 'domains' && parts[1] === 'lyr' && parts[2]) return { view: 'domain-lyr', lyr: parts[2].toLowerCase(), params };
@@ -4030,6 +4041,10 @@ const databasesConsole = createDatabasesConsole({
   api, base: FUNCTIONS_API_BASE, cloudApi: (...args) => cloudApi(...args), esc, pageHead, render: () => render(), toast, go: (hash) => go(hash), confirmed,
   formatDate, formatBytes, route: () => currentRoute || parseRoute(),
 });
+const queuesConsole = createQueuesConsole({
+  api, base: FUNCTIONS_API_BASE, esc, pageHead, render: () => render(), toast, go: (hash) => go(hash), confirmed, formatDate,
+  route: () => currentRoute || parseRoute(),
+});
 function render() {
   currentRoute = parseRoute();
   const content = views[currentRoute.view](currentRoute);
@@ -4048,6 +4063,7 @@ function render() {
   sitesAfterRender(currentRoute);
   functionsConsole.afterRender(currentRoute);
   databasesConsole.afterRender(currentRoute);
+  queuesConsole.afterRender(currentRoute);
   if (isCloudView(currentRoute.view)) cloudAfterRender(currentRoute);
   if (currentRoute.view === 'marketplace') marketplaceAfterRender(currentRoute);
   if (isAdminView() && profile && isStaff(profile.role)) {
@@ -4867,6 +4883,8 @@ Object.assign(clickActions, functionsConsole.clickActions);
 Object.assign(formActions, functionsConsole.formActions);
 Object.assign(clickActions, databasesConsole.clickActions);
 Object.assign(formActions, databasesConsole.formActions);
+Object.assign(clickActions, queuesConsole.clickActions);
+Object.assign(formActions, queuesConsole.formActions);
 Object.assign(changeActions, affiliateChangeActions);
 Object.assign(formActions, affiliateFormActions);
 

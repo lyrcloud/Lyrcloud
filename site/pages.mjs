@@ -39,7 +39,7 @@ const plans = [
     price: '$0',
     period: '/month',
     blurb: 'For prototypes, personal sites, and early product launches.',
-    items: ['Global CDN', 'Managed TLS', 'Unmetered DDoS protection', '5 edge functions with secrets and rollback', '2 cron triggers per function (every 5 min)', '1 serverless SQL database (0.5 GB)', 'Community support'],
+    items: ['Global CDN', 'Managed TLS', 'Unmetered DDoS protection', '5 edge functions with secrets and rollback', '2 cron triggers per function (every 5 min)', '1 serverless SQL database (0.5 GB)', '5 queues, 100k messages a month', 'Community support'],
     cta: ['/sign-up/?plan=launch', 'Start for free'],
   },
   {
@@ -47,7 +47,7 @@ const plans = [
     price: '$29',
     period: '/month',
     blurb: 'For growing businesses that need deeper observability and controls.',
-    items: ['Everything in Launch', 'Managed WAF rulesets', 'Image optimization', '50 edge functions, 10 cron triggers each (every minute)', '5 SQL databases, 5 GB, 3M DPU a month', 'Priority support'],
+    items: ['Everything in Launch', 'Managed WAF rulesets', 'Image optimization', '50 edge functions, 10 cron triggers each (every minute)', '5 SQL databases, 5 GB, 3M DPU a month', '50 queues, 5M messages a month', 'Priority support'],
     cta: ['/sign-up/?plan=scale', 'Choose Scale'],
     highlighted: true,
   },
@@ -55,7 +55,7 @@ const plans = [
     name: 'Enterprise',
     price: 'Custom',
     blurb: 'For mission-critical platforms with compliance and dedicated success needs.',
-    items: ['Everything in Scale', 'Private edge networking', '100% uptime SLA', 'Bot management', 'Dedicated onboarding'],
+    items: ['Everything in Scale', '250 queues, 50M messages a month', 'Private edge networking', '100% uptime SLA', 'Bot management', 'Dedicated onboarding'],
     cta: ['/contact/', 'Contact sales'],
   },
 ];
@@ -88,7 +88,7 @@ const home = {
     <main>
       <section id="top" class="hero section-grid">
         <div class="hero-copy">
-          <a class="eyebrow announce" href="/products/databases/"><span class="announce-tag">New</span> Serverless Postgres databases, cron jobs and CI deploys <span aria-hidden="true">→</span></a>
+          <a class="eyebrow announce" href="/products/queues/"><span class="announce-tag">New</span> Queues for background jobs, plus serverless Postgres and CI deploys <span aria-hidden="true">→</span></a>
           <h1>Build, secure, and scale on <span class="text-gradient">one cloud</span>.</h1>
           <p class="hero-lede">Lyrcloud brings application delivery, edge compute, Zero Trust access, and AI workflow hosting into a single, elegant control plane for modern teams.</p>
           <div class="cta-row">
@@ -368,6 +368,7 @@ const cliCommands = [
   ['lyrcloud suspend / resume', 'Pause a function and its cron triggers without deleting anything.'],
   ['lyrcloud metrics [--range 24h]', 'Requests, errors and p50/p95 duration for 1h, 24h or 7d.'],
   ['lyrcloud db list|create|query|connect|delete', 'Serverless Postgres databases: create one, run SQL, or get a psql connection.'],
+  ['lyrcloud queues list|send|dead|replay|purge', 'Queues for background jobs: send a test message, see failed messages and send them again.'],
   ['lyrcloud tokens list|create|revoke', 'Deploy tokens for CI: set one as <code>LYRCLOUD_TOKEN</code> and <code>lyrcloud deploy</code> runs without a sign-in.'],
   ['lyrcloud whoami / logout', 'Show who you’re signed in as, or sign out on this computer.'],
   ['lyrcloud kv list|get|put|delete <ns>', 'Read and write a KV namespace your functions use.'],
@@ -560,6 +561,40 @@ const { results } = await env.DB
 const one = await env.DB.prepare('SELECT ...').first();
 await env.DB.prepare('INSERT INTO products (name, price) VALUES ($1, $2)')
   .bind('Mug', 12).run();`)}</code></pre>
+        </div>
+      </section>
+
+      <section id="queues" class="section">
+        <div class="section-heading compact">
+          <span class="eyebrow">Queues</span>
+          <h2>Background jobs</h2>
+          <p>Send work from one function and handle it in another, with retries, delays and a dead-letter list. A queue costs nothing while it's quiet. Watch and replay messages in the <a href="/dash/#/queues">dashboard</a>.</p>
+        </div>
+        <div class="section-grid">
+          <pre class="snippet"><code>${escape(`// lyrcloud.json
+"queues": {
+  "producers": { "JOBS": "jobs" },
+  "consumers": [{ "queue": "jobs", "maxRetries": 3, "retryDelay": 30 }]
+}
+
+// send, now or later (up to 12 hours)
+await env.JOBS.send({ userId: 42 });
+await env.JOBS.send({ remind: 42 }, { delaySeconds: 3600 });
+await env.JOBS.sendBatch([{ body: 1 }, { body: 2 }]);`)}</code></pre>
+          <pre class="snippet"><code>${escape(`export default {
+  async queue(batch, env) {
+    for (const message of batch.messages) {
+      try {
+        await work(message.body);
+        message.ack();
+      } catch {
+        message.retry({ delaySeconds: 60 });
+      }
+    }
+  },
+};
+// returning acks all; throwing retries the rest
+// lyrcloud queues dead jobs && lyrcloud queues replay jobs`)}</code></pre>
         </div>
       </section>
 

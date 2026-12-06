@@ -133,6 +133,38 @@ await env.DB.prepare('INSERT INTO products (name, price) VALUES ($1, $2)').bind(
 
 `lyrcloud dev` uses the real database. Launch includes 1 database (0.5 GB, 250k DPU a month), Scale 5 (5 GB, 3M DPU); past that, usage comes from Lyrcloud credit.
 
+## Queues
+
+Background jobs without running anything: one function sends, another consumes, with delays, retries and a dead-letter list.
+
+```json
+{ "queues": { "producers": { "JOBS": "jobs" }, "consumers": [{ "queue": "jobs", "maxRetries": 3, "retryDelay": 30 }] } }
+```
+
+```js
+export default {
+  async fetch(request, env) {
+    await env.JOBS.send({ email: 'ana@example.com', template: 'welcome' });
+    await env.JOBS.send({ remind: 42 }, { delaySeconds: 3600 });   // up to 12 hours
+    return new Response('queued');
+  },
+  async queue(batch, env) {
+    for (const message of batch.messages) {
+      try {
+        await sendEmail(message.body);
+        message.ack();
+      } catch {
+        message.retry({ delaySeconds: 60 });
+      }
+    }
+  },
+};
+```
+
+Returning from `queue()` acknowledges every message; throwing retries the ones not yet acknowledged. After `maxRetries` (default 3; `retryDelay` doubles each time) a message goes to the dead-letter list, kept 14 days: `lyrcloud queues dead jobs`, then `lyrcloud queues replay jobs`. Messages sent while no function consumes the queue, or while the consumer is suspended, wait for it (4 days). Delivery is at least once, so make handlers safe to run twice. In `lyrcloud dev`, queues the project consumes run locally.
+
+Launch includes 5 queues and 100k messages a month, Scale 50 and 5M, Enterprise 250 and 50M.
+
 ## Deploying from CI
 
 Make a deploy token for one function and keep it as a CI secret:
@@ -169,6 +201,8 @@ A token can deploy, roll back, and read status, releases and logs of its functio
   "ai": "AI",
   "access": { "allow": ["@yourcompany.com"], "paths": ["/admin"] },
   "crons": ["0 * * * *"],
+  "databases": { "DB": "shop-db" },
+  "queues": { "producers": { "JOBS": "jobs" }, "consumers": ["jobs"] },
   "exclude": ["fixtures"]
 }
 ```
@@ -193,6 +227,7 @@ A token can deploy, roll back, and read status, releases and logs of its functio
 | `lyrcloud suspend` / `resume` | Pause a function and its crons / start again |
 | `lyrcloud metrics [--range 24h]` | Requests, errors, p50 and p95 duration |
 | `lyrcloud db list\|create\|query\|connect\|delete` | Serverless Postgres databases |
+| `lyrcloud queues list\|create\|send\|dead\|replay\|purge\|delete` | Queues for background jobs |
 | `lyrcloud tokens list\|create\|revoke` | Deploy tokens for CI (`LYRCLOUD_TOKEN`) |
 
 ## .lyr addresses

@@ -14,6 +14,7 @@ Object.assign(process.env, {
   EXEC_ROLE_ARN: 'arn:aws:iam::1:role/exec', INGRESS_API_ID: 'ingress', LYR_CA_SECRET_NAME: 'ca',
   PLATFORM_SECRET: 'test-secret', PLATFORM_FUNCTION: 'lyrcloud-functions-platform', DATA_TABLE_NAME: 'data',
   CREDIT_TABLE_NAME: 'credit', OBJECTS_BUCKET: 'objects', SCHEDULE_GROUP: 'lyrcloud-functions', SCHEDULER_ROLE_ARN: 'arn:aws:iam::1:role/scheduler', AWS_REGION: 'us-east-1',
+  PLATFORM_FUNCTION_ARN: 'arn:aws:lambda:us-east-1:1:function:lyrcloud-functions-platform',
 });
 const { S3Client } = await import('@aws-sdk/client-s3');
 const { SchedulerClient } = await import('@aws-sdk/client-scheduler');
@@ -55,6 +56,7 @@ let domains; // host -> { mappings: [], target }
 let certs;
 let logGroups;
 let throttleDomains;
+let invokes; // async invocations [{ fn, event }]
 
 const k = (key) => `${key.pk}|${key.sk}`;
 const table = (name) => (tables[name] ??= new Map());
@@ -91,6 +93,12 @@ DynamoDBDocumentClient.prototype.send = async function send(command) {
     const values = input.ExpressionAttributeValues;
     const item = structuredClone(t.get(k(input.Key)) || { ...input.Key });
     if (input.ConditionExpression === 'cents >= :c' && !((item.cents || 0) >= values[':c'])) throw awsError('ConditionalCheckFailedException');
+    if (input.ConditionExpression === 'attribute_not_exists(messages) OR messages <= :room' && item.messages !== undefined && !(item.messages <= values[':room'])) throw awsError('ConditionalCheckFailedException');
+    const set = /SET (.+?)(?: ADD|$)/.exec(input.UpdateExpression)?.[1] || '';
+    for (const part of set.split(',').map((p) => p.trim()).filter(Boolean)) {
+      const [field, ref] = part.split(/\s*=\s*/);
+      if (/^:\w+$/.test(ref)) item[field] = values[ref];
+    }
     const add = /ADD (.+?)(?: SET|$)/.exec(input.UpdateExpression)?.[1] || '';
     for (const part of add.split(',').map((p) => p.trim()).filter(Boolean)) {
       const [field, ref] = part.split(/\s+/);
@@ -120,6 +128,11 @@ LambdaClient.prototype.send = async function send(command) {
   if (name === 'UpdateFunctionConfigurationCommand') {
     lambdas.get(FunctionName).env = command.input.Environment.Variables;
     return {};
+  }
+  if (name === 'InvokeCommand') {
+    assert.equal(command.input.InvocationType, 'Event');
+    invokes.push({ fn: FunctionName, event: JSON.parse(Buffer.from(command.input.Payload).toString()) });
+    return { StatusCode: 202 };
   }
   if (name === 'DeleteFunctionCommand') {
     lambdas.delete(FunctionName);
@@ -196,6 +209,7 @@ beforeEach(() => {
   throttleDomains = false;
   objects = new Map();
   schedules = new Map();
+  invokes = [];
 });
 
 const call = (method, path, { user = 'u1', body, query } = {}) => handler({
@@ -568,4 +582,116 @@ test('databases: the hourly meter bills overage from credit and pauses when it r
   table('data').get(`db#u1|big-db`).meteredTo = new Date(Date.now() - 2 * 3_600_000).toISOString();
   await databases.meter({ planOf: async () => 'launch' });
   assert.equal(table('credit').get('credit#u1|credit').cents, 600);
+});
+
+// ---------------------------------------------------------------- queues
+
+const tokenOf = (fn) => lambdas.get(`lyrfn-${fn}`).env.LYR_TOKEN;
+const platform = (fn, request) => platformHandler({ ...request, token: tokenOf(fn) });
+
+test('queues: held until a consumer exists, delivered, delayed, retried, dead-lettered and replayed', async () => {
+  const shop = parse(await call('PUT', '/functions/shop', { body: { code: code(), queues: { producers: { JOBS: 'jobs' } } } }));
+  assert.equal(shop.status, 200);
+  assert.deepEqual(JSON.parse(lambdas.get('lyrfn-shop').env.LYR_BINDINGS), [{ binding: 'JOBS', type: 'queue', name: 'jobs' }]);
+  let list = parse(await call('GET', '/queues'));
+  assert.deepEqual(list.queues.map((q) => [q.name, q.consumer]), [['jobs', null]]);
+
+  // No consumer yet: the message waits.
+  const sent = await platform('shop', { op: 'queue.send', store: 'jobs', messages: [{ body: { order: 1 }, contentType: 'json' }] });
+  assert.equal(sent.ok, true);
+  assert.equal(invokes.length, 0);
+  assert.equal(parse(await call('GET', '/queues/jobs')).queue.held, 1);
+
+  // A consumer arrives and gets it.
+  const worker = parse(await call('PUT', '/functions/worker', { body: { code: code(), queues: { consumers: [{ queue: 'jobs', maxRetries: 1 }] } } }));
+  assert.equal(worker.status, 200);
+  assert.deepEqual(worker.function.consumes, ['jobs']);
+  assert.equal(invokes.length, 1);
+  assert.equal(invokes[0].fn, 'lyrfn-worker');
+  assert.equal(invokes[0].event.lyrcloud, 'queue');
+  assert.deepEqual(invokes[0].event.messages.map((m) => [m.body, m.attempts]), [[{ order: 1 }, 1]]);
+  assert.equal(parse(await call('GET', '/queues/jobs')).queue.held, 0);
+
+  // Straight through.
+  await platform('shop', { op: 'queue.send', store: 'jobs', messages: [{ body: 'now', contentType: 'text' }] });
+  assert.equal(invokes.length, 2);
+
+  // Delayed: waits for a one-time schedule, which the platform function answers.
+  await platform('shop', { op: 'queue.send', store: 'jobs', messages: [{ body: 'later', contentType: 'text', delaySeconds: 30 }] });
+  assert.equal(invokes.length, 2);
+  const [scheduleName, schedule] = [...schedules.entries()].find(([n]) => n.startsWith('lyrq-'));
+  assert.ok(scheduleName);
+  assert.equal(schedule.ActionAfterCompletion, 'DELETE');
+  assert.match(schedule.ScheduleExpression, /^at\(/);
+  assert.equal(schedule.Target.Arn, process.env.PLATFORM_FUNCTION_ARN);
+  const input = JSON.parse(schedule.Target.Input);
+  assert.deepEqual(await platformHandler({ ...input, sig: 'forged' }), { ok: false });
+  assert.equal((await platformHandler(input)).released, 1);
+  assert.equal(invokes.length, 3);
+  assert.equal(invokes[2].event.messages[0].body, 'later');
+  assert.equal((await platformHandler(input)).released, 0, 'a batch is released once');
+
+  // Retries: only the consumer may ask; past maxRetries a message is dead.
+  const message = invokes[1].event.messages[0];
+  assert.equal((await platform('shop', { op: 'queue.retry', store: 'jobs', items: [{ message }] })).status, 403);
+  const again = await platform('worker', { op: 'queue.retry', store: 'jobs', items: [{ message, error: 'boom' }] });
+  assert.deepEqual(again.result, { retried: 1, dead: 0 });
+  assert.equal(invokes[3].event.messages[0].attempts, 2);
+  const dead = await platform('worker', { op: 'queue.retry', store: 'jobs', items: [{ message: invokes[3].event.messages[0], error: 'boom again' }] });
+  assert.deepEqual(dead.result, { retried: 0, dead: 1 });
+  const info = parse(await call('GET', '/queues/jobs'));
+  assert.equal(info.queue.dead, 1);
+  assert.equal(info.dead[0].error, 'boom again');
+  assert.equal(info.dead[0].body, 'now');
+
+  // Replay sends it again from attempt 1.
+  assert.equal(parse(await call('POST', '/queues/jobs/replay')).replayed, 1);
+  assert.equal(invokes.at(-1).event.messages[0].attempts, 1);
+  assert.equal(parse(await call('GET', '/queues/jobs')).queue.dead, 0);
+
+  // Sending from the API (CLI and dashboard).
+  const fromApi = parse(await call('POST', '/queues/jobs/messages', { body: { body: { hello: 'world' } } }));
+  assert.equal(fromApi.queued, 1);
+  assert.deepEqual(invokes.at(-1).event.messages[0].body, { hello: 'world' });
+
+  // Others can't see it; a second consumer is refused.
+  assert.equal(parse(await call('GET', '/queues/jobs', { user: 'u2' })).status, 404);
+  const other = parse(await call('PUT', '/functions/other', { body: { code: code(), queues: { consumers: ['jobs'] } } }));
+  assert.equal(other.status, 409);
+  assert.match(other.error, /already has a consumer, worker/);
+  assert.equal(lambdas.has('lyrfn-other'), false);
+  assert.equal(parse(await call('GET', '/functions/other')).status, 404);
+});
+
+test('queues: suspend holds messages until resume; delete frees the queue; monthly allowance', async () => {
+  await call('PUT', '/functions/shop', { body: { code: code(), queues: { producers: { JOBS: 'jobs' } } } });
+  await call('PUT', '/functions/worker', { body: { code: code(), queues: { consumers: ['jobs'] } } });
+  await call('POST', '/functions/worker/suspend');
+  await platform('shop', { op: 'queue.send', store: 'jobs', messages: [{ body: 1 }] });
+  assert.equal(invokes.length, 0);
+  assert.equal(parse(await call('GET', '/queues')).queues[0].paused, true);
+  await call('POST', '/functions/worker/resume');
+  assert.equal(invokes.length, 1);
+
+  assert.equal(parse(await call('DELETE', '/queues/jobs')).status, 409, 'still consumed');
+  await call('DELETE', '/functions/worker');
+  assert.equal(parse(await call('GET', '/queues')).queues[0].consumer, null);
+  // Deploying without the consumer also lets go of it.
+  await call('PUT', '/functions/worker', { body: { code: code(), queues: { consumers: ['jobs'] } } });
+  await call('PUT', '/functions/worker', { body: { code: code() } });
+  assert.equal(parse(await call('GET', '/queues')).queues[0].consumer, null);
+  assert.equal(parse(await call('DELETE', '/queues/jobs')).status, 200);
+  assert.equal(parse(await call('POST', '/queues/jobs/messages', { body: { body: 1 } })).status, 404);
+
+  // The Launch plan's monthly messages.
+  assert.equal(parse(await call('PUT', '/queues/mail')).status, 200);
+  const month = new Date().toISOString().slice(0, 7);
+  table('data').set(`qusage#u1|${month}`, { pk: 'qusage#u1', sk: month, messages: 100_000 });
+  const over = parse(await call('POST', '/queues/mail/messages', { body: { body: 1 } }));
+  assert.equal(over.status, 429);
+  assert.equal(parse(await call('GET', '/queues')).usage.messages, 100_000);
+
+  // At most 5 queues on Launch.
+  for (const n of ['a', 'b', 'c', 'd']) await call('PUT', `/queues/${n}`);
+  assert.equal(parse(await call('PUT', '/queues/e')).status, 403);
 });

@@ -125,6 +125,40 @@ export default {
 // $ lyrcloud db query shop-db "select count(*) from products"`,
   },
   {
+    slug: 'queues',
+    icon: '⇶',
+    name: 'Queues',
+    group: 'Developer platform',
+    tagline: 'Background jobs for Edge Functions, with nothing idle to pay for.',
+    summary: 'Send work from one function and process it in another: emails, webhooks, image resizing, imports. Retries with backoff, delayed jobs and a dead-letter list are built in, and a quiet queue costs nothing.',
+    features: [
+      ['Two lines to set up', 'Name a producer and a consumer in lyrcloud.json, then <code>await env.JOBS.send(body)</code>. No brokers, pollers or workers to run.'],
+      ['Retries with backoff', 'Throw from <code>queue()</code>, or call <code>message.retry()</code>, and the message comes back later. Delays double each time.'],
+      ['Dead-letter list', 'Messages that fail every retry are kept for 14 days. Inspect them and replay them from the dashboard or <code>lyrcloud queues replay</code>.'],
+      ['Delayed jobs', '<code>send(body, { delaySeconds: 3600 })</code> runs work up to 12 hours later: reminders, follow-ups, cleanups.'],
+      ['Nothing is lost', 'Messages sent before a consumer exists, or while it is suspended, wait for it. Delivery is at least once.'],
+      ['Works locally', '<code>lyrcloud dev</code> runs your queue handler in-process, with the same retries.'],
+      ['Included in every plan', 'Launch: 5 queues and 100k messages a month. Scale: 50 queues and 5M messages. Enterprise: 250 queues and 50M messages.'],
+    ],
+    code: `// lyrcloud.json:
+// "queues": { "producers": { "JOBS": "emails" },
+//             "consumers": [{ "queue": "emails", "maxRetries": 3, "retryDelay": 30 }] }
+export default {
+  async fetch(request, env) {
+    await env.JOBS.send({ to: 'ana@example.com', template: 'welcome' });
+    return new Response('Thanks for signing up!');
+  },
+  async queue(batch, env) {
+    for (const message of batch.messages) {
+      await sendEmail(message.body);   // throw to retry later
+    }
+  },
+};
+
+// $ lyrcloud queues dead emails
+// $ lyrcloud queues replay emails`,
+  },
+  {
     slug: 'zero-trust',
     icon: '🛡',
     name: 'Zero Trust Access',

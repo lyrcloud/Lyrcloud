@@ -2242,3 +2242,6 @@ section.panel > .db-create { justify-content: start; margin: 0 0 8px; }
 .db-stmt { margin: 16px 0 4px; font-size: 13px; color: var(--muted); font-weight: 500; }
 .db-error { white-space: pre-wrap; }
 @media (max-width: 720px) { .db-create { grid-template-columns: 1fr; } }
+
+/* Queues console */
+.q-code { text-align: left; margin: 12px auto; max-width: 640px; }
