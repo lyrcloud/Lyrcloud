@@ -19,6 +19,7 @@ import { createRealtimeConsole } from './realtime-console.js';
 import { createWorkflowsConsole } from './workflows-console.js';
 import { createImagesConsole } from './images-console.js';
 import { createBrowserConsole } from './browser-console.js';
+import { createChallengeConsole } from './challenge-console.js';
 
 const STORE_KEY = 'lyrcloud.dash.v1';
 const app = document.getElementById('app');
@@ -225,7 +226,7 @@ function bindCharts() {
 
 const icons = {
   home: '⌂', sites: '◎', workers: '{}', projects: '⇪', workspace: '⌨', settings: '⚙', overview: '▤', analytics: '📈',
-  databases: '⛁', queues: '⇶', email: '✉', vectors: '⌖', realtime: '⇄', workflows: '⤳', images: '▣', browser: '⧉', dns: '☍', ssl: '🔒', security: '🛡', caching: '⚡', add: '+', users: '👥', plans: '★', domains: '🌐', cloud: '☁', partners: '🤝',
+  databases: '⛁', queues: '⇶', email: '✉', vectors: '⌖', realtime: '⇄', workflows: '⤳', images: '▣', browser: '⧉', challenge: '✓', dns: '☍', ssl: '🔒', security: '🛡', caching: '⚡', add: '+', users: '👥', plans: '★', domains: '🌐', cloud: '☁', partners: '🤝',
 };
 
 const ROLE_LABELS = { superadmin: 'Super admin', admin: 'Admin', user: 'User' };
@@ -262,6 +263,7 @@ function sidebar(route) {
     ['#/workflows', 'Workflows', icons.workflows, route.view === 'workflows' || route.view === 'workflow'],
     ['#/images', 'Images', icons.images, route.view === 'images'],
     ['#/browser', 'Browser rendering', icons.browser, route.view === 'browser'],
+    ['#/challenge', 'Bot challenge', icons.challenge, route.view === 'challenge'],
     ['#/settings', 'Account settings', icons.settings, route.view === 'settings'],
   ];
   accountLinks.splice(3, 0, ['#/plans', 'Plans', icons.plans, route.view === 'plans']);
@@ -601,6 +603,9 @@ const views = {
   },
   browser() {
     return browserConsole.view();
+  },
+  challenge() {
+    return challengeConsole.view();
   },
 
   settings() {
@@ -4096,6 +4101,10 @@ const browserConsole = createBrowserConsole({
   api, base: FUNCTIONS_API_BASE, esc, pageHead, render: () => render(), toast,
   route: () => currentRoute || parseRoute(),
 });
+const challengeConsole = createChallengeConsole({
+  api, base: FUNCTIONS_API_BASE, esc, pageHead, render: () => render(), toast, confirmed, formatDate,
+  route: () => currentRoute || parseRoute(),
+});
 const imagesConsole = createImagesConsole({
   api, base: FUNCTIONS_API_BASE, esc, pageHead, render: () => render(), toast, confirmed, formatDate,
   route: () => currentRoute || parseRoute(),
@@ -4129,6 +4138,7 @@ function render() {
   workflowsConsole.afterRender(currentRoute);
   imagesConsole.afterRender(currentRoute);
   browserConsole.afterRender(currentRoute);
+  challengeConsole.afterRender(currentRoute);
   if (isCloudView(currentRoute.view)) cloudAfterRender(currentRoute);
   if (currentRoute.view === 'marketplace') marketplaceAfterRender(currentRoute);
   if (isAdminView() && profile && isStaff(profile.role)) {
@@ -4962,6 +4972,8 @@ Object.assign(clickActions, imagesConsole.clickActions);
 Object.assign(formActions, imagesConsole.formActions);
 Object.assign(clickActions, browserConsole.clickActions);
 Object.assign(formActions, browserConsole.formActions);
+Object.assign(clickActions, challengeConsole.clickActions);
+Object.assign(formActions, challengeConsole.formActions);
 Object.assign(changeActions, affiliateChangeActions);
 Object.assign(formActions, affiliateFormActions);
 

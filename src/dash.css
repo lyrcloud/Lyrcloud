@@ -2282,3 +2282,25 @@ section.panel > .db-create { justify-content: start; margin: 0 0 8px; }
 .br-preview img { display: block; max-width: 100%; }
 .br-pdf { width: 100%; height: 640px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
 .br-text { max-height: 480px; overflow: auto; }
+
+/* Bot challenge (#/challenge) */
+.ch-sites { display: grid; gap: 12px; margin-top: 12px; }
+.ch-site { border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; background: var(--panel-strong); }
+.ch-site-head { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; align-items: flex-start; }
+.ch-site h3 { margin: 0 0 6px; font-size: 1rem; }
+.ch-key { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.ch-key code { font-size: 0.85rem; padding: 3px 8px; border-radius: 6px; background: rgba(124, 58, 237, 0.08); word-break: break-all; }
+.ch-meta { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin: 10px 0 0; }
+.ch-meta .pill { display: inline-block; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line); font-size: 0.78rem; }
+.ch-level { text-transform: capitalize; font-weight: 600; padding: 1px 8px; border-radius: 999px; font-size: 0.78rem; background: rgba(124, 58, 237, 0.12); color: var(--accent); }
+.ch-level.ch-low { background: rgba(16, 185, 129, 0.14); color: #047857; }
+.ch-level.ch-high { background: rgba(234, 88, 12, 0.14); color: #c2410c; }
+.ch-form { display: grid; gap: 10px; margin-top: 12px; }
+.ch-snippet { margin-top: 12px; display: grid; gap: 8px; }
+.ch-snippet pre { margin: 0; }
+.ch-secret { border: 1px solid rgba(16, 185, 129, 0.5); background: rgba(16, 185, 129, 0.08); }
+.ch-secret h2 { margin-top: 0; }
+.ch-empty { margin-top: 12px; padding: 18px; border: 1px dashed var(--line); border-radius: 12px; text-align: center; }
+.ch-steps { padding-left: 1.2em; display: grid; gap: 6px; }
+:root[data-theme="dark"] .ch-level.ch-low { color: #34d399; }
+:root[data-theme="dark"] .ch-level.ch-high { color: #fb923c; }

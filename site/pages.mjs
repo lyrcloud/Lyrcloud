@@ -39,7 +39,7 @@ const plans = [
     price: '$0',
     period: '/month',
     blurb: 'For prototypes, personal sites, and early product launches.',
-    items: ['Global CDN', 'Managed TLS', 'Unmetered DDoS protection', '5 edge functions with secrets and rollback', '2 cron triggers per function (every 5 min)', '1 serverless SQL database (0.5 GB)', '5 queues, 100k messages a month', 'Email from your domain: 3,000 a month', '2 vector indexes, 200k writes + queries a month', 'Realtime: 100 connections, 500k messages a month', '10 workflows, 20k steps a month', 'Images: 1,000 stored, 5k transforms a month', 'Browser rendering: 1 hour a month', 'Community support'],
+    items: ['Global CDN', 'Managed TLS', 'Unmetered DDoS protection', '5 edge functions with secrets and rollback', '2 cron triggers per function (every 5 min)', '1 serverless SQL database (0.5 GB)', '5 queues, 100k messages a month', 'Email from your domain: 3,000 a month', '2 vector indexes, 200k writes + queries a month', 'Realtime: 100 connections, 500k messages a month', '10 workflows, 20k steps a month', 'Images: 1,000 stored, 5k transforms a month', 'Browser rendering: 1 hour a month', 'Bot challenge: 3 sites, 100k checks a month', 'Community support'],
     cta: ['/sign-up/?plan=launch', 'Start for free'],
   },
   {
@@ -47,7 +47,7 @@ const plans = [
     price: '$29',
     period: '/month',
     blurb: 'For growing businesses that need deeper observability and controls.',
-    items: ['Everything in Launch', 'Managed WAF rulesets', 'Images: 100,000 stored, 100k transforms a month', 'Browser rendering: 20 hours a month', '50 edge functions, 10 cron triggers each (every minute)', '5 SQL databases, 5 GB, 3M DPU a month', '50 queues, 5M messages a month', '50,000 emails a month', '20 vector indexes, 5M writes + queries a month', 'Realtime: 5,000 connections, 10M messages a month', '100 workflows, 2M steps a month', 'Priority support'],
+    items: ['Everything in Launch', 'Managed WAF rulesets', 'Images: 100,000 stored, 100k transforms a month', 'Browser rendering: 20 hours a month', 'Bot challenge: 50 sites, 2M checks a month', '50 edge functions, 10 cron triggers each (every minute)', '5 SQL databases, 5 GB, 3M DPU a month', '50 queues, 5M messages a month', '50,000 emails a month', '20 vector indexes, 5M writes + queries a month', 'Realtime: 5,000 connections, 10M messages a month', '100 workflows, 2M steps a month', 'Priority support'],
     cta: ['/sign-up/?plan=scale', 'Choose Scale'],
     highlighted: true,
   },
@@ -55,7 +55,7 @@ const plans = [
     name: 'Enterprise',
     price: 'Custom',
     blurb: 'For mission-critical platforms with compliance and dedicated success needs.',
-    items: ['Everything in Scale', '250 queues, 50M messages a month', '500,000 emails a month', '100 vector indexes, 50M writes + queries a month', 'Realtime: 50,000 connections, 100M messages a month', '1,000 workflows, 20M steps a month', 'Images: 1M stored, 1M transforms a month', 'Browser rendering: 200 hours a month', 'Private edge networking', '100% uptime SLA', 'Bot management', 'Dedicated onboarding'],
+    items: ['Everything in Scale', '250 queues, 50M messages a month', '500,000 emails a month', '100 vector indexes, 50M writes + queries a month', 'Realtime: 50,000 connections, 100M messages a month', '1,000 workflows, 20M steps a month', 'Images: 1M stored, 1M transforms a month', 'Browser rendering: 200 hours a month', 'Bot challenge: 500 sites, 20M checks a month', 'Private edge networking', '100% uptime SLA', 'Bot management', 'Dedicated onboarding'],
     cta: ['/contact/', 'Contact sales'],
   },
 ];
@@ -88,7 +88,7 @@ const home = {
     <main>
       <section id="top" class="hero section-grid">
         <div class="hero-copy">
-          <a class="eyebrow announce" href="/products/browser/"><span class="announce-tag">New</span> Browser Rendering: screenshots, PDFs and scraping from a headless Chrome, plus image resizing <span aria-hidden="true">→</span></a>
+          <a class="eyebrow announce" href="/products/challenge/"><span class="announce-tag">New</span> Bot Challenge: a privacy-first CAPTCHA alternative, plus headless Chrome rendering <span aria-hidden="true">→</span></a>
           <h1>Build, secure, and scale on <span class="text-gradient">one cloud</span>.</h1>
           <p class="hero-lede">Lyrcloud brings application delivery, edge compute, Zero Trust access, and AI workflow hosting into a single, elegant control plane for modern teams.</p>
           <div class="cta-row">
@@ -261,6 +261,24 @@ ${ctaBand()}
     </main>`,
 };
 
+// The live widget on the Bot Challenge page (a demo site limited to lyrcloud.com and localhost).
+const challengeDemo = (sitekey) => `
+      <section class="section">
+        <div class="section-heading compact"><span class="eyebrow">Live</span><h2>Try it</h2><p>This is the real widget. It solves its puzzle as soon as it is on screen; press it to start again.</p></div>
+        <div class="challenge-demo glass-card">
+          <form class="challenge-demo-form" onsubmit="return false">
+            <label>Email<input type="email" placeholder="you@example.com" autocomplete="off" /></label>
+            <div class="lyr-challenge" data-sitekey="${sitekey}" data-callback="lyrChallengeDemoDone" data-expired-callback="lyrChallengeDemoReset"></div>
+            <p class="challenge-demo-token" aria-live="polite">Your token will appear here, ready for your server to check.</p>
+          </form>
+        </div>
+        <script>
+          function lyrChallengeDemoDone(token) { document.querySelector('.challenge-demo-token').textContent = 'Token: ' + token.slice(0, 40) + '… (' + token.length + ' characters)'; }
+          function lyrChallengeDemoReset() { document.querySelector('.challenge-demo-token').textContent = 'Token expired. It will be solved again.'; }
+        </script>
+        <script src="/challenge.js" async defer></script>
+      </section>`;
+
 const productPages = products.filter((product) => !product.href).map((product) => ({
   route: `/products/${product.slug}/`,
   title: product.name,
@@ -300,6 +318,7 @@ const productPages = products.filter((product) => !product.href).map((product) =
         </div>
       </section>
 
+${product.demo ? challengeDemo(product.demo) : ''}
       <section class="section">
         <div class="section-heading compact"><h2>Works with the rest of Lyrcloud</h2></div>
         <div class="card-grid three">${products.filter((other) => other.slug !== product.slug).slice(0, 3).map(productCard).join('')}
@@ -375,6 +394,7 @@ const cliCommands = [
   ['lyrcloud workflows [list]|runs|start|status|event|terminate|resume|delete', 'Durable workflows: start instances, see every step, and send the events they wait for.'],
   ['lyrcloud images [list]|upload|show|url|private|public|delete', 'Images: upload a file or URL, get a link at any size, and make images private.'],
   ['lyrcloud browser [status]|screenshot|pdf|html|scrape', 'A headless Chrome: save a screenshot or PDF of a URL or HTML file, print rendered HTML, or scrape with CSS selectors.'],
+  ['lyrcloud challenge [list]|create|update|rotate|snippet|verify|delete', 'Bot challenge sites for your forms: make a sitekey and secret, change hosts or difficulty, rotate the secret, print the snippet or check a token.'],
   ['lyrcloud tokens list|create|revoke', 'Deploy tokens for CI: set one as <code>LYRCLOUD_TOKEN</code> and <code>lyrcloud deploy</code> runs without a sign-in.'],
   ['lyrcloud whoami / logout', 'Show who you’re signed in as, or sign out on this computer.'],
   ['lyrcloud kv list|get|put|delete <ns>', 'Read and write a KV namespace your functions use.'],
@@ -728,6 +748,31 @@ const { prices } = await env.BROWSER.scrape({ url, selectors: { prices: '.price'
         </div>
       </section>
 
+      <section id="challenge" class="section">
+        <div class="section-heading compact">
+          <span class="eyebrow">Bot challenge</span>
+          <h2>A privacy-first “I’m human” check for your forms</h2>
+          <p>Make a site with <code class="inline">lyrcloud challenge create --hosts shop.example.com</code> or in the <a href="/dash/#/challenge">dashboard</a>. You get a public sitekey for the page and a secret for your server (shown once). The widget asks the edge for a signed puzzle, the browser solves it (about a second on a phone, harder for automated browsers), and the form posts the answer as <code class="inline">lyr-challenge-response</code>. Check it once, within 10 minutes: <code class="inline">env.CHALLENGE.verify(token)</code> in a function with <code class="inline">"challenge": "CHALLENGE"</code> in <code class="inline">lyrcloud.json</code>, or <code class="inline">POST https://d2h5lrq5vx7ndf.cloudfront.net/v1/verify</code> with <code class="inline">secret</code> and <code class="inline">response</code> (form or JSON) from any server. Widget options: <code class="inline">data-theme</code> (auto, light, dark), <code class="inline">data-size</code> (normal, compact, invisible), <code class="inline">data-start</code> (auto, focus, click), <code class="inline">data-callback</code>, <code class="inline">data-expired-callback</code>, <code class="inline">data-error-callback</code>; or <code class="inline">LyrChallenge.render(el, { sitekey })</code>, <code class="inline">.execute()</code>, <code class="inline">.reset()</code>. Past the plan, $0.05 per 1,000 checks from credit; with no credit left, checks answer <code class="inline">quota-exceeded</code>.</p>
+        </div>
+        <div class="section-grid">
+          <pre class="snippet"><code>${escape(`<script src="https://www.lyrcloud.com/challenge.js" async defer></script>
+<form method="post" action="/signup">
+  <input name="email" type="email" required />
+  <div class="lyr-challenge" data-sitekey="lc_…"></div>
+  <button type="submit">Sign up</button>
+</form>`)}</code></pre>
+          <pre class="snippet"><code>${escape(`// In a Lyrcloud function
+const form = await request.formData();
+const check = await env.CHALLENGE.verify(form.get('lyr-challenge-response'));
+// -> { success: true, hostname: 'shop.example.com',
+//      challenge_ts: '…', 'error-codes': [] }
+if (!check.success) return new Response('Please try again', { status: 400 });
+
+// Error codes: missing-input-response, invalid-input-response,
+// timeout-or-duplicate, invalid-input-secret, quota-exceeded`)}</code></pre>
+        </div>
+      </section>
+
       <section id="realtime" class="section">
         <div class="section-heading compact">
           <span class="eyebrow">Realtime</span>
@@ -907,6 +952,7 @@ const comparison = [
   ['Managed WAF rulesets', '—', '✓', '✓'],
   ['Images stored (transforms a month)', '1,000 (5k)', '100,000 (100k)', '1M (1M)'],
   ['Browser rendering (hours a month)', '1', '20', '200'],
+  ['Bot challenge sites (checks a month)', '3 (100k)', '50 (2M)', '500 (20M)'],
   ['Bot management', '—', 'Basic', 'Advanced'],
   ['Zero Trust seats', '5', '50', 'Unlimited'],
   ['Vector indexes (writes + queries a month)', '2 (200k)', '20 (5M)', '100 (50M)'],

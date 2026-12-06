@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ApiError, api } from '../lib/api.mjs';
 import { AuthError, browserLogin, decodeJwt, passwordLogin, revoke } from '../lib/auth.mjs';
-import { credentialsPath, deleteCredentials, DOCS_URL, FUNCTIONS_DOMAIN, LYR_SETUP_URL, readCredentials } from '../lib/config.mjs';
+import { CHALLENGE_URL, credentialsPath, deleteCredentials, DOCS_URL, FUNCTIONS_DOMAIN, LYR_SETUP_URL, readCredentials } from '../lib/config.mjs';
 import { CONFIG_FILE, collectFiles, loadProject, nameError, ProjectError, projectSize } from '../lib/project.mjs';
 import { ask, bold, cyan, dim, fail, formatBytes, green, ok, red, relativeTime, table, warn, yellow } from '../lib/ui.mjs';
 import { createZip } from '../lib/zip.mjs';
@@ -100,6 +100,15 @@ ${bold('Browser')} ${dim('(headless Chrome: screenshots, PDFs, scraping)')}
   browser html <url>               The page's HTML after its scripts ran
   browser scrape <url> <name=css…> Text and links matching CSS selectors, as JSON
 
+${bold('Challenge')} ${dim('(a privacy-first "I\'m human" check for your forms)')}
+  challenge                        Your sites, their keys and this month's verifications
+  challenge create [--name Shop] [--hosts a.com,b.com] [--difficulty low|normal|high]   Prints the secret once
+  challenge update <sitekey> [--name] [--hosts] [--difficulty]   Change a site; puzzles follow within minutes
+  challenge rotate <sitekey>       A new secret (the old one stops working at once)
+  challenge snippet <sitekey>      The HTML to paste into your form
+  challenge verify <token>         Check a token from your own site (no secret needed while signed in)
+  challenge delete <sitekey> [--yes]
+
 ${bold('Email')} ${dim('(send from your domain)')}
   email list                       Sending domains, this month's emails and any pause
   email add <domain>               Add a sending domain and print the DNS records that prove it
@@ -149,7 +158,7 @@ function parseArgs(argv) {
   const positional = [];
   const flags = {};
   const aliases = { f: 'follow', y: 'yes', p: 'port', h: 'help', v: 'version', n: 'name', o: 'out' };
-  const valued = new Set(['port', 'since', 'name', 'prefix', 'ttl', 'file', 'out', 'type', 'system', 'max-tokens', 'month', 'path', 'range', 'message', 'label', 'delay', 'from', 'to', 'subject', 'text', 'html', 'cc', 'reply-to', 'dimensions', 'metric', 'model', 'top-k', 'filter', 'metadata', 'id', 'user', 'channels', 'params', 'payload', 'limit', 'expires', 'width', 'height', 'format', 'wait', 'selector', 'output']);
+  const valued = new Set(['port', 'since', 'name', 'prefix', 'ttl', 'file', 'out', 'type', 'system', 'max-tokens', 'month', 'path', 'range', 'message', 'label', 'delay', 'from', 'to', 'subject', 'text', 'html', 'cc', 'reply-to', 'dimensions', 'metric', 'model', 'top-k', 'filter', 'metadata', 'id', 'user', 'channels', 'params', 'payload', 'limit', 'expires', 'width', 'height', 'format', 'wait', 'selector', 'output', 'hosts', 'difficulty']);
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--') {
@@ -334,7 +343,7 @@ async function deploy(_, flags) {
   }
   console.log(dim(`Uploading ${files.length} file${files.length === 1 ? '' : 's'} (${formatBytes(projectSize(files))}, ${formatBytes(zip.length)} zipped)…`));
   const started = Date.now();
-  const { function: fn } = await api('PUT', `/functions/${name}`, { body: { code: zip.toString('base64'), main: config.main, vars: config.vars || {}, kv: config.kv, buckets: config.buckets, ai: config.ai, databases: config.databases, queues: config.queues, email: config.email, vectors: config.vectors, realtime: config.realtime, workflows: config.workflows, images: config.images, browser: config.browser, access: config.access, security: config.security, assets: config.assets, crons: config.crons, message: typeof flags.message === 'string' ? flags.message : undefined } });
+  const { function: fn } = await api('PUT', `/functions/${name}`, { body: { code: zip.toString('base64'), main: config.main, vars: config.vars || {}, kv: config.kv, buckets: config.buckets, ai: config.ai, databases: config.databases, queues: config.queues, email: config.email, vectors: config.vectors, realtime: config.realtime, workflows: config.workflows, images: config.images, browser: config.browser, challenge: config.challenge, access: config.access, security: config.security, assets: config.assets, crons: config.crons, message: typeof flags.message === 'string' ? flags.message : undefined } });
   ok(`Deployed ${bold(name)} ${dim(`in ${((Date.now() - started) / 1000).toFixed(1)}s`)}`);
   console.log(`  ${cyan(fn.url)}`);
   if (fn.access) {
@@ -1407,7 +1416,85 @@ async function browserCommand([action, target, ...rest], flags) {
   ok(`Saved ${bold(file)} (${formatBytes(bytes.length)}). ${took}`);
 }
 
-const COMMANDS = { login, logout, whoami, init, dev, deploy, list, ls: list, logs, tail: logs, delete: remove, rm: remove, storage, kv: kvCommand, bucket: bucketCommand, buckets: bucketCommand, ai: aiCommand, access: accessCommand, security: securityCommand, cache: cacheCommand, status, info: status, secrets: secretsCommand, secret: secretsCommand, releases: releasesCommand, rollback: rollbackCommand, suspend: suspendCommand, resume: resumeCommand, metrics: metricsCommand, tokens: tokensCommand, token: tokensCommand, db: dbCommand, database: dbCommand, databases: dbCommand, queues: queuesCommand, queue: queuesCommand, email: emailCommand, mail: emailCommand, vectors: vectorsCommand, vector: vectorsCommand, realtime: realtimeCommand, rt: realtimeCommand, workflows: workflowsCommand, workflow: workflowsCommand, wf: workflowsCommand, images: imagesCommand, image: imagesCommand, img: imagesCommand, browser: browserCommand, render: browserCommand };
+const CHALLENGE_SCRIPT = 'https://www.lyrcloud.com/challenge.js';
+function challengeSnippet(sitekey) {
+  return `<script src="${CHALLENGE_SCRIPT}" async defer></script>\n<form method="post" action="/signup">\n  <!-- … your fields … -->\n  <div class="lyr-challenge" data-sitekey="${sitekey}"></div>\n  <button type="submit">Sign up</button>\n</form>`;
+}
+function challengeBody(flags) {
+  const body = {};
+  if (typeof flags.name === 'string') body.name = flags.name;
+  if (typeof flags.difficulty === 'string') body.difficulty = flags.difficulty;
+  if (typeof flags.hosts === 'string') body.hosts = flags.hosts.split(',').map((h) => h.trim()).filter(Boolean);
+  return body;
+}
+
+async function challengeCommand([action, target], flags) {
+  const site = (key) => `/challenge/sites/${encodeURIComponent(need(key, `challenge ${action} <sitekey>`))}`;
+  const showSecret = (secret) => {
+    console.log(`  Secret   ${bold(secret)}`);
+    console.log(dim('  Shown once. Keep it on your server (lyrcloud secrets set CHALLENGE_SECRET) and never in the page.'));
+  };
+  if (!action || action === 'list' || action === 'ls' || action === 'status') {
+    const { sites, usage, plan } = await api('GET', '/challenge');
+    console.log(`${usage.month}: ${bold(compactNumber(usage.verifications))} of ${compactNumber(usage.limits.verifications)} verifications on the ${plan} plan · ${compactNumber(usage.failed)} failed${usage.chargedCents ? ` · ${money(usage.chargedCents)} from credit` : ''} · ${sites.length} of ${usage.limits.sites} sites`);
+    if (!sites.length) {
+      console.log(dim(`No sites yet. Make one: ${bold('lyrcloud challenge create --name Shop --hosts shop.example.com')}`));
+      return;
+    }
+    for (const s of sites) console.log(`  ${bold(s.sitekey)}  ${s.name}  ${dim(`${s.difficulty} · ${s.hosts.length ? s.hosts.join(', ') : 'any host'}`)}`);
+    return;
+  }
+  if (action === 'create' || action === 'new' || action === 'add') {
+    const { site: made, secret } = await api('POST', '/challenge/sites', { body: challengeBody(flags) });
+    ok(`Made ${bold(made.name)} (${made.difficulty}${made.hosts.length ? `, ${made.hosts.join(', ')}` : ', any host'}).`);
+    console.log(`  Sitekey  ${bold(made.sitekey)}  ${dim('(public: it goes in the page)')}`);
+    showSecret(secret);
+    console.log(`\n${challengeSnippet(made.sitekey)}\n`);
+    console.log(dim(`A new site answers puzzles within a couple of minutes. On submit, check the token server-side with env.CHALLENGE.verify(token) or POST ${CHALLENGE_URL}/v1/verify (secret + response).`));
+    return;
+  }
+  if (action === 'update' || action === 'set') {
+    const body = challengeBody(flags);
+    if (!Object.keys(body).length) throw new UsageError('Give --name, --hosts or --difficulty to change.');
+    const { site: next } = await api('POST', site(target), { body });
+    ok(`Updated ${bold(next.name)}: ${next.difficulty}, ${next.hosts.length ? next.hosts.join(', ') : 'any host'}.`);
+    return;
+  }
+  if (action === 'rotate' || action === 'rotate-secret') {
+    const { secret } = await api('POST', `${site(target)}/rotate-secret`);
+    ok(`New secret for ${bold(target)}. The old one no longer works.`);
+    showSecret(secret);
+    return;
+  }
+  if (action === 'snippet' || action === 'embed') {
+    need(target, 'challenge snippet <sitekey>');
+    console.log(challengeSnippet(target));
+    return;
+  }
+  if (action === 'verify' || action === 'check') {
+    const out = await api('POST', '/challenge/verify', { body: { response: need(target, 'challenge verify <token>') } });
+    console.log(JSON.stringify(out, null, 2));
+    if (!out.success) process.exitCode = 1;
+    return;
+  }
+  if (action === 'delete' || action === 'rm' || action === 'remove') {
+    const path = site(target);
+    if (!flags.yes) {
+      if (!process.stdin.isTTY) throw new UsageError(`Add --yes to delete ${target} without a prompt.`);
+      const answer = await ask(`Delete the challenge site ${bold(target)}? Forms using it stop passing. Type the sitekey to confirm: `);
+      if (answer !== target) {
+        console.log('Nothing deleted.');
+        return;
+      }
+    }
+    await api('DELETE', path);
+    ok(`Deleted ${bold(target)}.`);
+    return;
+  }
+  throw new UsageError('Usage: lyrcloud challenge [list]|create|update|rotate|snippet|verify|delete');
+}
+
+const COMMANDS = { login, logout, whoami, init, dev, deploy, list, ls: list, logs, tail: logs, delete: remove, rm: remove, storage, kv: kvCommand, bucket: bucketCommand, buckets: bucketCommand, ai: aiCommand, access: accessCommand, security: securityCommand, cache: cacheCommand, status, info: status, secrets: secretsCommand, secret: secretsCommand, releases: releasesCommand, rollback: rollbackCommand, suspend: suspendCommand, resume: resumeCommand, metrics: metricsCommand, tokens: tokensCommand, token: tokensCommand, db: dbCommand, database: dbCommand, databases: dbCommand, queues: queuesCommand, queue: queuesCommand, email: emailCommand, mail: emailCommand, vectors: vectorsCommand, vector: vectorsCommand, realtime: realtimeCommand, rt: realtimeCommand, workflows: workflowsCommand, workflow: workflowsCommand, wf: workflowsCommand, images: imagesCommand, image: imagesCommand, img: imagesCommand, browser: browserCommand, render: browserCommand, challenge: challengeCommand, captcha: challengeCommand };
 
 // ---------------------------------------------------------------- main
 

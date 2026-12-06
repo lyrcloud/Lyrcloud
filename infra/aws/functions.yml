@@ -9,6 +9,9 @@ Parameters:
   ArtifactsBucketName:
     Type: String
     Default: lyrcloud-deploy-artifacts
+  ChallengeEdgeCode:
+    Type: String
+    Description: The challenge CDN's CloudFront Function (api/functions/challenge-edge.js), passed in by deploy-functions.sh.
   BrowserCodeS3Key:
     Type: String
     Description: The browser Lambda's zip (browser-handler bundled, with puppeteer-core and @sparticuz/chromium for x86_64).
@@ -258,6 +261,8 @@ Resources:
           IMAGES_FUNCTION: lyrcloud-images
           BROWSER_FUNCTION: lyrcloud-browser
           BROWSER_GLOBAL_CAP: !Ref BrowserGlobalCap
+          CHALLENGE_KVS_ARN: !GetAtt ChallengeKvs.Arn
+          CHALLENGE_URL: !Sub 'https://${ChallengeDistribution.DomainName}'
       Code:
         S3Bucket: !Ref ArtifactsBucketName
         S3Key: !Ref LambdaCodeS3Key
@@ -439,6 +444,10 @@ Resources:
               - Effect: Allow
                 Action: cloudfront:CreateInvalidation
                 Resource: !Sub 'arn:aws:cloudfront::${AWS::AccountId}:distribution/${ImagesDistribution}'
+              # Challenge: copy site settings to the edge's KeyValueStore.
+              - Effect: Allow
+                Action: [cloudfront-keyvaluestore:DescribeKeyValueStore, cloudfront-keyvaluestore:GetKey, cloudfront-keyvaluestore:PutKey, cloudfront-keyvaluestore:DeleteKey]
+                Resource: !GetAtt ChallengeKvs.Arn
               # Realtime: /realtime/publish and /realtime/disconnect.
               - Effect: Allow
                 Action: execute-api:ManageConnections
@@ -455,6 +464,54 @@ Resources:
     Type: AWS::S3Vectors::VectorBucket
     Properties:
       VectorBucketName: !Sub 'lyrcloud-vectors-${AWS::AccountId}'
+
+  # ---------------------------------------------------------------- challenge (bot checks for forms)
+
+  # Site settings ("s:<sitekey>") and the signing key ("__key"), written by the API, read at the edge.
+  ChallengeKvs:
+    Type: AWS::CloudFront::KeyValueStore
+    Properties:
+      Name: !Sub 'lyrcloud-challenge-${AWS::AccountId}'
+      Comment: Lyrcloud Challenge site settings
+
+  # Issues puzzles (GET /v1/new) without any Lambda; passes /v1/verify through to the API.
+  ChallengeEdgeFunction:
+    Type: AWS::CloudFront::Function
+    Properties:
+      Name: !Sub 'lyrcloud-challenge-${AWS::AccountId}'
+      AutoPublish: true
+      FunctionCode: !Ref ChallengeEdgeCode
+      FunctionConfig:
+        Comment: Lyrcloud Challenge puzzles
+        Runtime: cloudfront-js-2.0
+        KeyValueStoreAssociations:
+          - KeyValueStoreARN: !GetAtt ChallengeKvs.Arn
+
+  ChallengeDistribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Comment: Lyrcloud Challenge
+        Enabled: true
+        HttpVersion: http2and3
+        IPV6Enabled: true
+        PriceClass: PriceClass_100
+        Origins:
+          - Id: api
+            DomainName: !Sub '${ControlApi}.execute-api.${AWS::Region}.amazonaws.com'
+            OriginPath: /challenge
+            CustomOriginConfig: { OriginProtocolPolicy: https-only, OriginSSLProtocols: [TLSv1.2] }
+        DefaultCacheBehavior:
+          TargetOriginId: api
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD, OPTIONS, PUT, POST, PATCH, DELETE]
+          CachedMethods: [GET, HEAD]
+          Compress: true
+          CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad # Managed-CachingDisabled
+          OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac # Managed-AllViewerExceptHostHeader
+          FunctionAssociations:
+            - EventType: viewer-request
+              FunctionARN: !GetAtt ChallengeEdgeFunction.FunctionMetadata.FunctionARN
 
   # ---------------------------------------------------------------- browser rendering
 
@@ -885,6 +942,8 @@ Resources:
           IMAGES_FUNCTION: lyrcloud-images
           BROWSER_FUNCTION: lyrcloud-browser
           BROWSER_GLOBAL_CAP: !Ref BrowserGlobalCap
+          CHALLENGE_KVS_ARN: !GetAtt ChallengeKvs.Arn
+          CHALLENGE_URL: !Sub 'https://${ChallengeDistribution.DomainName}'
       Code:
         S3Bucket: !Ref ArtifactsBucketName
         S3Key: !Ref LambdaCodeS3Key
@@ -1067,6 +1126,21 @@ Resources:
   BrowserPostRoute:
     Type: AWS::ApiGatewayV2::Route
     Properties: { ApiId: !Ref ControlApi, RouteKey: 'POST /browser/{proxy+}', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
+  ChallengeVerifyRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref ControlApi, RouteKey: 'POST /challenge/v1/verify', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: NONE }
+  ChallengeGetRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref ControlApi, RouteKey: 'GET /challenge', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
+  ChallengeGetAnyRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref ControlApi, RouteKey: 'GET /challenge/{proxy+}', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
+  ChallengePostRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref ControlApi, RouteKey: 'POST /challenge/{proxy+}', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
+  ChallengeDeleteRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref ControlApi, RouteKey: 'DELETE /challenge/{proxy+}', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
   AdminRoute:
     Type: AWS::ApiGatewayV2::Route
     Properties: { ApiId: !Ref ControlApi, RouteKey: 'GET /admin/{proxy+}', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
@@ -1254,3 +1328,5 @@ Outputs:
     Value: !Sub 'https://${ImagesDistribution.DomainName}'
   ImagesDistributionId:
     Value: !Ref ImagesDistribution
+  ChallengeUrl:
+    Value: !Sub 'https://${ChallengeDistribution.DomainName}'

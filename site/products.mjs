@@ -358,6 +358,42 @@ export default {
 // $ lyrcloud browser scrape https://example.com title=h1 links=a`,
   },
   {
+    slug: 'challenge',
+    icon: '✓',
+    name: 'Bot Challenge',
+    group: 'Security',
+    tagline: 'Stop bots, not people.',
+    summary: 'A privacy-first “I’m human” check for sign-up, login, checkout and contact forms. No pictures to pick and no cookies: the visitor’s browser quietly solves a small puzzle while they type, and your server checks the answer once. A drop-in alternative to CAPTCHAs, with 100,000 checks a month on the free plan.',
+    demo: 'lc_zoV0Cd7CBqzpvh-P9M3T',
+    features: [
+      ['No puzzles for people', 'The widget works in the background, usually finished before the visitor reaches the submit button. Most people only see a green tick.'],
+      ['Harder for bots', 'Each answer costs real computing time, so mass sign-ups and credential stuffing get slow and expensive. Automated browsers get harder puzzles.'],
+      ['Private by design', 'No cookies, no tracking, no fingerprinting and nothing sold. Puzzles are issued at the edge in milliseconds.'],
+      ['Locked to your sites', 'Each sitekey only works on the hosts you list, and each answer passes once, within 10 minutes. Secrets can be rotated at any time.'],
+      ['Easy to check', '<code>env.CHALLENGE.verify(token)</code> in a function, or one POST from any server with your secret. Drop-in shape for code written for other CAPTCHAs.'],
+      ['Included in every plan', 'Launch: 3 sites, 100,000 checks a month. Scale: 50 sites, 2 million. Enterprise: 500 sites, 20 million. Past that, $0.05 per 1,000 from credit.'],
+    ],
+    code: `<!-- In your form -->
+<script async
+  src="https://www.lyrcloud.com/challenge.js">
+</script>
+<form method="post">
+  <input name="email" type="email" />
+  <div class="lyr-challenge"
+       data-sitekey="lc_…"></div>
+  <button>Sign up</button>
+</form>
+
+// On your server
+const form = await request.formData();
+const token = form.get(
+  'lyr-challenge-response');
+const { success } =
+  await env.CHALLENGE.verify(token);
+
+// $ lyrcloud challenge create`,
+  },
+  {
     slug: 'zero-trust',
     icon: '🛡',
     name: 'Zero Trust Access',

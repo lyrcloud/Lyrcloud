@@ -2938,3 +2938,10 @@ nav a, .nav-dropdown > a, .header-actions > * { white-space: nowrap; }
   .site-header.nav-open .mega-grid { grid-template-columns: 1fr; }
   .site-header.nav-open .mega-item small { font-size: 0.8rem; }
 }
+
+/* Bot Challenge product page: the live widget demo */
+.challenge-demo { max-width: 460px; margin: 0 auto; padding: 24px; border-radius: 18px; }
+.challenge-demo-form { display: grid; gap: 14px; }
+.challenge-demo-form label { display: grid; gap: 6px; font-weight: 600; font-size: 0.9rem; }
+.challenge-demo-form input { padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel-strong); color: inherit; font: inherit; }
+.challenge-demo-token { margin: 0; font-size: 0.82rem; color: var(--muted); word-break: break-all; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }

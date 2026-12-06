@@ -92,6 +92,13 @@
 //   GET    /browser                      this month's browser time and renders, and the plan's allowance
 //   POST   /browser/screenshot|pdf|content|scrape   { url | html, ...options } -> { contentType, data | text | result }
 //
+// Challenge (challenge.mjs, challenge-service.mjs; puzzles issued at the edge by challenge-edge.js; also env.CHALLENGE):
+//   GET    /challenge                    your sites, the endpoint and this month's verifications
+//   POST   /challenge/sites              { name?, hosts?, difficulty? } -> { site, secret } (the secret is shown once)
+//   GET|POST|DELETE /challenge/sites/{sitekey}   one site / { name?, hosts?, difficulty? } / delete it
+//   POST   /challenge/sites/{sitekey}/rotate-secret   a new secret; the old one stops working
+//   POST   /challenge/v1/verify          { secret, response } -> { success, error-codes } (no sign-in; the secret is the key)
+//
 // Lyrcloud Access (access.mjs):
 //   POST /access/grant              { to } from www.lyrcloud.com/access/: checks the signed-in visitor
 //                                   against the function's allow-list, logs it, returns the ticket URL
@@ -182,7 +189,7 @@ import { cleanConsumers } from './queues.mjs';
 import { engine as dbEngine } from './db-lazy.mjs';
 import { labelError, MAX_TOKENS, newToken, parseToken, secretMatches, tokenKey, tokenMayCall, tokensPk } from './tokens.mjs';
 import { cleanSecurity } from './security.mjs';
-import { browser, images, performAny, platformSecret, realtime, vectors } from './platform.mjs';
+import { browser, challenge, images, performAny, platformSecret, realtime, vectors } from './platform.mjs';
 import { cleanBindings, perform, signToken, StorageError } from './storage.mjs';
 import { addZipEntry, listZip, ZipError } from './zip.mjs';
 
@@ -559,7 +566,7 @@ function checkUpload(body, who) {
   if (mainProblem) return error(400, mainProblem);
   const [vars, varsProblem] = cleanVars(body.vars);
   if (varsProblem) return error(400, varsProblem);
-  const [bindings, bindingsProblem] = cleanBindings({ kv: body.kv, buckets: body.buckets, ai: body.ai, databases: body.databases, queues: body.queues, email: body.email, vectors: body.vectors, realtime: body.realtime, workflows: body.workflows, images: body.images, browser: body.browser }, vars);
+  const [bindings, bindingsProblem] = cleanBindings({ kv: body.kv, buckets: body.buckets, ai: body.ai, databases: body.databases, queues: body.queues, email: body.email, vectors: body.vectors, realtime: body.realtime, workflows: body.workflows, images: body.images, browser: body.browser, challenge: body.challenge }, vars);
   if (bindingsProblem) return error(400, bindingsProblem);
   const [consumers, consumersProblem] = cleanConsumers(body.queues);
   if (consumersProblem) return error(400, consumersProblem);
@@ -1217,6 +1224,7 @@ export const handler = async (event) => {
   const path = event.requestContext?.http?.path || '';
   try {
     if (path.startsWith('/ci/')) return await ciRoutes(event, method, path);
+    if (path === '/challenge/v1/verify' && (method === 'POST' || method === 'GET')) return await challenge.verifyRoute(event);
     const who = await caller(event);
     if (!who) return error(401, 'Sign in again with `lyrcloud login`.');
     if (who.profile.disabled === true && who.role !== 'superadmin') return error(403, 'This account has been disabled.');
@@ -1232,6 +1240,7 @@ export const handler = async (event) => {
     if (path === '/workflows' || path.startsWith('/workflows/')) return await workflows.routes(event, method, path, who, { json, error, parseJson });
     if (path === '/images' || path.startsWith('/images/')) return await images.routes(event, method, path, who, { json, error, parseJson });
     if (path === '/browser' || path.startsWith('/browser/')) return await browser.routes(event, method, path, who, { json, error, parseJson });
+    if (path === '/challenge' || path.startsWith('/challenge/')) return await challenge.routes(event, method, path, who, { json, error, parseJson });
     if (path === '/access/grant' && method === 'POST') return await grantAccess(event, who);
     return error(404, 'not_found');
   } catch (err) {

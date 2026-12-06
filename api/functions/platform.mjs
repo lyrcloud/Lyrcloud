@@ -23,6 +23,8 @@ import { CloudFrontClient } from '@aws-sdk/client-cloudfront';
 import { createImageService } from './image-service.mjs';
 import { presign } from './image-lazy.mjs';
 import { createBrowserService } from './browser-service.mjs';
+import { createChallengeService } from './challenge-service.mjs';
+import { kvs as challengeKvs } from './challenge-lazy.mjs';
 import { ddb as storageDdb, perform, readToken, StorageError } from './storage.mjs';
 
 // Storage and AI operations for one owner; shared with the API's /storage and /ai routes.
@@ -35,6 +37,7 @@ export async function performAny(owner, request) {
   if (String(request.op).startsWith('realtime.')) return realtime.perform(owner, request);
   if (String(request.op).startsWith('images.')) return images.perform(owner, request);
   if (String(request.op).startsWith('browser.')) return browser.perform(owner, request);
+  if (String(request.op).startsWith('challenge.')) return challenge.perform(owner, request);
   return perform(owner, request);
 }
 
@@ -155,6 +158,17 @@ export const browser = createBrowserService({
   get functionName() { return process.env.BROWSER_FUNCTION; },
   get cap() { return Number(process.env.BROWSER_GLOBAL_CAP) || undefined; },
   planOf: (owner) => planOf(owner),
+});
+
+// Challenge (bot checks for forms): env.CHALLENGE.verify() in functions, the API's /challenge routes and the
+// public /challenge/v1/verify. Puzzles are issued at the edge (challenge-edge.js), not here.
+export const challenge = createChallengeService({
+  ddb: storageDdb, kvs: challengeKvs,
+  get dataTable() { return process.env.DATA_TABLE_NAME; },
+  get creditTable() { return process.env.CREDIT_TABLE_NAME; },
+  get kvsArn() { return process.env.CHALLENGE_KVS_ARN; },
+  get edgeUrl() { return process.env.CHALLENGE_URL; },
+  secret: () => platformSecret(), planOf: (owner) => planOf(owner),
 });
 
 // Workflows: env.SIGNUP in functions, the runtime's load/commit, and signed wake-ups from schedules.

@@ -11,6 +11,7 @@ export const CLIENT_ID = '5h78n6dkjbhq92423lscfllj6t';
 export const ACCOUNT_API_BASE = 'https://wcqz7ix4t7.execute-api.us-east-1.amazonaws.com'; // lyrcloud-account-api
 export const PROJECTS_API_BASE = 'https://projects-api.invalid'; // lyrcloud-projects (not deployed yet)
 export const FUNCTIONS_API_BASE = 'https://0mxmbgsbqd.execute-api.us-east-1.amazonaws.com'; // lyrcloud-functions
+export const CHALLENGE_URL = 'https://d2h5lrq5vx7ndf.cloudfront.net'; // lyrcloud-functions ChallengeUrl output
 export const DOMAINS_API_BASE = 'https://uqp5mc2gq0.execute-api.us-east-1.amazonaws.com'; // lyrcloud-domains
 export const CLOUD_API_BASE = 'https://8n5sq2324l.execute-api.us-east-1.amazonaws.com'; // lyrcloud-cloud
 export const VPN_API_BASE = 'https://pao6z13ebc.execute-api.us-east-1.amazonaws.com'; // lyrcloud-vpn (not deployed yet)

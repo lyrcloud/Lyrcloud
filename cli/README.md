@@ -301,6 +301,35 @@ Every call takes `url` or `html`, plus `viewport`, `waitUntil`, `waitForSelector
 
 From a terminal: `lyrcloud browser screenshot https://example.com -o shot.png`, `lyrcloud browser pdf invoice.html`, `lyrcloud browser scrape https://example.com title=h1`. Launch includes 1 browser hour a month, Scale 20 and Enterprise 200, billed per second with at least one second per render. Past that, $0.30 an hour from Lyrcloud credit.
 
+## Bot challenge
+
+A privacy-first "I'm human" check for sign-up, login and contact forms, in place of a CAPTCHA. Visitors don't pick pictures: their browser solves a small proof-of-work puzzle (about a second on a phone, longer for bots and automation tools). No cookies and no tracking. Make a site:
+
+```sh
+lyrcloud challenge create --name Shop --hosts shop.example.com --difficulty normal
+```
+
+That prints a public **sitekey** and a **secret** (shown once). Put the widget in your form:
+
+```html
+<script src="https://www.lyrcloud.com/challenge.js" async defer></script>
+<form method="post" action="/signup">
+  <div class="lyr-challenge" data-sitekey="lc_…"></div>
+</form>
+```
+
+The form then posts `lyr-challenge-response`. Check it on your server before you trust the form. From a function, add `"challenge": "CHALLENGE"` to lyrcloud.json (no secret needed for your own sites):
+
+```js
+const form = await request.formData();
+const { success, hostname } = await env.CHALLENGE.verify(form.get('lyr-challenge-response'));
+if (!success) return new Response('Please try again', { status: 400 });
+```
+
+From any other server, `POST https://d2h5lrq5vx7ndf.cloudfront.net/v1/verify` with `secret` and `response` (form or JSON). It answers `{ success, error-codes, challenge_ts, hostname }`. Each token passes once, within 10 minutes. Widget options: `data-theme` (auto, light, dark), `data-size` (normal, compact, invisible), `data-start` (auto, focus, click) and `data-callback`, or `LyrChallenge.render(el, { sitekey })` from script.
+
+Launch includes 3 sites and 100,000 verifications a month, Scale 50 and 2 million, Enterprise 500 and 20 million. Past that, $0.05 per 1,000 from Lyrcloud credit.
+
 ## Deploying from CI
 
 Make a deploy token for one function and keep it as a CI secret:
@@ -345,6 +374,7 @@ A token can deploy, roll back, and read status, releases and logs of its functio
   "workflows": { "ORDERS": "orders" },
   "images": "IMAGES",
   "browser": "BROWSER",
+  "challenge": "CHALLENGE",
   "exclude": ["fixtures"]
 }
 ```
@@ -376,6 +406,7 @@ A token can deploy, roll back, and read status, releases and logs of its functio
 | `lyrcloud workflows [list]\|runs\|start\|status\|event\|terminate\|resume\|delete` | Durable multi-step workflows and their instances |
 | `lyrcloud images [list]\|upload\|show\|url\|private\|public\|delete` | Upload images and get links at any size |
 | `lyrcloud browser [status]\|screenshot\|pdf\|html\|scrape` | Screenshots, PDFs, rendered HTML and scraping from a headless Chrome |
+| `lyrcloud challenge [list]\|create\|update\|rotate\|snippet\|verify\|delete` | Bot challenge sites for your forms: keys, secrets and verifications |
 | `lyrcloud tokens list\|create\|revoke` | Deploy tokens for CI (`LYRCLOUD_TOKEN`) |
 
 ## .lyr addresses

@@ -7,6 +7,9 @@ import path from 'node:path';
 export const DEFAULT_API = 'https://0mxmbgsbqd.execute-api.us-east-1.amazonaws.com';
 export const API_URL = (process.env.LYRCLOUD_API_URL || DEFAULT_API).replace(/\/$/, '');
 
+// Lyrcloud Challenge: puzzles at the edge (GET /v1/new) and the public verify endpoint (POST /v1/verify).
+export const CHALLENGE_URL = 'https://d2h5lrq5vx7ndf.cloudfront.net';
+
 // The same Cognito app the website signs in with. Its allowed callbacks include
 // http://localhost:5173/callback.html and :5174, which `lyrcloud login` listens on.
 export const COGNITO_DOMAIN = 'lyrcloud-auth.auth.us-east-1.amazoncognito.com';

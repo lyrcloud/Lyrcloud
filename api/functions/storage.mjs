@@ -42,7 +42,7 @@ const BINDING_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 
 // lyrcloud.json "kv": { BINDING: "namespace" } and "buckets": { BINDING: "bucket" } ->
 // [{ binding, type, name }], or a problem. `vars` names can't be reused.
-export function cleanBindings({ kv, buckets, ai, databases, queues, email, vectors, realtime, workflows, images, browser } = {}, vars = {}) {
+export function cleanBindings({ kv, buckets, ai, databases, queues, email, vectors, realtime, workflows, images, browser, challenge } = {}, vars = {}) {
   const out = [];
   // "ai": "AI" puts the AI Gateway on env.AI.
   if (ai !== undefined && ai !== null) {
@@ -55,6 +55,12 @@ export function cleanBindings({ kv, buckets, ai, databases, queues, email, vecto
     if (typeof email !== 'string' || !BINDING_RE.test(email)) return [null, '"email" must be a binding name, such as "EMAIL".'];
     if (email in vars || out.some((item) => item.binding === email)) return [null, `${email} is used twice. Each binding and variable needs its own name.`];
     out.push({ binding: email, type: 'email', name: 'email' });
+  }
+  // "challenge": "CHALLENGE" puts Lyrcloud Challenge (env.CHALLENGE.verify(token)) on env.CHALLENGE.
+  if (challenge !== undefined && challenge !== null) {
+    if (typeof challenge !== 'string' || !BINDING_RE.test(challenge)) return [null, '"challenge" must be a binding name, such as "CHALLENGE".'];
+    if (challenge in vars || out.some((item) => item.binding === challenge)) return [null, `${challenge} is used twice. Each binding and variable needs its own name.`];
+    out.push({ binding: challenge, type: 'challenge', name: 'challenge' });
   }
   // "browser": "BROWSER" puts Lyrcloud Browser Rendering (screenshots, PDFs, HTML, scraping) on env.BROWSER.
   if (browser !== undefined && browser !== null) {

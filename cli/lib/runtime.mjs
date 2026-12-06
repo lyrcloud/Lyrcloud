@@ -420,6 +420,20 @@ export class Images {
   }
 }
 
+// env.CHALLENGE: Lyrcloud Challenge, the bot check for forms (lyrcloud.json "challenge": "CHALLENGE").
+//   const form = await request.formData();
+//   const check = await env.CHALLENGE.verify(form.get('lyr-challenge-response'))
+//     -> { success, 'error-codes': [], hostname, challenge_ts, sitekey }   (each token works once)
+export class Challenge {
+  #call;
+  constructor(call) {
+    this.#call = call;
+  }
+  verify(response) {
+    return this.#call({ op: 'challenge.verify', response: response == null ? '' : String(response) });
+  }
+}
+
 // env.BROWSER: Lyrcloud Browser Rendering (lyrcloud.json "browser": "BROWSER"), a headless Chrome.
 //   const png = await env.BROWSER.screenshot({ url: 'https://example.com', fullPage: true })   // -> Uint8Array
 //   const pdf = await env.BROWSER.pdf({ html: '<h1>Invoice</h1>', format: 'A4' })              // -> Uint8Array
@@ -498,7 +512,7 @@ export function makeEnv(vars, bindings, call, secrets = {}) {
   for (const { binding, type, name } of bindings || []) {
     env[binding] = type === 'kv' ? new KVNamespace(name, call) : type === 'ai' ? new AI(call) : type === 'db' ? new Database(name, call)
       : type === 'queue' ? new Queue(name, call) : type === 'email' ? new Email(call)
-      : type === 'vectors' ? new VectorIndex(name, call) : type === 'realtime' ? new Realtime(call) : type === 'images' ? new Images(call) : type === 'browser' ? new Browser(call)
+      : type === 'vectors' ? new VectorIndex(name, call) : type === 'realtime' ? new Realtime(call) : type === 'images' ? new Images(call) : type === 'browser' ? new Browser(call) : type === 'challenge' ? new Challenge(call)
       : type === 'workflow' ? new Workflow(name, call) : new Bucket(name, call);
   }
   return Object.freeze(env);
