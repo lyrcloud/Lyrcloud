@@ -5,6 +5,7 @@ export function fakeDdb() {
   const cond = (row, expr, values) => {
     if (!expr) return true;
     if (expr === 'attribute_not_exists(pk)') return !row;
+    if (expr === 'attribute_exists(pk)') return !!row;
     if (expr.startsWith('attribute_not_exists(images) OR')) return !row || row.images === undefined || row.images < values[':limit'];
     if (expr === 'cents >= :c') return (row?.cents || 0) >= values[':c'];
     throw new Error(`fake: ${expr}`);
@@ -24,7 +25,15 @@ export function fakeDdb() {
       if (kind === 'DeleteCommand') return rows.delete(id(input.TableName, input.Key)), {};
       if (kind === 'QueryCommand') {
         const pk = input.ExpressionAttributeValues[':pk'];
-        const items = [...rows.entries()].filter(([k]) => k.startsWith(`${input.TableName}|${pk}|`)).map(([, v]) => structuredClone(v)).sort((a, b) => a.sk.localeCompare(b.sk));
+        let items = [...rows.entries()].filter(([k]) => k.startsWith(`${input.TableName}|${pk}|`)).map(([, v]) => structuredClone(v)).sort((a, b) => a.sk.localeCompare(b.sk));
+        const values = input.ExpressionAttributeValues;
+        const names = input.ExpressionAttributeNames || {};
+        const range = /AND sk (>=|<=|>|<) (:\w+)/.exec(input.KeyConditionExpression || '');
+        if (range) items = items.filter((r) => ({ '>=': r.sk >= values[range[2]], '<=': r.sk <= values[range[2]], '>': r.sk > values[range[2]], '<': r.sk < values[range[2]] })[range[1]]);
+        // Simple filters only: "<attr> = :value" joined by AND.
+        for (const [, l, v] of (input.FilterExpression || '').matchAll(/([#\w]+) = (:\w+)/g)) items = items.filter((r) => r[names[l] || l] === values[v]);
+        if (input.ScanIndexForward === false) items.reverse();
+        if (input.Limit) items = items.slice(0, input.Limit);
         return { Items: items };
       }
       if (kind === 'UpdateCommand') {

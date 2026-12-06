@@ -2945,3 +2945,35 @@ nav a, .nav-dropdown > a, .header-actions > * { white-space: nowrap; }
 .challenge-demo-form label { display: grid; gap: 6px; font-weight: 600; font-size: 0.9rem; }
 .challenge-demo-form input { padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel-strong); color: inherit; font: inherit; }
 .challenge-demo-token { margin: 0; font-size: 0.82rem; color: var(--muted); word-break: break-all; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+
+/* Public status pages (/status/?p=<slug>) */
+.status-body { min-height: 100vh; }
+.status-page { max-width: 760px; margin: 0 auto; padding: 48px 20px 32px; display: grid; gap: 18px; }
+.status-top { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.status-title { margin: 0; font-size: clamp(1.7rem, 4vw, 2.3rem); }
+.status-overall { display: flex; gap: 12px; align-items: center; padding: 18px 20px; border-radius: 16px; font-size: 1.1rem; }
+.status-light { width: 14px; height: 14px; border-radius: 50%; background: #94a3b8; flex: none; }
+.status-overall.status-ok { border-color: rgba(22, 163, 74, 0.4); background: rgba(22, 163, 74, 0.08); }
+.status-overall.status-ok .status-light { background: #16a34a; box-shadow: 0 0 0 4px rgba(22, 163, 74, 0.2); }
+.status-overall.status-warn { border-color: rgba(234, 88, 12, 0.45); background: rgba(234, 88, 12, 0.08); }
+.status-overall.status-warn .status-light { background: #ea580c; }
+.status-overall.status-bad { border-color: rgba(220, 38, 38, 0.45); background: rgba(220, 38, 38, 0.08); }
+.status-overall.status-bad .status-light { background: #dc2626; }
+.status-list { padding: 6px 20px; border-radius: 16px; }
+.status-row { padding: 16px 0; display: grid; gap: 8px; }
+.status-row + .status-row { border-top: 1px solid var(--line); }
+.status-row-head { display: flex; justify-content: space-between; gap: 10px; align-items: center; }
+.status-pill { font-size: 0.78rem; font-weight: 600; padding: 2px 10px; border-radius: 999px; background: rgba(148, 163, 184, 0.2); }
+.status-pill.status-ok { background: rgba(22, 163, 74, 0.14); color: #15803d; }
+.status-pill.status-bad { background: rgba(220, 38, 38, 0.14); color: #b91c1c; }
+:root[data-theme="dark"] .status-pill.status-ok { color: #4ade80; }
+:root[data-theme="dark"] .status-pill.status-bad { color: #f87171; }
+.status-days { display: flex; gap: 3px; height: 34px; }
+.status-days i { flex: 1; border-radius: 3px; background: rgba(148, 163, 184, 0.3); }
+.status-days i.ok { background: #22c55e; }
+.status-days i.warn { background: #f59e0b; }
+.status-days i.bad { background: #ef4444; }
+.status-row-foot { display: flex; justify-content: space-between; }
+.status-incidents h2 { font-size: 1.1rem; margin: 6px 0 10px; }
+.status-incidents ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.status-foot { text-align: center; margin-top: 12px; }

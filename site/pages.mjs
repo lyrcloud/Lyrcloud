@@ -39,7 +39,7 @@ const plans = [
     price: '$0',
     period: '/month',
     blurb: 'For prototypes, personal sites, and early product launches.',
-    items: ['Global CDN', 'Managed TLS', 'Unmetered DDoS protection', '5 edge functions with secrets and rollback', '2 cron triggers per function (every 5 min)', '1 serverless SQL database (0.5 GB)', '5 queues, 100k messages a month', 'Email from your domain: 3,000 a month', '2 vector indexes, 200k writes + queries a month', 'Realtime: 100 connections, 500k messages a month', '10 workflows, 20k steps a month', 'Images: 1,000 stored, 5k transforms a month', 'Browser rendering: 1 hour a month', 'Bot challenge: 3 sites, 100k checks a month', 'Community support'],
+    items: ['Global CDN', 'Managed TLS', 'Unmetered DDoS protection', '5 edge functions with secrets and rollback', '2 cron triggers per function (every 5 min)', '1 serverless SQL database (0.5 GB)', '5 queues, 100k messages a month', 'Email from your domain: 3,000 a month', '2 vector indexes, 200k writes + queries a month', 'Realtime: 100 connections, 500k messages a month', '10 workflows, 20k steps a month', 'Images: 1,000 stored, 5k transforms a month', 'Browser rendering: 1 hour a month', 'Bot challenge: 3 sites, 100k checks a month', 'Uptime monitors: 10 every 5 min, 1 status page', 'Community support'],
     cta: ['/sign-up/?plan=launch', 'Start for free'],
   },
   {
@@ -47,7 +47,7 @@ const plans = [
     price: '$29',
     period: '/month',
     blurb: 'For growing businesses that need deeper observability and controls.',
-    items: ['Everything in Launch', 'Managed WAF rulesets', 'Images: 100,000 stored, 100k transforms a month', 'Browser rendering: 20 hours a month', 'Bot challenge: 50 sites, 2M checks a month', '50 edge functions, 10 cron triggers each (every minute)', '5 SQL databases, 5 GB, 3M DPU a month', '50 queues, 5M messages a month', '50,000 emails a month', '20 vector indexes, 5M writes + queries a month', 'Realtime: 5,000 connections, 10M messages a month', '100 workflows, 2M steps a month', 'Priority support'],
+    items: ['Everything in Launch', 'Managed WAF rulesets', 'Images: 100,000 stored, 100k transforms a month', 'Browser rendering: 20 hours a month', 'Bot challenge: 50 sites, 2M checks a month', 'Uptime monitors: 50 every minute, 10 status pages', '50 edge functions, 10 cron triggers each (every minute)', '5 SQL databases, 5 GB, 3M DPU a month', '50 queues, 5M messages a month', '50,000 emails a month', '20 vector indexes, 5M writes + queries a month', 'Realtime: 5,000 connections, 10M messages a month', '100 workflows, 2M steps a month', 'Priority support'],
     cta: ['/sign-up/?plan=scale', 'Choose Scale'],
     highlighted: true,
   },
@@ -55,7 +55,7 @@ const plans = [
     name: 'Enterprise',
     price: 'Custom',
     blurb: 'For mission-critical platforms with compliance and dedicated success needs.',
-    items: ['Everything in Scale', '250 queues, 50M messages a month', '500,000 emails a month', '100 vector indexes, 50M writes + queries a month', 'Realtime: 50,000 connections, 100M messages a month', '1,000 workflows, 20M steps a month', 'Images: 1M stored, 1M transforms a month', 'Browser rendering: 200 hours a month', 'Bot challenge: 500 sites, 20M checks a month', 'Private edge networking', '100% uptime SLA', 'Bot management', 'Dedicated onboarding'],
+    items: ['Everything in Scale', '250 queues, 50M messages a month', '500,000 emails a month', '100 vector indexes, 50M writes + queries a month', 'Realtime: 50,000 connections, 100M messages a month', '1,000 workflows, 20M steps a month', 'Images: 1M stored, 1M transforms a month', 'Browser rendering: 200 hours a month', 'Bot challenge: 500 sites, 20M checks a month', 'Uptime monitors: 500 every minute, 100 status pages', 'Private edge networking', '100% uptime SLA', 'Bot management', 'Dedicated onboarding'],
     cta: ['/contact/', 'Contact sales'],
   },
 ];
@@ -88,7 +88,7 @@ const home = {
     <main>
       <section id="top" class="hero section-grid">
         <div class="hero-copy">
-          <a class="eyebrow announce" href="/products/challenge/"><span class="announce-tag">New</span> Bot Challenge: a privacy-first CAPTCHA alternative, plus headless Chrome rendering <span aria-hidden="true">→</span></a>
+          <a class="eyebrow announce" href="/products/monitors/"><span class="announce-tag">New</span> Uptime Monitors and status pages, plus a privacy-first bot check for your forms <span aria-hidden="true">→</span></a>
           <h1>Build, secure, and scale on <span class="text-gradient">one cloud</span>.</h1>
           <p class="hero-lede">Lyrcloud brings application delivery, edge compute, Zero Trust access, and AI workflow hosting into a single, elegant control plane for modern teams.</p>
           <div class="cta-row">
@@ -395,6 +395,7 @@ const cliCommands = [
   ['lyrcloud images [list]|upload|show|url|private|public|delete', 'Images: upload a file or URL, get a link at any size, and make images private.'],
   ['lyrcloud browser [status]|screenshot|pdf|html|scrape', 'A headless Chrome: save a screenshot or PDF of a URL or HTML file, print rendered HTML, or scrape with CSS selectors.'],
   ['lyrcloud challenge [list]|create|update|rotate|snippet|verify|delete', 'Bot challenge sites for your forms: make a sitekey and secret, change hosts or difficulty, rotate the secret, print the snippet or check a token.'],
+  ['lyrcloud monitors [list]|add|show|update|pause|resume|test|incidents|delete|pages|page', 'Uptime monitors: watch a URL every 1 to 60 minutes, see uptime and outages, check now, and publish public status pages.'],
   ['lyrcloud tokens list|create|revoke', 'Deploy tokens for CI: set one as <code>LYRCLOUD_TOKEN</code> and <code>lyrcloud deploy</code> runs without a sign-in.'],
   ['lyrcloud whoami / logout', 'Show who you’re signed in as, or sign out on this computer.'],
   ['lyrcloud kv list|get|put|delete <ns>', 'Read and write a KV namespace your functions use.'],
@@ -748,6 +749,33 @@ const { prices } = await env.BROWSER.scrape({ url, selectors: { prices: '.price'
         </div>
       </section>
 
+      <section id="monitors" class="section">
+        <div class="section-heading compact">
+          <span class="eyebrow">Uptime monitors</span>
+          <h2>Checks, alerts and status pages</h2>
+          <p>Add a monitor with <code class="inline">lyrcloud monitors add https://example.com</code> or in the <a href="/dash/#/monitors">dashboard</a>. Options: <code class="inline">interval</code> (1, 2, 5, 10, 15, 30 or 60 minutes; Launch checks every 5 minutes or more), <code class="inline">method</code> (GET or HEAD), <code class="inline">expect</code> (status codes such as <code class="inline">200-299</code>, <code class="inline">2xx</code> or <code class="inline">200,301</code>; redirects are followed unless you expect them), <code class="inline">timeout</code> (1 to 15 s), <code class="inline">keyword</code> with <code class="inline">keywordMode</code> <code class="inline">contains</code> or <code class="inline">absent</code>, <code class="inline">emails</code> (up to 5; your account email by default) and <code class="inline">webhook</code>. A monitor goes down after 2 failed checks in a row; alerts go out once when it goes down and once when it is back. Webhooks get a JSON POST with <code class="inline">text</code> and <code class="inline">content</code> (so Slack and Discord show it) plus <code class="inline">event</code>, <code class="inline">monitor</code>, <code class="inline">status</code>, <code class="inline">error</code> and <code class="inline">ms</code>. History is kept 90 days.</p>
+        </div>
+        <div class="section-grid">
+          <pre class="snippet"><code>${escape(`# Every minute, and the page must say "Add to cart"
+lyrcloud monitors add https://shop.example.com \
+  --interval 1 --keyword "Add to cart" \
+  --webhook https://hooks.slack.com/services/…
+
+lyrcloud monitors                 # status and 24 h uptime
+lyrcloud monitors show m_… --range 30d
+lyrcloud monitors test https://api.example.com/health`)}</code></pre>
+          <pre class="snippet"><code>${escape(`# A public status page (URLs stay private)
+lyrcloud monitors page create acme --monitors m_…,m_… \
+  --title "Acme status"
+# -> https://www.lyrcloud.com/status/?p=acme
+
+# Its data, cached at the edge for a minute
+GET https://d2h5lrq5vx7ndf.cloudfront.net/status/acme
+# A README badge
+https://d2h5lrq5vx7ndf.cloudfront.net/status/acme/badge.svg`)}</code></pre>
+        </div>
+      </section>
+
       <section id="challenge" class="section">
         <div class="section-heading compact">
           <span class="eyebrow">Bot challenge</span>
@@ -953,6 +981,7 @@ const comparison = [
   ['Images stored (transforms a month)', '1,000 (5k)', '100,000 (100k)', '1M (1M)'],
   ['Browser rendering (hours a month)', '1', '20', '200'],
   ['Bot challenge sites (checks a month)', '3 (100k)', '50 (2M)', '500 (20M)'],
+  ['Uptime monitors (fastest check)', '10 (5 min)', '50 (1 min)', '500 (1 min)'],
   ['Bot management', '—', 'Basic', 'Advanced'],
   ['Zero Trust seats', '5', '50', 'Unlimited'],
   ['Vector indexes (writes + queries a month)', '2 (200k)', '20 (5M)', '100 (50M)'],
@@ -1426,6 +1455,27 @@ const accessPage = {
     </main>`,
 };
 
+// Public status pages made with Uptime Monitors: /status/?p=<slug> (src/status-page.js reads the edge-cached data).
+const statusPage = {
+  route: '/status/',
+  title: 'Status',
+  description: 'Live service status and uptime, powered by Lyrcloud Uptime Monitors.',
+  chrome: false,
+  bodyClass: 'status-body',
+  scripts: ['/src/status-page.js'],
+  body: `
+    <main class="status-page" aria-busy="true">
+      <header class="status-top">
+        <h1 class="status-title">Status</h1>
+        <p class="status-updated muted small"></p>
+      </header>
+      <section class="status-overall glass-card" role="status"><span class="status-light"></span><strong>Loading…</strong></section>
+      <section class="status-list glass-card" hidden></section>
+      <section class="status-incidents" hidden><h2>Recent incidents</h2><ul></ul></section>
+      <footer class="status-foot muted small">Powered by <a class="text-link" href="/products/monitors/">Lyrcloud Uptime Monitors</a></footer>
+    </main>`,
+};
+
 const loginPage = {
   route: '/login/',
   title: 'Log in',
@@ -1516,6 +1566,7 @@ export const pages = [
   loginPage,
   signUpPage,
   accessPage,
+  statusPage,
   dashboardPage,
   callbackPage,
   legacyDashboardPage,

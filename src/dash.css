@@ -2304,3 +2304,55 @@ section.panel > .db-create { justify-content: start; margin: 0 0 8px; }
 .ch-steps { padding-left: 1.2em; display: grid; gap: 6px; }
 :root[data-theme="dark"] .ch-level.ch-low { color: #34d399; }
 :root[data-theme="dark"] .ch-level.ch-high { color: #fb923c; }
+
+/* Uptime monitors (#/monitors) */
+.mo-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: #94a3b8; flex: none; }
+.mo-dot.mo-up { background: #16a34a; box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.18); }
+.mo-dot.mo-down { background: #dc2626; box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.2); animation: mo-pulse 1.6s ease-in-out infinite; }
+.mo-dot.mo-paused { background: transparent; border: 2px solid #94a3b8; width: 8px; height: 8px; }
+@keyframes mo-pulse { 50% { box-shadow: 0 0 0 6px rgba(220, 38, 38, 0.05); } }
+@media (prefers-reduced-motion: reduce) { .mo-dot.mo-down { animation: none; } }
+.mo-alert { display: flex; gap: 10px; align-items: center; padding: 12px 16px; margin-bottom: 14px; border-radius: 12px; border: 1px solid rgba(220, 38, 38, 0.4); background: rgba(220, 38, 38, 0.08); }
+.mo-okt { color: #15803d; }
+.mo-err { color: #b91c1c; }
+:root[data-theme="dark"] .mo-okt { color: #4ade80; }
+:root[data-theme="dark"] .mo-err { color: #f87171; }
+.mo-list { display: grid; gap: 10px; margin-top: 12px; }
+.mo-item { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; background: var(--panel-strong); }
+.mo-item.mo-is-down { border-color: rgba(220, 38, 38, 0.45); }
+.mo-head { display: grid; grid-template-columns: minmax(180px, 1.4fr) minmax(120px, 1fr) auto auto auto; gap: 14px; align-items: center; }
+.mo-name { display: flex; gap: 10px; align-items: center; background: none; border: 0; padding: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; min-width: 0; }
+.mo-name span { display: grid; min-width: 0; }
+.mo-name small { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mo-num { display: grid; text-align: right; line-height: 1.15; min-width: 56px; }
+.mo-num small { color: var(--muted); font-size: 0.75rem; }
+.mo-actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.mo-bars { display: flex; gap: 2px; align-items: stretch; height: 26px; }
+.mo-bars i { flex: 1; min-width: 2px; border-radius: 2px; background: rgba(148, 163, 184, 0.3); }
+.mo-bars i.ok { background: #22c55e; }
+.mo-bars i.warn { background: #f59e0b; }
+.mo-bars i.bad { background: #ef4444; }
+.mo-sub { margin: 8px 0 0; }
+.mo-badge { font-weight: 600; padding: 1px 8px; border-radius: 999px; font-size: 0.75rem; background: rgba(148, 163, 184, 0.18); }
+.mo-badge.mo-up { background: rgba(22, 163, 74, 0.14); color: #15803d; }
+.mo-badge.mo-down { background: rgba(220, 38, 38, 0.14); color: #b91c1c; }
+:root[data-theme="dark"] .mo-badge.mo-up { color: #4ade80; }
+:root[data-theme="dark"] .mo-badge.mo-down { color: #f87171; }
+.mo-detail { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); display: grid; gap: 10px; }
+.mo-detail .mo-bars { height: 40px; }
+.mo-facts { display: flex; gap: 18px; flex-wrap: wrap; }
+.mo-incidents { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
+.mo-incidents li { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.mo-form { display: grid; gap: 10px; margin-top: 12px; }
+.mo-more summary { cursor: pointer; font-weight: 600; margin-bottom: 8px; }
+.mo-pages { list-style: none; padding: 0; display: grid; gap: 8px; }
+.mo-page { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; align-items: center; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; }
+.mo-slug { display: flex; align-items: center; gap: 2px; color: var(--muted); font-weight: 400; }
+.mo-slug input { width: 140px; }
+.mo-pick { border: 1px solid var(--line); border-radius: 10px; display: flex; gap: 12px; flex-wrap: wrap; padding: 10px 12px; }
+@media (max-width: 860px) {
+  .mo-head { grid-template-columns: 1fr auto auto; }
+  .mo-spark { grid-column: 1 / -1; grid-row: 2; }
+  .mo-actions { grid-column: 1 / -1; justify-content: flex-start; }
+}
+.mo-axis { display: flex; justify-content: space-between; margin-top: -4px; }

@@ -99,6 +99,16 @@
 //   POST   /challenge/sites/{sitekey}/rotate-secret   a new secret; the old one stops working
 //   POST   /challenge/v1/verify          { secret, response } -> { success, error-codes } (no sign-in; the secret is the key)
 //
+// Uptime monitors (monitors.mjs, monitor-service.mjs; checked by { task: 'monitor-run' } every minute):
+//   GET    /monitors                     your monitors (status, 24 h uptime), status pages and the plan's limits
+//   POST   /monitors                     { url, name?, method?, interval?, timeout?, expect?, keyword?, keywordMode?, emails?, webhook?, paused? }
+//   POST   /monitors/test                { url, ... } one check now, nothing saved
+//   GET    /monitors/incidents           recent outages
+//   GET|POST|DELETE /monitors/{id}       ?range=24h|7d|30d|90d history and incidents / change it / delete it
+//   POST   /monitors/{id}/test           check it now without changing its state
+//   POST   /monitors/pages               { slug, title?, monitors } a public status page; POST|DELETE /monitors/pages/{slug}
+//   GET    /status/{slug}[/badge.svg]    the public status page's data (no sign-in; cached at the edge)
+//
 // Lyrcloud Access (access.mjs):
 //   POST /access/grant              { to } from www.lyrcloud.com/access/: checks the signed-in visitor
 //                                   against the function's allow-list, logs it, returns the ticket URL
@@ -183,6 +193,7 @@ import { createDbRoutes } from './db-routes.mjs';
 import { createQueueService } from './queue-service.mjs';
 import { createWorkflowService } from './workflow-service.mjs';
 import { createEmailService } from './email-service.mjs';
+import { createMonitorService } from './monitor-service.mjs';
 import { Route53Client } from '@aws-sdk/client-route-53';
 import { SESv2Client } from '@aws-sdk/client-sesv2';
 import { cleanConsumers } from './queues.mjs';
@@ -253,6 +264,12 @@ export const route53 = new Route53Client({});
 export const email = createEmailService({
   ddb, ses, route53, dataTable: DATA_TABLE, domainsTable: DOMAINS_TABLE, creditTable: env.CREDIT_TABLE_NAME, configSet: env.EMAIL_CONFIG_SET,
   planOf: (owner) => planOfOwner(owner), isStaff,
+});
+// Uptime monitors (monitor-service.mjs): /monitors routes, the once-a-minute runner and public status pages.
+export const monitors = createMonitorService({
+  ddb, ses, dataTable: DATA_TABLE, mailFrom: env.MONITOR_MAIL_FROM || 'Lyrcloud Monitors <no-reply@lyrcloud.com>',
+  planOf: (owner) => planOfOwner(owner),
+  emailOf: async (owner) => (await ddb.send(new GetCommand({ TableName: USERS_TABLE, Key: { userId: owner } }))).Item?.email || null,
 });
 const getItem = async (key, table = TABLE) => (await ddb.send(new GetCommand({ TableName: table, Key: key }))).Item;
 const isConditionFailure = (err) => err?.name === 'ConditionalCheckFailedException';
@@ -1213,6 +1230,7 @@ async function planOfOwner(userId) {
 // ---------------------------------------------------------------- entry
 
 export const handler = async (event) => {
+  if (event.task === 'monitor-run') return monitors.run();
   if (event.task === 'db-meter') return databases.meter({ planOf: planOfOwner });
   if (event.source === 'aws.ses') return email.onEvent(event);
   if (event.task === 'renew-certificate' || event.source === 'aws.events') {
@@ -1225,6 +1243,7 @@ export const handler = async (event) => {
   try {
     if (path.startsWith('/ci/')) return await ciRoutes(event, method, path);
     if (path === '/challenge/v1/verify' && (method === 'POST' || method === 'GET')) return await challenge.verifyRoute(event);
+    if (path.startsWith('/status/') && method === 'GET') return await monitors.statusRoute(path);
     const who = await caller(event);
     if (!who) return error(401, 'Sign in again with `lyrcloud login`.');
     if (who.profile.disabled === true && who.role !== 'superadmin') return error(403, 'This account has been disabled.');
@@ -1241,6 +1260,7 @@ export const handler = async (event) => {
     if (path === '/images' || path.startsWith('/images/')) return await images.routes(event, method, path, who, { json, error, parseJson });
     if (path === '/browser' || path.startsWith('/browser/')) return await browser.routes(event, method, path, who, { json, error, parseJson });
     if (path === '/challenge' || path.startsWith('/challenge/')) return await challenge.routes(event, method, path, who, { json, error, parseJson });
+    if (path === '/monitors' || path.startsWith('/monitors/')) return await monitors.routes(event, method, path, who, { json, error, parseJson });
     if (path === '/access/grant' && method === 'POST') return await grantAccess(event, who);
     return error(404, 'not_found');
   } catch (err) {

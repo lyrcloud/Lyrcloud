@@ -394,6 +394,36 @@ const { success } =
 // $ lyrcloud challenge create`,
   },
   {
+    slug: 'monitors',
+    icon: '◉',
+    name: 'Uptime Monitors',
+    group: 'Developer platform',
+    tagline: 'Know before your customers do.',
+    summary: 'Lyrcloud checks your websites and APIs as often as every minute and tells you the moment one goes down, by email, Slack, Discord or any webhook. Every monitor keeps 90 days of uptime and response times, and a public status page keeps your customers informed during an outage.',
+    features: [
+      ['Checks every minute', 'HTTP and HTTPS checks every 1 to 60 minutes with your choice of status codes, timeouts and redirects. TLS and DNS errors count as failures.'],
+      ['Keyword checks', 'Make sure a page says what it should (“Add to cart”) or doesn’t say what it shouldn’t (“Error”), not just that it answered.'],
+      ['Alerts without the noise', 'A monitor goes down only after two failed checks in a row. You get one alert when it goes down and one when it comes back, with how long it was down.'],
+      ['Email, Slack, Discord, webhooks', 'Alerts go to up to five addresses and any HTTPS webhook. Slack and Discord incoming webhooks work as they are.'],
+      ['Public status pages', 'A page at lyrcloud.com/status with 30 days of uptime bars and recent incidents, plus a badge for your README. The checked URLs stay private.'],
+      ['Included in every plan', 'Launch: 10 monitors every 5 minutes and a status page. Scale: 50 monitors every minute, 10 pages. Enterprise: 500 monitors, 100 pages.'],
+    ],
+    code: `# Watch your shop and its checkout
+$ lyrcloud monitors add https://shop.example.com \\
+    --keyword "Add to cart" --interval 1
+✓ Watching https://shop.example.com every 1 min
+
+$ lyrcloud monitors
+  ● up    m_6KH5LyvuLCY  100.00%  Shop
+  ● down  m_3kZJ7tkAQ-k   98.61%  API
+      HTTP 503, expected 200-299
+
+# A public status page for your customers
+$ lyrcloud monitors page create acme \\
+    --monitors m_6KH5LyvuLCY,m_3kZJ7tkAQ-k
+✓ Live at lyrcloud.com/status/?p=acme`,
+  },
+  {
     slug: 'zero-trust',
     icon: '🛡',
     name: 'Zero Trust Access',

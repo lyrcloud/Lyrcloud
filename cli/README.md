@@ -330,6 +330,22 @@ From any other server, `POST https://d2h5lrq5vx7ndf.cloudfront.net/v1/verify` wi
 
 Launch includes 3 sites and 100,000 verifications a month, Scale 50 and 2 million, Enterprise 500 and 20 million. Past that, $0.05 per 1,000 from Lyrcloud credit.
 
+## Uptime monitors
+
+Watch your websites and APIs and get told when one goes down:
+
+```sh
+lyrcloud monitors add https://shop.example.com --interval 1 --keyword "Add to cart" --webhook https://hooks.slack.com/services/…
+lyrcloud monitors                          # status, 24 h uptime and response time
+lyrcloud monitors show m_… --range 30d     # hourly history and outages
+lyrcloud monitors test https://api.example.com/health
+lyrcloud monitors page create acme --monitors m_…,m_… --title "Acme status"
+```
+
+Checks run every 1 to 60 minutes with `--expect` status codes (`200-299` by default; redirects are followed unless you expect them), `--keyword` (add `--absent` for text that must not appear), `--method GET|HEAD` and `--timeout` up to 15 s. A monitor goes down after 2 failed checks in a row. You get one alert when it goes down and one when it comes back, by email (`--emails`, your account email by default) and webhook (`--webhook`; Slack and Discord incoming webhooks work as they are). Status pages live at `https://www.lyrcloud.com/status/?p=<slug>` and never show the checked URLs.
+
+Launch includes 10 monitors checked every 5 minutes and 1 status page, Scale 50 monitors every minute and 10 pages, Enterprise 500 and 100.
+
 ## Deploying from CI
 
 Make a deploy token for one function and keep it as a CI secret:
@@ -407,6 +423,7 @@ A token can deploy, roll back, and read status, releases and logs of its functio
 | `lyrcloud images [list]\|upload\|show\|url\|private\|public\|delete` | Upload images and get links at any size |
 | `lyrcloud browser [status]\|screenshot\|pdf\|html\|scrape` | Screenshots, PDFs, rendered HTML and scraping from a headless Chrome |
 | `lyrcloud challenge [list]\|create\|update\|rotate\|snippet\|verify\|delete` | Bot challenge sites for your forms: keys, secrets and verifications |
+| `lyrcloud monitors [list]\|add\|show\|update\|pause\|resume\|test\|incidents\|delete\|pages\|page` | Uptime monitors, alerts and public status pages |
 | `lyrcloud tokens list\|create\|revoke` | Deploy tokens for CI (`LYRCLOUD_TOKEN`) |
 
 ## .lyr addresses

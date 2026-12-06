@@ -109,6 +109,19 @@ ${bold('Challenge')} ${dim('(a privacy-first "I\'m human" check for your forms)'
   challenge verify <token>         Check a token from your own site (no secret needed while signed in)
   challenge delete <sitekey> [--yes]
 
+${bold('Monitors')} ${dim('(uptime checks, alerts and public status pages)')}
+  monitors                         Your monitors: status, 24 h uptime and response time
+  monitors add <url> [--name] [--interval 5] [--expect 200-299] [--keyword text] [--absent] [--method HEAD] [--timeout 10] [--emails a@x,b@y] [--webhook https://…]
+  monitors show <id> [--range 24h|7d|30d|90d]   Uptime, hourly history and outages
+  monitors update <id> [same flags as add]   Change a monitor
+  monitors pause|resume <id>       Stop or restart checks
+  monitors test <id|url>           Check now (nothing saved)
+  monitors incidents               Recent outages
+  monitors delete <id> [--yes]
+  monitors pages                   Your public status pages
+  monitors page create <slug> --monitors id,id [--title "Acme status"]   A page at www.lyrcloud.com/status/?p=<slug>
+  monitors page update <slug> [--monitors id,id] [--title]   ·   monitors page delete <slug>
+
 ${bold('Email')} ${dim('(send from your domain)')}
   email list                       Sending domains, this month's emails and any pause
   email add <domain>               Add a sending domain and print the DNS records that prove it
@@ -158,7 +171,7 @@ function parseArgs(argv) {
   const positional = [];
   const flags = {};
   const aliases = { f: 'follow', y: 'yes', p: 'port', h: 'help', v: 'version', n: 'name', o: 'out' };
-  const valued = new Set(['port', 'since', 'name', 'prefix', 'ttl', 'file', 'out', 'type', 'system', 'max-tokens', 'month', 'path', 'range', 'message', 'label', 'delay', 'from', 'to', 'subject', 'text', 'html', 'cc', 'reply-to', 'dimensions', 'metric', 'model', 'top-k', 'filter', 'metadata', 'id', 'user', 'channels', 'params', 'payload', 'limit', 'expires', 'width', 'height', 'format', 'wait', 'selector', 'output', 'hosts', 'difficulty']);
+  const valued = new Set(['port', 'since', 'name', 'prefix', 'ttl', 'file', 'out', 'type', 'system', 'max-tokens', 'month', 'path', 'range', 'message', 'label', 'delay', 'from', 'to', 'subject', 'text', 'html', 'cc', 'reply-to', 'dimensions', 'metric', 'model', 'top-k', 'filter', 'metadata', 'id', 'user', 'channels', 'params', 'payload', 'limit', 'expires', 'width', 'height', 'format', 'wait', 'selector', 'output', 'hosts', 'difficulty', 'interval', 'keyword', 'expect', 'method', 'timeout', 'emails', 'webhook', 'title', 'monitors']);
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--') {
@@ -1494,7 +1507,127 @@ async function challengeCommand([action, target], flags) {
   throw new UsageError('Usage: lyrcloud challenge [list]|create|update|rotate|snippet|verify|delete');
 }
 
-const COMMANDS = { login, logout, whoami, init, dev, deploy, list, ls: list, logs, tail: logs, delete: remove, rm: remove, storage, kv: kvCommand, bucket: bucketCommand, buckets: bucketCommand, ai: aiCommand, access: accessCommand, security: securityCommand, cache: cacheCommand, status, info: status, secrets: secretsCommand, secret: secretsCommand, releases: releasesCommand, rollback: rollbackCommand, suspend: suspendCommand, resume: resumeCommand, metrics: metricsCommand, tokens: tokensCommand, token: tokensCommand, db: dbCommand, database: dbCommand, databases: dbCommand, queues: queuesCommand, queue: queuesCommand, email: emailCommand, mail: emailCommand, vectors: vectorsCommand, vector: vectorsCommand, realtime: realtimeCommand, rt: realtimeCommand, workflows: workflowsCommand, workflow: workflowsCommand, wf: workflowsCommand, images: imagesCommand, image: imagesCommand, img: imagesCommand, browser: browserCommand, render: browserCommand, challenge: challengeCommand, captcha: challengeCommand };
+const STATUS_DOT = { up: '●', down: '●', pending: '◌', paused: '❙❙' };
+function statusText(status, width = 0) {
+  const label = `${STATUS_DOT[status] || '◌'} ${status}`.padEnd(width);
+  return status === 'up' ? green(label) : status === 'down' ? red(label) : dim(label);
+}
+function monitorBody(flags, url) {
+  const body = {};
+  if (url) body.url = url;
+  for (const k of ['name', 'expect', 'keyword', 'method', 'webhook']) if (typeof flags[k] === 'string') body[k] = flags[k];
+  for (const k of ['interval', 'timeout']) if (flags[k] !== undefined) body[k] = Number(flags[k]);
+  if (typeof flags.emails === 'string') body.emails = flags.emails.split(',').map((e) => e.trim()).filter(Boolean);
+  if (flags.absent) body.keywordMode = 'absent';
+  return body;
+}
+const sparkline = (values) => values.map((v) => (v === null ? dim('·') : v >= 100 ? green('▇') : v >= 99 ? yellow('▅') : red('▂'))).join('');
+
+async function monitorsCommand([action, target, ...rest], flags) {
+  const one = (id) => `/monitors/${encodeURIComponent(need(id, `monitors ${action} <id>`))}`;
+  if (!action || action === 'list' || action === 'ls' || action === 'status') {
+    const { monitors, limits, plan } = await api('GET', '/monitors');
+    console.log(`${monitors.length} of ${limits.monitors} monitors on the ${plan} plan ${dim(`(checks as often as every ${limits.minInterval} min)`)}`);
+    if (!monitors.length) {
+      console.log(dim(`Add one: ${bold('lyrcloud monitors add https://example.com')}`));
+      return;
+    }
+    for (const m of monitors) {
+      const uptime = m.uptime24h === null ? dim('  —   ') : `${m.uptime24h.toFixed(2).padStart(6)}%`;
+      const ms = m.last?.ms !== undefined && m.last ? `${m.last.ms} ms` : '';
+      console.log(`  ${statusText(m.status, 10)} ${bold(m.id)}  ${uptime}  ${m.name}  ${dim(`${m.url} · every ${m.interval} min${ms ? ` · ${ms}` : ''}`)}`);
+      if (m.status === 'down' && m.lastError) console.log(`      ${red(m.lastError)} ${dim(`since ${new Date(m.since).toLocaleString()}`)}`);
+    }
+    return;
+  }
+  if (action === 'add' || action === 'create' || action === 'new') {
+    const { monitor } = await api('POST', '/monitors', { body: monitorBody(flags, need(target, 'monitors add <url>')) });
+    ok(`Watching ${bold(monitor.url)} every ${monitor.interval} min as ${bold(monitor.id)}.`);
+    console.log(dim(`Alerts go to ${monitor.emails.length ? monitor.emails.join(', ') : 'your account email'}${monitor.webhook ? ' and your webhook' : ''} when it goes down (2 failed checks in a row) and when it comes back.`));
+    return;
+  }
+  if (action === 'show' || action === 'get' || action === 'info') {
+    const range = typeof flags.range === 'string' ? flags.range : '24h';
+    const d = await api('GET', `${one(target)}?range=${encodeURIComponent(range)}`);
+    const m = d.monitor;
+    console.log(`${bold(m.name)}  ${statusText(m.status)}  ${dim(m.url)}`);
+    console.log(`  Every ${m.interval} min · ${m.method} · expect ${m.expect}${m.keyword ? ` · ${m.keywordMode === 'absent' ? 'without' : 'with'} “${m.keyword}”` : ''} · timeout ${m.timeout} s`);
+    console.log(`  Uptime (${range}): ${d.uptime === null ? 'no checks yet' : bold(`${d.uptime}%`)}${d.last ? ` · last ${d.last.ok ? green('ok') : red(d.last.error || 'failed')} in ${d.last.ms} ms at ${new Date(d.last.at).toLocaleTimeString()}` : ''}`);
+    if (d.history.length) console.log(`  ${sparkline(d.history.slice(-72).map((h) => (h.checks ? (h.ups / h.checks) * 100 : null)))} ${dim('hourly')}`);
+    for (const i of d.incidents) console.log(`  ${red('outage')} ${new Date(i.start).toLocaleString()} → ${i.end ? new Date(i.end).toLocaleString() : bold('ongoing')} ${dim(i.error || '')}`);
+    return;
+  }
+  if (action === 'update' || action === 'set' || action === 'edit') {
+    const body = monitorBody(flags, typeof flags.url === 'string' ? flags.url : undefined);
+    if (!Object.keys(body).length) throw new UsageError('Give something to change, such as --interval 1 or --keyword "Add to cart".');
+    const { monitor } = await api('POST', one(target), { body });
+    ok(`Updated ${bold(monitor.name)}.`);
+    return;
+  }
+  if (action === 'pause' || action === 'resume') {
+    const { monitor } = await api('POST', one(target), { body: { paused: action === 'pause' } });
+    ok(`${action === 'pause' ? 'Paused' : 'Resumed'} ${bold(monitor.name)}.`);
+    return;
+  }
+  if (action === 'test' || action === 'check') {
+    need(target, 'monitors test <id|url>');
+    const { result } = /^https?:\/\//i.test(target) ? await api('POST', '/monitors/test', { body: monitorBody(flags, target) }) : await api('POST', `${one(target)}/test`);
+    if (result.ok) ok(`Up: HTTP ${result.status} in ${result.ms} ms.`);
+    else {
+      console.log(red(`✗ Down: ${result.error}`) + dim(` (${result.ms} ms)`));
+      process.exitCode = 1;
+    }
+    return;
+  }
+  if (action === 'incidents' || action === 'outages') {
+    const { incidents } = await api('GET', '/monitors/incidents');
+    if (!incidents.length) return console.log(green('No outages in the last 90 days.'));
+    for (const i of incidents) console.log(`  ${i.end ? dim('resolved') : red('ongoing ')} ${bold(i.name)}  ${new Date(i.start).toLocaleString()}${i.end ? ` → ${new Date(i.end).toLocaleString()}` : ''}  ${dim(i.error || '')}`);
+    return;
+  }
+  if (action === 'delete' || action === 'rm' || action === 'remove') {
+    const path = one(target);
+    if (!flags.yes) {
+      if (!process.stdin.isTTY) throw new UsageError(`Add --yes to delete ${target} without a prompt.`);
+      const answer = await ask(`Delete the monitor ${bold(target)} and its history? Type the id to confirm: `);
+      if (answer !== target) return console.log('Nothing deleted.');
+    }
+    await api('DELETE', path);
+    ok(`Deleted ${bold(target)}.`);
+    return;
+  }
+  if (action === 'pages') {
+    const { pages } = await api('GET', '/monitors');
+    if (!pages.length) return console.log(dim(`No status pages yet. Make one: ${bold('lyrcloud monitors page create acme-status --monitors <id>,<id>')}`));
+    for (const p of pages) console.log(`  ${bold(p.slug)}  ${p.title}  ${dim(`${p.monitors.length} monitors · ${p.url}`)}`);
+    return;
+  }
+  if (action === 'page') {
+    const [slug] = rest;
+    const sub = target;
+    const ids = typeof flags.monitors === 'string' ? flags.monitors.split(',').map((x) => x.trim()).filter(Boolean) : undefined;
+    if (sub === 'create' || sub === 'add') {
+      const { page } = await api('POST', '/monitors/pages', { body: { slug: need(slug, 'monitors page create <slug> --monitors id,id'), title: typeof flags.title === 'string' ? flags.title : undefined, monitors: ids || [] } });
+      ok(`Status page ${bold(page.title)} is live at ${bold(page.url)}`);
+      console.log(dim(`Badge for your README: https://d2h5lrq5vx7ndf.cloudfront.net/status/${page.slug}/badge.svg`));
+      return;
+    }
+    if (sub === 'update' || sub === 'set') {
+      const { page } = await api('POST', `/monitors/pages/${encodeURIComponent(need(slug, 'monitors page update <slug>'))}`, { body: { ...(typeof flags.title === 'string' ? { title: flags.title } : {}), ...(ids ? { monitors: ids } : {}) } });
+      ok(`Updated ${bold(page.url)}`);
+      return;
+    }
+    if (sub === 'delete' || sub === 'rm') {
+      await api('DELETE', `/monitors/pages/${encodeURIComponent(need(slug, 'monitors page delete <slug>'))}`);
+      ok(`Deleted the status page ${bold(slug)}.`);
+      return;
+    }
+    throw new UsageError('Usage: lyrcloud monitors page create|update|delete <slug>');
+  }
+  throw new UsageError('Usage: lyrcloud monitors [list]|add|show|update|pause|resume|test|incidents|delete|pages|page');
+}
+
+const COMMANDS = { login, logout, whoami, init, dev, deploy, list, ls: list, logs, tail: logs, delete: remove, rm: remove, storage, kv: kvCommand, bucket: bucketCommand, buckets: bucketCommand, ai: aiCommand, access: accessCommand, security: securityCommand, cache: cacheCommand, status, info: status, secrets: secretsCommand, secret: secretsCommand, releases: releasesCommand, rollback: rollbackCommand, suspend: suspendCommand, resume: resumeCommand, metrics: metricsCommand, tokens: tokensCommand, token: tokensCommand, db: dbCommand, database: dbCommand, databases: dbCommand, queues: queuesCommand, queue: queuesCommand, email: emailCommand, mail: emailCommand, vectors: vectorsCommand, vector: vectorsCommand, realtime: realtimeCommand, rt: realtimeCommand, workflows: workflowsCommand, workflow: workflowsCommand, wf: workflowsCommand, images: imagesCommand, image: imagesCommand, img: imagesCommand, browser: browserCommand, render: browserCommand, challenge: challengeCommand, captcha: challengeCommand, monitors: monitorsCommand, monitor: monitorsCommand, uptime: monitorsCommand };
 
 // ---------------------------------------------------------------- main
 
