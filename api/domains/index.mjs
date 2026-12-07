@@ -57,7 +57,7 @@ import { GetSecretValueCommand, PutSecretValueCommand, SecretsManagerClient } fr
 import { ChangeResourceRecordSetsCommand, ListResourceRecordSetsCommand, Route53Client } from '@aws-sdk/client-route-53';
 import { GetEmailIdentityCommand, SendEmailCommand, SESv2Client } from '@aws-sdk/client-sesv2';
 import { SESClient } from '@aws-sdk/client-ses';
-import { S3Client } from '@aws-sdk/client-s3';
+import { GetObjectCommand as GetS3Object, S3Client } from '@aws-sdk/client-s3';
 import { ACMClient, DescribeCertificateCommand, ListCertificatesCommand } from '@aws-sdk/client-acm';
 import { CloudWatchLogsClient } from '@aws-sdk/client-cloudwatch-logs';
 import {
@@ -97,6 +97,7 @@ import {
 import { isStaff, planFor, roleFor } from '../account/roles.mjs';
 import { recordSale, reverseSale } from '../account/affiliate-ledger.mjs';
 import { createSites, SiteError } from './sites.mjs';
+import { createDmarc, DMARC_ADDRESS } from './dmarc.mjs';
 import { createDnssec, DnssecError } from './dnssec.mjs';
 import { createMail } from './mail.mjs';
 import { issueCertificate, LEAF_DAYS, publicKeyFrom } from './lyrca.mjs';
@@ -304,6 +305,7 @@ async function accountLabels(domain) {
 // DNS, CDN and HTTPS for any domain (sites.mjs), with its security rules, DNSSEC, email forwarding and stats.
 let dnssecService = null;
 let mailService = null;
+let dmarcService = null;
 const sites = createSites({
   ddb, TABLE, FUNCTIONS_TABLE: env.FUNCTIONS_TABLE_NAME || '', PROXY_DISTRIBUTION_ID: env.PROXY_DISTRIBUTION_ID || '',
   FUNCTION_DISTRIBUTION_ID: env.FUNCTION_DISTRIBUTION_ID || '', itemsOf, isStaff, json: (...a) => json(...a), error: (...a) => error(...a), parseJson: (e) => parseJson(e),
@@ -312,6 +314,7 @@ const sites = createSites({
   extraLabels: accountLabels,
   dnssec: () => dnssecService,
   mail: () => mailService,
+  get dmarc() { return dmarcService; },
 });
 
 // The registrar side of DNSSEC for domains registered here (DNA publishes DS records; OpenSRS isn't wired yet).
@@ -347,6 +350,12 @@ mailService = createMail({
   getSite: (domain) => sites.getSite(domain), save: (site, set, remove) => sites.save(site, set, remove),
   zoneRecords: (zoneId) => sites.zoneRecords(zoneId), change: (zoneId, changes, comment) => sites.change(zoneId, changes, comment), itemsOf,
 });
+
+// DMARC aggregate reports (dmarc.mjs), received at dmarc@lyrcloud.com through the mail bucket.
+dmarcService = env.MAIL_BUCKET ? createDmarc({
+  ddb, TABLE, commands: { GetCommand, PutCommand, UpdateCommand, QueryCommand },
+  s3Get: async (key) => Buffer.from(await (await s3.send(new GetS3Object({ Bucket: env.MAIL_BUCKET, Key: key }))).Body.transformToByteArray()),
+}) : null;
 
 // Runs `work` over `items`, `limit` at a time.
 async function pool(items, limit, work) {
@@ -2739,7 +2748,11 @@ export function resetCaches() {
 
 export const handler = async (event) => {
   if (event.source === 'aws.events' || event['detail-type'] === 'Scheduled Event') return tick();
-  if (event.Records?.[0]?.eventSource === 'aws:ses') return mailService.inbound(event);
+  if (event.Records?.[0]?.eventSource === 'aws:ses') {
+    const forDmarc = (event.Records[0].ses?.receipt?.recipients || []).some((r) => String(r).toLowerCase() === DMARC_ADDRESS);
+    if (forDmarc) return dmarcService ? dmarcService.inbound(event) : { stored: 0 };
+    return mailService.inbound(event);
+  }
 
   const method = event.requestContext?.http?.method;
   const path = event.requestContext?.http?.path || '';

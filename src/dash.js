@@ -314,6 +314,7 @@ function sidebar(route) {
         ['security', 'Security & rules', icons.security],
         ['events', 'Security events', '⚑'],
         ['email', 'Email', '✉'],
+        ['dmarc', 'DMARC reports', '✔'],
         ['analytics', 'Traffic', icons.analytics],
       ].map(([tab, label, icon]) => [`#/zones/${encodeURIComponent(zone.name)}/${tab}`, label, icon, route.tab === tab])
     : [];
@@ -815,6 +816,8 @@ function sitesAfterRender(route) {
   if (route.tab === 'email' && sites.mailFor !== route.zone && !sites.mailLoading) loadSiteMail(route.zone);
   const range = route.params?.get('range') || '7d';
   if (route.tab === 'analytics' && (sites.statsFor !== `${route.zone}|${range}`) && !sites.statsLoading) loadSiteStats(route.zone, range);
+  const dmarcRange = route.params?.get('range') || '30d';
+  if (route.tab === 'dmarc' && (sites.dmarcFor !== `${route.zone}|${dmarcRange}`) && !sites.dmarcLoading) loadSiteDmarc(route.zone, dmarcRange);
   if (route.tab === 'events' && (sites.eventsFor !== `${route.zone}|${range}`) && !sites.eventsLoading) loadSiteEvents(route.zone, range);
   // Name servers and CDN changes move on by themselves; keep the page fresh meanwhile.
   const site = sites.detail;
@@ -1158,6 +1161,78 @@ siteViews.analytics = (site, route) => {
       ${table('Top countries', stats.countries.length ? `<ul class="bars">${stats.countries.map((row) => `<li><span>${esc(row.country)}</span><b>${row.requests.toLocaleString()}</b></li>`).join('')}</ul>` : '')}
     </div>
     <p class="muted small">From the CDN’s access logs, kept 30 days. Figures can trail live traffic by a few minutes.</p>`;
+};
+
+// DMARC reports: who sends mail as the domain, from the aggregate reports mailbox providers send dmarc@lyrcloud.com.
+async function loadSiteDmarc(name, range) {
+  sites.dmarcLoading = true;
+  sites.dmarcFor = `${name}|${range}`;
+  try {
+    sites.dmarc = await domainsApi(`/domains/sites/${encodeURIComponent(name)}/dmarc?range=${encodeURIComponent(range)}`);
+    sites.dmarcError = '';
+  } catch (error) {
+    sites.dmarc = null;
+    sites.dmarcError = error.message;
+  }
+  sites.dmarcLoading = false;
+  if (currentRoute?.view === 'zone' && currentRoute.zone === name) render();
+}
+
+const POLICY_TEXT = {
+  none: ['Monitor', 'Mail that fails is delivered as usual. Start here while you find every service that sends as you.'],
+  quarantine: ['Quarantine', 'Mail that fails goes to spam.'],
+  reject: ['Reject', 'Mail that fails is refused. The strongest protection against people sending as your domain.'],
+};
+
+siteViews.dmarc = (site, route) => {
+  const range = route.params?.get('range') || '30d';
+  const key = `${site.domain}|${range}`;
+  const tabs = [['7d', '7 days'], ['30d', '30 days'], ['90d', '90 days']].map(([k, label]) => `<a class="btn small${k === range ? ' primary' : ''}" href="#/zones/${encodeURIComponent(site.domain)}/dmarc?range=${k}">${label}</a>`).join('');
+  const head = pageHead('DMARC reports', `Who sends email as <b>${esc(site.domain)}</b>, and whether it passes SPF and DKIM`, `<div class="row">${tabs}</div>`);
+  if (sites.dmarcError && sites.dmarcFor === key) return `${head}<section class="panel"><p class="form-error">${esc(sites.dmarcError)}</p></section>`;
+  const d = sites.dmarcFor === key ? sites.dmarc : null;
+  if (!d) return `${head}<section class="panel"><p class="muted">Reading reports…</p></section>`;
+  const r = d.dmarc;
+  const policy = (d.record?.match(/(?:^|;)\s*p=([a-z]+)/i)?.[1] || 'none').toLowerCase();
+  const rate = r.messages ? r.pass / r.messages : null;
+  const pct = (n, of) => (of ? `${Math.round((n / of) * 100)}%` : '—');
+  const ready = rate !== null && rate >= 0.98 && r.messages >= 100;
+  const policyButtons = Object.entries(POLICY_TEXT).map(([p, [label, text]]) => `<label class="check-row"><input type="radio" name="dmarc-policy" value="${p}"${p === policy ? ' checked' : ''} data-action="site-dmarc-policy" /> <b>${label}</b> <span class="muted">${text}</span></label>`).join('');
+  const recordPanel = `<section class="panel${d.reporting ? '' : ' callout'}">
+      <div class="panel-head"><h2>Your DMARC record</h2>${d.reporting ? '<span class="status ok">● Reports come here</span>' : '<span class="status">Not reporting here</span>'}</div>
+      <p class="mono small">${d.record ? `_dmarc.${esc(site.domain)} TXT “${esc(d.record)}”` : 'No DMARC record yet.'}</p>
+      ${d.reporting ? '' : `<p>Add <span class="mono">${esc(d.address)}</span> as a report address and mailbox providers (Gmail, Outlook, Yahoo and others) send a daily report of every message sent as ${esc(site.domain)}. Your other report addresses are kept.</p>
+      <p><button class="btn primary" data-action="site-dmarc-policy" data-value="${policy}">Send reports to Lyrcloud</button></p>`}
+      ${d.reporting ? `<h3>Policy for mail that fails</h3>${policyButtons}
+      <p class="muted small">${ready ? `${pct(r.pass, r.messages)} of your mail passed over ${range}: you can move to Quarantine, then Reject.` : 'Stay on Monitor until nearly all your mail passes (98% or more), or real mail from a service you forgot could be lost.'}</p>` : ''}
+    </section>`;
+  const stat = (label, value) => `<div class="stat"><span>${label}</span><strong>${value}</strong></div>`;
+  if (!r.messages) return `${head}${recordPanel}<section class="panel"><p class="muted">${d.reporting ? 'No reports yet. They arrive once a day from each provider, so the first ones show up within 24–48 hours.' : 'Reports show up here once they’re sent to Lyrcloud.'}</p></section>`;
+  const max = Math.max(1, ...r.series.map((p) => p.messages));
+  return `
+    ${head}
+    ${recordPanel}
+    <div class="stat-grid">
+      ${stat('Messages reported', r.messages.toLocaleString())}
+      ${stat('Passed DMARC', pct(r.pass, r.messages))}
+      ${stat('Failed', (r.messages - r.pass).toLocaleString())}
+      ${stat('Reports received', r.reports.toLocaleString())}
+    </div>
+    <section class="panel">
+      <div class="panel-head"><h2>Messages per day</h2></div>
+      <ul class="bars">${r.series.map((p) => `<li><span>${esc(p.date.slice(5))}</span><span class="bar" aria-hidden="true"><i style="width:${(p.messages / max) * 100}%"></i></span><b>${p.messages.toLocaleString()} <span class="muted small">${pct(p.pass, p.messages)} pass</span></b></li>`).join('')}</ul>
+    </section>
+    <section class="panel">
+      <div class="panel-head"><h2>Sending sources</h2></div>
+      <div class="table-scroll"><table class="table"><thead><tr><th>Source</th><th>Messages</th><th>DMARC</th><th>SPF</th><th>DKIM</th></tr></thead><tbody>
+      ${r.sources.map((s) => `<tr><td><span class="mono">${esc(s.ip)}</span>${s.host ? `<br><span class="muted small">${esc(s.host)}</span>` : ''}</td><td>${s.messages.toLocaleString()}</td><td>${s.pass === s.messages ? '<span class="status ok">● ' : s.pass ? '<span class="status">' : '<span class="status bad">● '}${pct(s.pass, s.messages)}</span></td><td>${pct(s.spf, s.messages)}</td><td>${pct(s.dkim, s.messages)}</td></tr>`).join('')}
+      </tbody></table></div>
+      <p class="muted small">A source that fails is either a service you use that isn’t set up yet (add it to SPF or turn on its DKIM signing) or someone sending as you.</p>
+    </section>
+    <section class="panel"><div class="panel-head"><h2>Reported by</h2></div>
+      <ul class="bars events-list">${r.reporters.map((o) => `<li><span>${esc(o.org)}</span><b>${o.messages.toLocaleString()}</b></li>`).join('')}</ul>
+    </section>
+    <p class="muted small">Last report ${r.lastReportAt ? formatDate(r.lastReportAt) : '—'}. Reports are kept 120 days.</p>`;
 };
 
 // Security events: requests the edge refused for this site (Lyr Shield and the owner's own rules).
@@ -4617,6 +4692,20 @@ const clickActions = {
       toast(error.message);
     }
   },
+  'site-dmarc-policy': async (target) => {
+    const policy = target.value && target.type === 'radio' ? target.value : target.dataset.value || 'none';
+    if (policy === 'reject' && !confirm('Reject mail that fails DMARC? Real mail from a service that isn’t set up yet would be refused.')) return render();
+    target.disabled = true;
+    try {
+      await domainsApi(`/domains/sites/${encodeURIComponent(currentRoute.zone)}/dmarc`, { method: 'PUT', body: JSON.stringify({ policy }) });
+      toast(`DMARC record saved: ${POLICY_TEXT[policy][0]}. Reports come to Lyrcloud.`);
+      sites.dmarcFor = '';
+      render();
+    } catch (error) {
+      target.disabled = false;
+      toast(error.message);
+    }
+  },
   'site-attack-mode': async (target) => {
     const on = target.dataset.value === 'on';
     target.disabled = true;
@@ -5268,6 +5357,7 @@ Object.assign(clickActions, linksConsole.clickActions);
 Object.assign(formActions, linksConsole.formActions);
 Object.assign(changeActions, affiliateChangeActions);
 Object.assign(formActions, affiliateFormActions);
+changeActions['site-dmarc-policy'] = clickActions['site-dmarc-policy']; // the policy radios
 
 app.addEventListener('click', (event) => {
   // Any click outside the account menu closes it.

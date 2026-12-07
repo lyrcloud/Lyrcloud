@@ -70,10 +70,17 @@ Parameters:
     Type: String
     Default: ''
     Description: The CloudWatch Logs group with the CDN's access logs. Blank hides traffic statistics.
+  InboundRuleSetName:
+    Type: String
+    Default: lyrsoft-inbound
+    Description: The active SES receipt rule set (lyrcloud.com's mail arrives through it). Blank leaves DMARC reports off.
   ShieldLogGroupName:
     Type: String
     Default: /aws/cloudfront/function/lyrcloud-sites-edge,/aws/cloudfront/function/lyrcloud-sites-viewer
     Description: The Sites edge functions' log groups, comma-separated (Lyr Shield and rule refusals). Blank hides security events.
+
+Conditions:
+  HasInboundRuleSet: !Not [!Equals [!Ref InboundRuleSetName, '']]
 
 Resources:
   # Signs site zones for DNSSEC (Route 53 key-signing keys). Retained: deleting it would break every signed zone.
@@ -128,7 +135,9 @@ Resources:
           - Effect: Allow
             Principal: { Service: ses.amazonaws.com }
             Action: s3:PutObject
-            Resource: !Sub '${MailBucket.Arn}/in/*'
+            Resource:
+              - !Sub '${MailBucket.Arn}/in/*'
+              - !Sub '${MailBucket.Arn}/dmarc/*'
             Condition: { StringEquals: { 'AWS:SourceAccount': !Ref AWS::AccountId } }
 
   DomainsTable:
@@ -292,7 +301,9 @@ Resources:
                 Resource: '*'
               - Effect: Allow
                 Action: s3:GetObject
-                Resource: !Sub 'arn:aws:s3:::lyrcloud-mail-forwarding-${AWS::AccountId}/in/*'
+                Resource:
+                  - !Sub 'arn:aws:s3:::lyrcloud-mail-forwarding-${AWS::AccountId}/in/*'
+                  - !Sub 'arn:aws:s3:::lyrcloud-mail-forwarding-${AWS::AccountId}/dmarc/*'
               - Effect: Allow
                 Action: logs:StartQuery
                 Resource:
@@ -365,6 +376,25 @@ Resources:
       FunctionName: !Ref DomainsFunction
       Principal: ses.amazonaws.com
       SourceAccount: !Ref AWS::AccountId
+
+  # DMARC reports (dmarc.mjs): mail to dmarc@lyrcloud.com is stored under dmarc/ and handed to the function, ahead
+  # of (and instead of) the Lyrsoft mailboxes rule. No After: CloudFormation puts it first in the rule set.
+  DmarcReceiptRule:
+    Type: AWS::SES::ReceiptRule
+    Condition: HasInboundRuleSet
+    DependsOn: [MailBucketPolicy, MailPermission]
+    Properties:
+      RuleSetName: !Ref InboundRuleSetName
+      Rule:
+        Name: lyrcloud-dmarc-reports
+        Enabled: true
+        ScanEnabled: true
+        TlsPolicy: Optional
+        Recipients: [dmarc@lyrcloud.com]
+        Actions:
+          - S3Action: { BucketName: !Ref MailBucket, ObjectKeyPrefix: dmarc/ }
+          - LambdaAction: { FunctionArn: !GetAtt DomainsFunction.Arn, InvocationType: Event }
+          - StopAction: { Scope: RuleSet }
 
   SchedulePermission:
     Type: AWS::Lambda::Permission

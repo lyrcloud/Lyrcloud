@@ -125,6 +125,8 @@ ${bold('Sites')} ${dim('(your domains on Lyrcloud DNS, CDN and Lyr Shield)')}
   sites security <domain> --alerts on|off   Attack emails for the site (on by default)
   sites block <domain> <ip|cidr>   Add an address to the site's block list
   sites attack <domain> on|off     Under Attack mode: every visitor's browser passes a short check first
+  sites dmarc <domain> [--range 7d|30d|90d]   Who sends email as the domain, and whether it passes SPF and DKIM
+  sites dmarc <domain> --policy none|quarantine|reject   Write the DMARC record (reports come to Lyrcloud)
 
 ${bold('Monitors')} ${dim('(uptime checks, alerts and public status pages)')}
   monitors                         Your monitors: status, 24 h uptime and response time
@@ -1824,6 +1826,30 @@ async function sitesCommand([action, domain, ip], flags) {
     return ok(`${address} is blocked on ${domain}. It reaches every edge location within a minute.`);
   }
   process.exitCode = 1;
+  if (action === 'dmarc') {
+    const policy = str('policy');
+    if (policy) {
+      if (!['none', 'quarantine', 'reject'].includes(policy)) {
+        process.exitCode = 1;
+        return fail('Use --policy none, quarantine or reject.');
+      }
+      const { record } = await api('PUT', path(domain, '/dmarc'), { sites: true, body: { policy } });
+      return ok(`_dmarc.${domain} TXT "${record}"`);
+    }
+    const range = ['7d', '30d', '90d'].includes(str('range')) ? str('range') : '30d';
+    const d = await api('GET', path(domain, '/dmarc'), { sites: true, query: { range } });
+    if (flags.json) return console.log(JSON.stringify(d, null, 2));
+    const r = d.dmarc;
+    console.log(`${bold(`_dmarc.${domain}`)}  ${d.record ? d.record : dim('no record')}  ${d.reporting ? green('reports come to Lyrcloud') : yellow('not reporting here')}`);
+    if (!d.reporting) console.log(dim(`  Send reports here: lyrcloud sites dmarc ${domain} --policy none`));
+    if (!r.messages) return console.log(dim(d.reporting ? 'No reports yet: each provider sends one a day, so allow 24–48 hours.' : 'No reports.'));
+    const pct = (n, of) => (of ? `${Math.round((n / of) * 100)}%` : '—');
+    console.log(`  ${bold(r.messages.toLocaleString())} messages in ${range} · ${bold(pct(r.pass, r.messages))} passed DMARC · ${r.reports} reports ${dim(`(last ${relativeTime(r.lastReportAt)})`)}`);
+    console.log(bold('\nSending sources'));
+    table(r.sources.map((s) => [s.ip, s.host || '—', s.messages.toLocaleString(), pct(s.pass, s.messages), pct(s.spf, s.messages), pct(s.dkim, s.messages)]), ['IP', 'HOST', 'MESSAGES', 'DMARC', 'SPF', 'DKIM']);
+    if (r.reporters.length) console.log(dim(`\nReported by ${r.reporters.map((o) => o.org).join(', ')}`));
+    return;
+  }
   if (action === 'attack' || action === 'under-attack') {
     const value = ip;
     if (!['on', 'off'].includes(value)) {

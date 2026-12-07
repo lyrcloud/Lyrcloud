@@ -46,6 +46,7 @@ import { DnssecError } from './dnssec.mjs';
 import { MailError } from './mail.mjs';
 import { siteStats, STATS_RANGES } from './stats.mjs';
 import { siteSecurity } from './security.mjs';
+import { DMARC_RANGES, reportsHere, suggestRecord } from './dmarc.mjs';
 
 export const route53 = new Route53Client({ region: 'us-east-1' });
 export const cloudfront = new CloudFrontClient({ region: 'us-east-1' });
@@ -745,7 +746,7 @@ export function createSites(ctx) {
         }
         return error(404, 'not_found');
       }
-      const match = path.match(/^\/domains\/sites\/([^/]+)(\/records|\/cdn|\/routing|\/purge|\/protect|\/dnssec|\/email|\/email\/destinations|\/stats|\/security)?$/);
+      const match = path.match(/^\/domains\/sites\/([^/]+)(\/records|\/cdn|\/routing|\/purge|\/protect|\/dnssec|\/email|\/email\/destinations|\/stats|\/security|\/dmarc)?$/);
       if (!match) return error(404, 'not_found');
       let site = await owned(decodeURIComponent(match[1]), who);
       if (!site) return error(404, 'That site isn’t in your account.');
@@ -813,6 +814,24 @@ export function createSites(ctx) {
           if (err.status === 504) return error(504, err.message);
           throw err;
         }
+      }
+      if (part === '/dmarc') {
+        if (!ctx.dmarc) return error(503, 'DMARC reports aren’t switched on for Lyrcloud yet.');
+        const name = `_dmarc.${site.domain}`;
+        const currentRecord = async () => (await zoneRecords(site.zoneId))
+          .filter((set) => set.Type === 'TXT' && setName(set) === name).map((set) => fromRecordSet(set, site.domain)?.values || []).flat()
+          .find((v) => /^v=DMARC1/i.test(v)) || null;
+        if (method === 'PUT') {
+          const policy = parseJson(event)?.policy;
+          if (!['none', 'quarantine', 'reject'].includes(policy)) return error(400, 'Send { "policy": "none" | "quarantine" | "reject" }.');
+          const value = suggestRecord(await currentRecord(), policy);
+          await putRecord(site, { type: 'TXT', name: '_dmarc', values: [value], ttl: 300 });
+          return json(200, { record: value, reporting: true });
+        }
+        if (method !== 'GET') return error(404, 'not_found');
+        const range = event.queryStringParameters?.range in DMARC_RANGES ? event.queryStringParameters.range : '30d';
+        const record = await currentRecord();
+        return json(200, { dmarc: await ctx.dmarc.summary(site.domain, range), record, reporting: reportsHere(record), suggested: suggestRecord(record), address: 'dmarc@lyrcloud.com' });
       }
       if (part === '/security') {
         if (method === 'PUT') {
