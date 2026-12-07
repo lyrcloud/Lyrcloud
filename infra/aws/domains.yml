@@ -487,9 +487,13 @@ Resources:
     Type: AWS::ApiGatewayV2::Route
     Properties: { ApiId: !Ref HttpApi, RouteKey: 'GET /public/mail/verify', Target: !Sub 'integrations/${Integration}', AuthorizationType: NONE }
 
+  EmailCheckRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref HttpApi, RouteKey: 'GET /public/email-check', Target: !Sub 'integrations/${Integration}', AuthorizationType: NONE }
+
   Stage:
     Type: AWS::ApiGatewayV2::Stage
-    DependsOn: [SearchRoute, DohGetRoute, DohPostRoute, LyrLookupRoute, LyrAvailableRoute, MailVerifyRoute]
+    DependsOn: [SearchRoute, DohGetRoute, DohPostRoute, LyrLookupRoute, LyrAvailableRoute, MailVerifyRoute, EmailCheckRoute]
     Properties:
       ApiId: !Ref HttpApi
       StageName: '$default'
@@ -515,6 +519,9 @@ Resources:
         'GET /public/lyr/available':
           ThrottlingBurstLimit: 10
           ThrottlingRateLimit: 5
+        'GET /public/email-check':
+          ThrottlingBurstLimit: 10
+          ThrottlingRateLimit: 3
 
   ApiInvokePermission:
     Type: AWS::Lambda::Permission

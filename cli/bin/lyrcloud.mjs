@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ApiError, api } from '../lib/api.mjs';
 import { AuthError, browserLogin, decodeJwt, passwordLogin, revoke } from '../lib/auth.mjs';
-import { CHALLENGE_URL, credentialsPath, deleteCredentials, DOCS_URL, FUNCTIONS_DOMAIN, LYR_SETUP_URL, readCredentials } from '../lib/config.mjs';
+import { CHALLENGE_URL, SITES_API_URL, credentialsPath, deleteCredentials, DOCS_URL, FUNCTIONS_DOMAIN, LYR_SETUP_URL, readCredentials } from '../lib/config.mjs';
 import { CONFIG_FILE, collectFiles, loadProject, nameError, ProjectError, projectSize } from '../lib/project.mjs';
 import { ask, bold, cyan, dim, fail, formatBytes, green, ok, red, relativeTime, table, warn, yellow } from '../lib/ui.mjs';
 import { createZip } from '../lib/zip.mjs';
@@ -127,6 +127,7 @@ ${bold('Sites')} ${dim('(your domains on Lyrcloud DNS, CDN and Lyr Shield)')}
   sites attack <domain> on|off     Under Attack mode: every visitor's browser passes a short check first
   sites dmarc <domain> [--range 7d|30d|90d]   Who sends email as the domain, and whether it passes SPF and DKIM
   sites dmarc <domain> --policy none|quarantine|reject   Write the DMARC record (reports come to Lyrcloud)
+  email-check <domain>             Grade any domain's SPF, DKIM, DMARC, MX, MTA-STS and BIMI (no sign-in)
 
 ${bold('Monitors')} ${dim('(uptime checks, alerts and public status pages)')}
   monitors                         Your monitors: status, 24 h uptime and response time
@@ -1864,7 +1865,30 @@ async function sitesCommand([action, domain, ip], flags) {
   fail(`Unknown sites command: ${action}. Try lyrcloud sites, sites security <domain>, sites block <domain> <ip> or sites attack <domain> on.`);
 }
 
-const COMMANDS = { login, logout, whoami, init, dev, deploy, list, ls: list, logs, tail: logs, delete: remove, rm: remove, storage, kv: kvCommand, bucket: bucketCommand, buckets: bucketCommand, ai: aiCommand, access: accessCommand, security: securityCommand, cache: cacheCommand, status, info: status, secrets: secretsCommand, secret: secretsCommand, releases: releasesCommand, rollback: rollbackCommand, suspend: suspendCommand, resume: resumeCommand, metrics: metricsCommand, tokens: tokensCommand, token: tokensCommand, db: dbCommand, database: dbCommand, databases: dbCommand, queues: queuesCommand, queue: queuesCommand, email: emailCommand, mail: emailCommand, vectors: vectorsCommand, vector: vectorsCommand, realtime: realtimeCommand, rt: realtimeCommand, workflows: workflowsCommand, workflow: workflowsCommand, wf: workflowsCommand, images: imagesCommand, image: imagesCommand, img: imagesCommand, browser: browserCommand, render: browserCommand, challenge: challengeCommand, captcha: challengeCommand, monitors: monitorsCommand, monitor: monitorsCommand, uptime: monitorsCommand, links: linksCommand, link: linksCommand, short: linksCommand, sites: sitesCommand, site: sitesCommand, zones: sitesCommand };
+// The free email security check (no sign-in): the same as lyrcloud.com/tools/email-check/.
+async function emailCheckCommand([domain], flags) {
+  need(domain, 'email-check <domain>');
+  let response;
+  try {
+    response = await fetch(`${SITES_API_URL}/public/email-check?domain=${encodeURIComponent(domain)}`);
+  } catch (err) {
+    throw new ApiError(0, `Couldn’t reach Lyrcloud (${err.cause?.code || err.message}).`);
+  }
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new ApiError(response.status, data.error || `Lyrcloud answered ${response.status}.`);
+  if (flags.json) return console.log(JSON.stringify(data, null, 2));
+  const paint = { A: green, B: green, C: yellow, D: yellow, F: red }[data.grade] || bold;
+  console.log(`${bold(data.domain)}  grade ${paint(bold(data.grade))} ${dim(`(${data.score}/100)`)}`);
+  const mark = { pass: green('✓'), warn: yellow('!'), fail: red('✗'), info: dim('·') };
+  for (const c of data.checks) {
+    console.log(`  ${mark[c.status]} ${bold(c.label)}  ${c.detail}`);
+    if (c.record) console.log(`      ${dim(c.record)}`);
+    if (c.fix) console.log(`      ${cyan('Fix:')} ${c.fix}`);
+  }
+  console.log(dim(`\nShare: https://www.lyrcloud.com/tools/email-check/?domain=${encodeURIComponent(data.domain)}`));
+}
+
+const COMMANDS = { login, logout, whoami, init, dev, deploy, list, ls: list, logs, tail: logs, delete: remove, rm: remove, storage, kv: kvCommand, bucket: bucketCommand, buckets: bucketCommand, ai: aiCommand, access: accessCommand, security: securityCommand, cache: cacheCommand, status, info: status, secrets: secretsCommand, secret: secretsCommand, releases: releasesCommand, rollback: rollbackCommand, suspend: suspendCommand, resume: resumeCommand, metrics: metricsCommand, tokens: tokensCommand, token: tokensCommand, db: dbCommand, database: dbCommand, databases: dbCommand, queues: queuesCommand, queue: queuesCommand, email: emailCommand, mail: emailCommand, vectors: vectorsCommand, vector: vectorsCommand, realtime: realtimeCommand, rt: realtimeCommand, workflows: workflowsCommand, workflow: workflowsCommand, wf: workflowsCommand, images: imagesCommand, image: imagesCommand, img: imagesCommand, browser: browserCommand, render: browserCommand, challenge: challengeCommand, captcha: challengeCommand, monitors: monitorsCommand, monitor: monitorsCommand, uptime: monitorsCommand, links: linksCommand, link: linksCommand, short: linksCommand, sites: sitesCommand, site: sitesCommand, zones: sitesCommand, 'email-check': emailCheckCommand, emailcheck: emailCheckCommand };
 
 // ---------------------------------------------------------------- main
 

@@ -1168,7 +1168,11 @@ async function loadSiteDmarc(name, range) {
   sites.dmarcLoading = true;
   sites.dmarcFor = `${name}|${range}`;
   try {
-    sites.dmarc = await domainsApi(`/domains/sites/${encodeURIComponent(name)}/dmarc?range=${encodeURIComponent(range)}`);
+    const [dmarc, check] = await Promise.all([
+      domainsApi(`/domains/sites/${encodeURIComponent(name)}/dmarc?range=${encodeURIComponent(range)}`),
+      fetch(`${DOMAINS_API_BASE}/public/email-check?domain=${encodeURIComponent(name)}`).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+    ]);
+    sites.dmarc = { ...dmarc, check };
     sites.dmarcError = '';
   } catch (error) {
     sites.dmarc = null;
@@ -1207,7 +1211,12 @@ siteViews.dmarc = (site, route) => {
       <p class="muted small">${ready ? `${pct(r.pass, r.messages)} of your mail passed over ${range}: you can move to Quarantine, then Reject.` : 'Stay on Monitor until nearly all your mail passes (98% or more), or real mail from a service you forgot could be lost.'}</p>` : ''}
     </section>`;
   const stat = (label, value) => `<div class="stat"><span>${label}</span><strong>${value}</strong></div>`;
-  if (!r.messages) return `${head}${recordPanel}<section class="panel"><p class="muted">${d.reporting ? 'No reports yet. They arrive once a day from each provider, so the first ones show up within 24–48 hours.' : 'Reports show up here once they’re sent to Lyrcloud.'}</p></section>`;
+  const STATE = { pass: ['ok', 'Pass'], warn: ['pending', 'Needs work'], fail: ['bad', 'Fail'], info: ['', 'Optional'] };
+  const checkPanel = d.check ? `<section class="panel">
+      <div class="panel-head"><h2>Email security check: grade ${esc(d.check.grade)}</h2><a class="link small" href="/tools/email-check/?domain=${encodeURIComponent(site.domain)}" target="_blank" rel="noopener">Share</a></div>
+      <ul class="bars events-list">${d.check.checks.map((c) => `<li><span><b>${esc(c.label)}</b> <span class="status ${STATE[c.status][0]}">${STATE[c.status][1]}</span><br><span class="muted small">${esc(c.detail)}${c.fix ? ` Fix: ${esc(c.fix)}` : ''}</span></span></li>`).join('')}</ul>
+    </section>` : '';
+  if (!r.messages) return `${head}${recordPanel}${checkPanel}<section class="panel"><p class="muted">${d.reporting ? 'No reports yet. They arrive once a day from each provider, so the first ones show up within 24–48 hours.' : 'Reports show up here once they’re sent to Lyrcloud.'}</p></section>`;
   const max = Math.max(1, ...r.series.map((p) => p.messages));
   return `
     ${head}
@@ -1229,6 +1238,7 @@ siteViews.dmarc = (site, route) => {
       </tbody></table></div>
       <p class="muted small">A source that fails is either a service you use that isn’t set up yet (add it to SPF or turn on its DKIM signing) or someone sending as you.</p>
     </section>
+    ${checkPanel}
     <section class="panel"><div class="panel-head"><h2>Reported by</h2></div>
       <ul class="bars events-list">${r.reporters.map((o) => `<li><span>${esc(o.org)}</span><b>${o.messages.toLocaleString()}</b></li>`).join('')}</ul>
     </section>

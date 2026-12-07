@@ -111,6 +111,7 @@ function footer() {
             ['/developers/', 'Developer hub'],
             ['/developers/#quickstart', 'Quickstart'],
             ['/developers/#cli', 'CLI reference'],
+            ['/tools/email-check/', 'Email security check'],
             ['/dash/', 'Dashboard'],
           ])}
           ${column('Lyr platforms', [

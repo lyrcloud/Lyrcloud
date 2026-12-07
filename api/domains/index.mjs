@@ -98,6 +98,7 @@ import { isStaff, planFor, roleFor } from '../account/roles.mjs';
 import { recordSale, reverseSale } from '../account/affiliate-ledger.mjs';
 import { createSites, SiteError } from './sites.mjs';
 import { createDmarc, DMARC_ADDRESS } from './dmarc.mjs';
+import { checkEmail, cleanCheckDomain } from './emailcheck.mjs';
 import { createDnssec, DnssecError } from './dnssec.mjs';
 import { createMail } from './mail.mjs';
 import { issueCertificate, LEAF_DAYS, publicKeyFrom } from './lyrca.mjs';
@@ -915,6 +916,27 @@ async function availabilityMany(domains) {
 }
 
 const offer = (domain, status, q) => ({ domain, tld: tldOf(domain), available: status === 'AVAILABLE', status, price: q.register, renew: q.renew });
+
+// The free email security check (emailcheck.mjs). API Gateway throttles the route; each container also keeps a
+// short per-IP count so one visitor can't use it as a DNS cannon.
+const emailChecks = new Map();
+async function emailCheck(event) {
+  const domain = cleanCheckDomain(event.queryStringParameters?.domain);
+  if (!domain) return error(400, 'Enter a domain, like example.com.');
+  const ip = event.requestContext?.http?.sourceIp || '-';
+  const minute = Math.floor(Date.now() / 60_000);
+  const seen = emailChecks.get(ip);
+  const count = seen?.minute === minute ? seen.count + 1 : 1;
+  emailChecks.set(ip, { minute, count });
+  if (emailChecks.size > 5000) emailChecks.clear();
+  if (count > 10) return error(429, 'That’s a lot of checks. Try again in a minute.');
+  try {
+    return json(200, await checkEmail(domain));
+  } catch (err) {
+    console.error('email check failed', domain, err.code || err.name);
+    return error(502, 'DNS didn’t answer in time. Try again.');
+  }
+}
 
 async function search(event) {
   const q = String(event.queryStringParameters?.q || '').slice(0, 253);
@@ -2765,6 +2787,7 @@ export const handler = async (event) => {
     if (path === '/public/lyr/lookup' && method === 'GET') return await lyrLookup(event);
     if (path === '/public/lyr/available' && method === 'GET') return await lyrAvailable(event);
     if (path === '/public/mail/verify' && method === 'GET') return await confirmMailDestination(event);
+    if (path === '/public/email-check' && method === 'GET') return await emailCheck(event);
 
     const who = await caller(event);
     if (!who) return error(401, 'unauthorized');

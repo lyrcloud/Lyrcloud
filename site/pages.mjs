@@ -1203,6 +1203,38 @@ ${ctaBand('Want a name that works everywhere today?', 'Register a .com, .io, .de
     </main>`,
 };
 
+const emailCheckPage = {
+  route: '/tools/email-check/',
+  title: 'Email security check',
+  description: 'Free email security check: grade any domain’s SPF, DKIM, DMARC, MX, MTA-STS and BIMI, with the exact records to fix it.',
+  scripts: ['/src/email-check.js'],
+  body: `
+    <main>
+${pageHero({
+  eyebrow: 'Free tool',
+  title: 'Can someone send email as your domain?',
+  lede: 'Check SPF, DKIM, DMARC and more in seconds. You get a grade and the exact records to fix every problem.',
+})}
+      <section class="section tight">
+        <form class="domain-search glass-card" id="email-check">
+          <input name="domain" id="email-check-domain" placeholder="yourcompany.com" aria-label="Domain to check" autocomplete="off" autocapitalize="off" spellcheck="false" required />
+          <button class="button primary" type="submit">Check</button>
+        </form>
+        <div class="email-check-result" id="email-check-result" role="status" aria-live="polite"></div>
+      </section>
+      <section class="section">
+        <div class="section-heading compact"><h2>What we check</h2><p>Only public DNS records, nothing is sent to your domain.</p></div>
+        <div class="faq">
+          <details><summary>SPF</summary><p>Lists the servers allowed to send mail for your domain. We check there’s exactly one record, that it ends strictly (-all), and that it stays within the 10 DNS lookups receivers allow.</p></details>
+          <details><summary>DMARC</summary><p>Tells receivers what to do with mail that fails SPF and DKIM, and where to send reports. Without it, anyone can send convincing mail as you and you never find out.</p></details>
+          <details><summary>DKIM</summary><p>A signature on every message. We look for keys on the selectors common providers use; yours may use its own name.</p></details>
+          <details><summary>MTA-STS, TLS reporting and BIMI</summary><p>Encryption for mail delivered to you, reports when it fails, and your logo beside your mail in supporting inboxes.</p></details>
+        </div>
+      </section>
+${ctaBand('See every service that sends as you.', 'Put your domain on Lyrcloud DNS and get DMARC reports in your dashboard: which servers send your mail, and whether it passes. Free on every plan.')}
+    </main>`,
+};
+
 const pricingPage = {
   route: '/pricing/',
   title: 'Pricing',
@@ -1614,6 +1646,7 @@ export const pages = [
   networkPage,
   domainsPage,
   lyrPage,
+  emailCheckPage,
   pricingPage,
   aboutPage,
   partnersPage,
