@@ -316,6 +316,7 @@ function sidebar(route) {
         ['events', 'Security events', '⚑'],
         ['email', 'Email', '✉'],
         ['dmarc', 'DMARC reports', '✔'],
+        ['backups', 'Backups', '⟲'],
         ['analytics', 'Traffic', icons.analytics],
       ].map(([tab, label, icon]) => [`#/zones/${encodeURIComponent(zone.name)}/${tab}`, label, icon, route.tab === tab])
     : [];
@@ -820,6 +821,9 @@ function sitesAfterRender(route) {
   const dmarcRange = route.params?.get('range') || '30d';
   if (route.tab === 'dmarc' && (sites.dmarcFor !== `${route.zone}|${dmarcRange}`) && !sites.dmarcLoading) loadSiteDmarc(route.zone, dmarcRange);
   if (route.tab === 'events' && (sites.eventsFor !== `${route.zone}|${range}`) && !sites.eventsLoading) loadSiteEvents(route.zone, range);
+  if (route.tab === 'backups' && sites.backupsFor !== route.zone && !sites.backupsLoading) loadSiteBackups(route.zone);
+  const at = route.params?.get('at') || '';
+  if (route.tab === 'backups' && at && sites.backupPointFor !== `${route.zone}|${at}` && !sites.backupPointLoading) loadSiteBackupPoint(route.zone, at);
   // Name servers and CDN changes move on by themselves; keep the page fresh meanwhile.
   const site = sites.detail;
   if (site && site.domain === route.zone && (site.status !== 'active' || (site.cdn && site.cdn.status !== 'live' && site.cdn.status !== 'error'))) {
@@ -1162,6 +1166,78 @@ siteViews.analytics = (site, route) => {
       ${table('Top countries', stats.countries.length ? `<ul class="bars">${stats.countries.map((row) => `<li><span>${esc(row.country)}</span><b>${row.requests.toLocaleString()}</b></li>`).join('')}</ul>` : '')}
     </div>
     <p class="muted small">From the CDN’s access logs, kept 30 days. Figures can trail live traffic by a few minutes.</p>`;
+};
+
+// Backups: the site's nightly restore points (api/domains/site-backups.mjs). How far back depends on the plan.
+async function loadSiteBackups(name) {
+  sites.backupsLoading = true;
+  sites.backupsFor = name;
+  try {
+    sites.backups = await domainsApi(`/domains/sites/${encodeURIComponent(name)}/backups`);
+    sites.backupsError = '';
+  } catch (error) {
+    sites.backups = null;
+    sites.backupsError = error.message;
+  }
+  sites.backupsLoading = false;
+  if (currentRoute?.view === 'zone' && currentRoute.zone === name) render();
+}
+
+async function loadSiteBackupPoint(name, id) {
+  sites.backupPointLoading = true;
+  sites.backupPointFor = `${name}|${id}`;
+  try {
+    sites.backupPoint = await domainsApi(`/domains/sites/${encodeURIComponent(name)}/backups/${encodeURIComponent(id)}`);
+    sites.backupPointError = '';
+  } catch (error) {
+    sites.backupPoint = null;
+    sites.backupPointError = error.message;
+  }
+  sites.backupPointLoading = false;
+  if (currentRoute?.view === 'zone' && currentRoute.zone === name) render();
+}
+
+const KEEP_TEXT = { launch: 'the last 7 days', scale: 'the last 30 days', enterprise: 'the last 30 days and the last 12 months' };
+
+siteViews.backups = (site, route) => {
+  const head = pageHead('Backups', `Every night Lyrcloud keeps a copy of <b>${esc(site.domain)}</b>’s DNS records and security rules. Put them back as they were on any night your plan reaches.`);
+  if (sites.backupsError && sites.backupsFor === site.domain) return `${head}<section class="panel"><p class="form-error">${esc(sites.backupsError)}</p></section>`;
+  const b = sites.backupsFor === site.domain ? sites.backups : null;
+  if (!b) return `${head}<section class="panel"><p class="muted">Loading restore points…</p></section>`;
+  const at = route.params?.get('at') || '';
+  const reach = `<p class="muted small">Your ${esc(planName(b.plan))} plan keeps ${KEEP_TEXT[b.plan] || KEEP_TEXT.launch}.${b.plan !== 'enterprise' ? ' <a class="link" href="#/plans">Upgrade</a> to go further back.' : ''}</p>`;
+  if (!b.points.length) return `${head}<section class="panel"><p class="muted">No restore points yet. The first one is made tonight.</p>${reach}</section>`;
+  const label = (p) => (p.kind === 'monthly' ? `${new Date(`${p.id}-01T12:00:00Z`).toLocaleDateString(undefined, { month: 'long', year: 'numeric' })} (monthly)` : new Date(`${p.id}T12:00:00Z`).toLocaleDateString(undefined, { dateStyle: 'medium' }));
+  const list = `<section class="panel">
+      <div class="panel-head"><h2>Restore points</h2></div>
+      <div class="row">${b.points.map((p) => `<a class="btn small${p.id === at ? ' primary' : ''}" href="#/zones/${encodeURIComponent(site.domain)}/backups?at=${encodeURIComponent(p.id)}">${esc(label(p))}</a>`).join('')}</div>
+      ${reach}
+    </section>`;
+  if (!at) return `${head}${list}<section class="panel"><p class="muted">Pick a night to see what restoring it would change.</p></section>`;
+  const key = `${site.domain}|${at}`;
+  if (sites.backupPointError && sites.backupPointFor === key) return `${head}${list}<section class="panel"><p class="form-error">${esc(sites.backupPointError)}</p></section>`;
+  const p = sites.backupPointFor === key ? sites.backupPoint : null;
+  if (!p) return `${head}${list}<section class="panel"><p class="muted">Reading that night’s copy…</p></section>`;
+  const rec = (r) => `<span class="mono">${esc(r.type)} ${esc(r.label)}</span> <span class="muted small">${esc(r.values.join(', '))}</span>`;
+  const r = p.restore;
+  const same = !r.add.length && !r.remove.length && !r.change.length;
+  const rows = [
+    ...r.add.map((x) => `<li><span><span class="status ok">Add back</span> ${rec(x)}</span></li>`),
+    ...r.change.map((x) => `<li><span><span class="status pending">Change</span> ${rec(x.before)} → <span class="muted small">${esc(x.after.values.join(', '))}</span></span></li>`),
+    ...r.remove.map((x) => `<li><span><span class="status bad">Remove</span> ${rec(x)} <span class="muted small">(added since)</span></span></li>`),
+  ];
+  return `${head}${list}
+    <section class="panel">
+      <div class="panel-head"><h2>${esc(label(p.point))}</h2><button class="btn small" data-action="site-backup-download">Download zone file</button></div>
+      ${same ? '<p class="muted">Your DNS records are the same as that night.</p>' : `<p>Restoring puts your DNS records back as they were:</p><ul class="bars events-list">${rows.join('')}</ul>`}
+      ${r.rulesDiffer ? `<label class="check-row"><input type="checkbox" id="restore-rules" /> Also put the security rules (firewall, IP lists, countries, redirects) back as they were</label>` : ''}
+      <p class="muted small">Name servers, the CDN’s records and its HTTPS certificate records are never changed by a restore.</p>
+      ${same && !r.rulesDiffer ? '' : `<p><button class="btn primary" data-action="site-backup-restore" data-id="${esc(p.point.id)}">Restore</button></p>`}
+    </section>
+    <section class="panel">
+      <div class="panel-head"><h2>Records that night</h2><span class="muted small">${p.records.length}</span></div>
+      <ul class="bars events-list">${p.records.map((x) => `<li><span>${rec(x)}</span></li>`).join('')}</ul>
+    </section>`;
 };
 
 // DMARC reports: who sends mail as the domain, from the aggregate reports mailbox providers send dmarc@lyrcloud.com.
@@ -4751,6 +4827,33 @@ const clickActions = {
   },
   'audit-refresh': () => { auditLog.entries = null; auditLog.error = ''; render(); },
   'audit-more': () => loadAudit(true),
+  'site-backup-download': () => {
+    const p = sites.backupPoint;
+    if (!p) return;
+    const url = URL.createObjectURL(new Blob([p.zoneFile], { type: 'text/plain' }));
+    const a = Object.assign(document.createElement('a'), { href: url, download: `${currentRoute.zone}-${p.point.id}.zone` });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  },
+  'site-backup-restore': async (target) => {
+    const name = currentRoute.zone;
+    const id = target.dataset.id;
+    const rules = document.getElementById('restore-rules')?.checked === true;
+    if (!confirmed(target, `Put ${name}’s DNS records${rules ? ' and security rules' : ''} back as they were on ${id}? Changes made since are undone.`)) return;
+    target.disabled = true;
+    try {
+      const { restored } = await domainsApi(`/domains/sites/${encodeURIComponent(name)}/backups/${encodeURIComponent(id)}/restore`, { method: 'POST', body: JSON.stringify({ dns: true, rules }) });
+      toast(`Restored ${restored.dns} DNS change${restored.dns === 1 ? '' : 's'}${restored.rules ? ' and the security rules' : ''}`);
+      sites.backupPointFor = null;
+      sites.detailFor = null;
+      render();
+    } catch (error) {
+      target.disabled = false;
+      toast(error.message);
+    }
+  },
   'site-dmarc-policy': async (target) => {
     const policy = target.value && target.type === 'radio' ? target.value : target.dataset.value || 'none';
     if (policy === 'reject' && !confirm('Reject mail that fails DMARC? Real mail from a service that isn’t set up yet would be refused.')) return render();

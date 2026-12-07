@@ -111,3 +111,8 @@ test('a CI token shows as the actor', async () => {
   assert.equal(puts[0].input.Item.actor, 'CI token github');
   assert.equal(puts[0].input.Item.action, 'Deployed the function');
 });
+
+test('restoring a site from a backup reads as words', () => {
+  const ev = { body: JSON.stringify({ rules: true }) };
+  assert.deepEqual(describe('POST', '/domains/sites/shop.example/backups/2026-12-07/restore', ev), { action: 'Restored DNS records and security rules from the 2026-12-07 backup', target: 'shop.example' });
+});

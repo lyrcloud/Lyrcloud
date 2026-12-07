@@ -127,6 +127,8 @@ ${bold('Sites')} ${dim('(your domains on Lyrcloud DNS, CDN and Lyr Shield)')}
   sites attack <domain> on|off     Under Attack mode: every visitor's browser passes a short check first
   sites dmarc <domain> [--range 7d|30d|90d]   Who sends email as the domain, and whether it passes SPF and DKIM
   sites dmarc <domain> --policy none|quarantine|reject   Write the DMARC record (reports come to Lyrcloud)
+  sites backups <domain> [point] [--zone-file]   Nightly restore points; what restoring one would change
+  sites restore <domain> <point> [--rules]       Put DNS records (and security rules) back as they were
   email-check <domain>             Grade any domain's SPF, DKIM, DMARC, MX, MTA-STS and BIMI (no sign-in)
   audit [--limit 50] [--json]      Your audit log: every change to sites, DNS, security and domains
 
@@ -192,7 +194,7 @@ function parseArgs(argv) {
   const positional = [];
   const flags = {};
   const aliases = { f: 'follow', y: 'yes', p: 'port', h: 'help', v: 'version', n: 'name', o: 'out' };
-  const valued = new Set(['port', 'since', 'name', 'prefix', 'ttl', 'file', 'out', 'type', 'system', 'max-tokens', 'month', 'path', 'range', 'message', 'label', 'delay', 'from', 'to', 'subject', 'text', 'html', 'cc', 'reply-to', 'dimensions', 'metric', 'model', 'top-k', 'filter', 'metadata', 'id', 'user', 'channels', 'params', 'payload', 'limit', 'expires', 'width', 'height', 'format', 'wait', 'selector', 'output', 'hosts', 'difficulty', 'interval', 'keyword', 'expect', 'method', 'timeout', 'emails', 'webhook', 'title', 'monitors', 'slug', 'domain', 'days']);
+  const valued = new Set(['port', 'since', 'name', 'prefix', 'ttl', 'file', 'out', 'type', 'system', 'max-tokens', 'month', 'path', 'range', 'message', 'label', 'delay', 'from', 'to', 'subject', 'text', 'html', 'cc', 'reply-to', 'dimensions', 'metric', 'model', 'top-k', 'filter', 'metadata', 'id', 'user', 'channels', 'params', 'payload', 'limit', 'expires', 'width', 'height', 'format', 'wait', 'selector', 'output', 'hosts', 'difficulty', 'interval', 'keyword', 'expect', 'method', 'timeout', 'emails', 'webhook', 'title', 'monitors', 'slug', 'domain', 'days', 'policy']);
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--') {
@@ -1827,7 +1829,32 @@ async function sitesCommand([action, domain, ip], flags) {
     await api('PUT', path(domain, '/protect'), { sites: true, body: { ips: { allow: [], block } } });
     return ok(`${address} is blocked on ${domain}. It reaches every edge location within a minute.`);
   }
-  process.exitCode = 1;
+  if (action === 'backups') {
+    const id = ip;
+    if (!id) {
+      const b = await api('GET', path(domain, '/backups'), { sites: true });
+      if (flags.json) return console.log(JSON.stringify(b, null, 2));
+      if (!b.points.length) return console.log(dim('No restore points yet. The first one is made tonight.'));
+      table(b.points.map((p) => [p.id, p.kind]), ['RESTORE POINT', 'KIND']);
+      return console.log(dim(`\nYour ${b.plan} plan keeps ${b.keep.daily} days${b.keep.monthly ? ` and ${b.keep.monthly} months` : ''}. See one: lyrcloud sites backups ${domain} <point>`));
+    }
+    const p = await api('GET', path(domain, `/backups/${encodeURIComponent(id)}`), { sites: true });
+    if (flags['zone-file']) return process.stdout.write(p.zoneFile);
+    if (flags.json) return console.log(JSON.stringify(p, null, 2));
+    const rec = (r) => `${r.type} ${r.label} ${dim(r.values.join(', '))}`;
+    const r = p.restore;
+    if (!r.add.length && !r.remove.length && !r.change.length) console.log(green(`DNS records are the same as on ${id}.`));
+    for (const x of r.add) console.log(`${green('+ add back')}  ${rec(x)}`);
+    for (const x of r.change) console.log(`${yellow('~ change')}    ${rec(x.before)} → ${x.after.values.join(', ')}`);
+    for (const x of r.remove) console.log(`${red('- remove')}    ${rec(x)} ${dim('(added since)')}`);
+    if (r.rulesDiffer) console.log(dim('Security rules differ too (restore them with --rules).'));
+    return console.log(dim(`\nRestore: lyrcloud sites restore ${domain} ${id}${r.rulesDiffer ? ' [--rules]' : ''}   Zone file: --zone-file`));
+  }
+  if (action === 'restore') {
+    const id = need(ip, 'sites restore <domain> <restore point>');
+    const { restored } = await api('POST', path(domain, `/backups/${encodeURIComponent(id)}/restore`), { sites: true, body: { dns: true, rules: flags.rules === true } });
+    return ok(`Restored ${restored.dns} DNS change${restored.dns === 1 ? '' : 's'}${restored.rules ? ' and the security rules' : ''} on ${domain} from ${id}.`);
+  }
   if (action === 'dmarc') {
     const policy = str('policy');
     if (policy) {
@@ -1863,6 +1890,7 @@ async function sitesCommand([action, domain, ip], flags) {
       ? `Under Attack mode is on for ${domain}. Visitors' browsers pass a short check first (once a day); bots and floods stop at the edge. Turn it off when it's over: non-browser clients can't get through.`
       : `Under Attack mode is off for ${domain}.`);
   }
+  process.exitCode = 1;
   fail(`Unknown sites command: ${action}. Try lyrcloud sites, sites security <domain>, sites block <domain> <ip> or sites attack <domain> on.`);
 }
 

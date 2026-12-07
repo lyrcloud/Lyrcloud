@@ -1,0 +1,173 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  Lyr Backup (api/backup/): every night, copies of every DynamoDB table, Cognito user pool and Route 53 zone in
+  the account, per-site restore points for Lyrcloud customers, and a versioned mirror of the buckets that hold
+  uploaded files. Pay per use: a few MB of snapshots and the mirrored files, kept 35 days (monthly ones a year).
+
+Parameters:
+  ArtifactsBucketName:
+    Type: String
+  LambdaCodeS3Key:
+    Type: String
+  MirrorSources:
+    Type: CommaDelimitedList
+    Description: Buckets of uploaded files to mirror (website buckets are rebuilt from git and left out).
+  AlertEmail:
+    Type: String
+    Default: ''
+    Description: Who hears about a night with problems.
+  MailFrom:
+    Type: String
+    Default: 'Lyr Backup <no-reply@lyrcloud.com>'
+  SitesTable:
+    Type: String
+    Default: lyrcloud-domains
+
+Resources:
+  SnapshotBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub 'lyrcloud-backups-${AWS::AccountId}'
+      PublicAccessBlockConfiguration: { BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true }
+      OwnershipControls: { Rules: [{ ObjectOwnership: BucketOwnerEnforced }] }
+      BucketEncryption: { ServerSideEncryptionConfiguration: [{ ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 } }] }
+      LifecycleConfiguration:
+        Rules:
+          - { Id: daily, Status: Enabled, Prefix: daily/, ExpirationInDays: 35 }
+          - { Id: site-daily, Status: Enabled, Prefix: site-daily/, ExpirationInDays: 35 }
+          - { Id: monthly, Status: Enabled, Prefix: monthly/, ExpirationInDays: 400 }
+          - { Id: site-monthly, Status: Enabled, Prefix: site-monthly/, ExpirationInDays: 400 }
+
+  MirrorBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub 'lyrcloud-backup-mirror-${AWS::AccountId}'
+      VersioningConfiguration: { Status: Enabled }
+      PublicAccessBlockConfiguration: { BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true }
+      OwnershipControls: { Rules: [{ ObjectOwnership: BucketOwnerEnforced }] }
+      BucketEncryption: { ServerSideEncryptionConfiguration: [{ ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 } }] }
+      LifecycleConfiguration:
+        Rules:
+          - Id: old-versions
+            Status: Enabled
+            NoncurrentVersionExpiration: { NoncurrentDays: 35 }
+            ExpiredObjectDeleteMarker: true
+            AbortIncompleteMultipartUpload: { DaysAfterInitiation: 2 }
+
+  # Both buckets refuse anything but TLS.
+  SnapshotBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref SnapshotBucket
+      PolicyDocument:
+        Statement:
+          - { Sid: TlsOnly, Effect: Deny, Principal: '*', Action: 's3:*', Resource: [!GetAtt SnapshotBucket.Arn, !Sub '${SnapshotBucket.Arn}/*'], Condition: { Bool: { 'aws:SecureTransport': 'false' } } }
+  MirrorBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref MirrorBucket
+      PolicyDocument:
+        Statement:
+          - { Sid: TlsOnly, Effect: Deny, Principal: '*', Action: 's3:*', Resource: [!GetAtt MirrorBucket.Arn, !Sub '${MirrorBucket.Arn}/*'], Condition: { Bool: { 'aws:SecureTransport': 'false' } } }
+
+  BackupRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - { Effect: Allow, Principal: { Service: lambda.amazonaws.com }, Action: sts:AssumeRole }
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: ReadEverythingWriteBackups
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: dynamodb:ListTables
+                Resource: '*'
+              - Effect: Allow
+                Action: dynamodb:Scan
+                Resource: !Sub 'arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/*'
+              - Effect: Allow
+                Action: [cognito-idp:ListUserPools]
+                Resource: '*'
+              - Effect: Allow
+                Action: [cognito-idp:ListUsers]
+                Resource: !Sub 'arn:aws:cognito-idp:${AWS::Region}:${AWS::AccountId}:userpool/*'
+              - Effect: Allow
+                Action: [route53:ListHostedZones, route53:ListResourceRecordSets]
+                Resource: '*'
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !Split [',', !Sub ['arn:aws:s3:::${J}', { J: !Join [',arn:aws:s3:::', !Ref MirrorSources] }]]
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Split [',', !Sub ['arn:aws:s3:::${J}/*', { J: !Join ['/*,arn:aws:s3:::', !Ref MirrorSources] }]]
+              - Effect: Allow
+                Action: [s3:PutObject]
+                Resource: !Sub '${SnapshotBucket.Arn}/*'
+              - Effect: Allow
+                Action: [s3:ListBucket]
+                Resource: [!GetAtt MirrorBucket.Arn]
+              - Effect: Allow
+                Action: [s3:PutObject, s3:DeleteObject]
+                Resource: !Sub '${MirrorBucket.Arn}/*'
+              - Effect: Allow
+                Action: ses:SendEmail
+                Resource: !Sub 'arn:aws:ses:${AWS::Region}:${AWS::AccountId}:identity/*'
+
+  BackupFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: lyrcloud-backups
+      Runtime: nodejs24.x
+      Handler: index.handler
+      Role: !GetAtt BackupRole.Arn
+      MemorySize: 1024
+      Timeout: 900
+      Environment:
+        Variables:
+          SNAPSHOT_BUCKET: !Ref SnapshotBucket
+          MIRROR_BUCKET: !Ref MirrorBucket
+          MIRROR_SOURCES: !Join [',', !Ref MirrorSources]
+          SITES_TABLE: !Ref SitesTable
+          ALERT_EMAIL: !Ref AlertEmail
+          MAIL_FROM: !Ref MailFrom
+      Code:
+        S3Bucket: !Ref ArtifactsBucketName
+        S3Key: !Ref LambdaCodeS3Key
+
+  BackupLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/lyrcloud-backups
+      RetentionInDays: 30
+
+  NightlyRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Description: Lyr Backup, every night at 03:30 UTC
+      ScheduleExpression: cron(30 3 * * ? *)
+      Targets:
+        - Arn: !GetAtt BackupFunction.Arn
+          Id: backup
+          Input: '{"task":"backup"}'
+  NightlyPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref BackupFunction
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt NightlyRule.Arn
+
+Outputs:
+  SnapshotBucket:
+    Value: !Ref SnapshotBucket
+  MirrorBucket:
+    Value: !Ref MirrorBucket

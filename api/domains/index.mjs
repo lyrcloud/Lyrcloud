@@ -57,7 +57,7 @@ import { GetSecretValueCommand, PutSecretValueCommand, SecretsManagerClient } fr
 import { ChangeResourceRecordSetsCommand, ListResourceRecordSetsCommand, Route53Client } from '@aws-sdk/client-route-53';
 import { GetEmailIdentityCommand, SendEmailCommand, SESv2Client } from '@aws-sdk/client-sesv2';
 import { SESClient } from '@aws-sdk/client-ses';
-import { GetObjectCommand as GetS3Object, S3Client } from '@aws-sdk/client-s3';
+import { GetObjectCommand as GetS3Object, ListObjectsV2Command, S3Client } from '@aws-sdk/client-s3';
 import { ACMClient, DescribeCertificateCommand, ListCertificatesCommand } from '@aws-sdk/client-acm';
 import { CloudWatchLogsClient } from '@aws-sdk/client-cloudwatch-logs';
 import {
@@ -101,6 +101,7 @@ import { createDmarc, DMARC_ADDRESS } from './dmarc.mjs';
 import { checkEmail, cleanCheckDomain } from './emailcheck.mjs';
 import { createReports } from './report.mjs';
 import { createAudit } from './audit.mjs';
+import { createSiteBackups } from './site-backups.mjs';
 import { siteSecurity } from './security.mjs';
 import { siteStats } from './stats.mjs';
 import { createDnssec, DnssecError } from './dnssec.mjs';
@@ -320,7 +321,10 @@ const sites = createSites({
   dnssec: () => dnssecService,
   mail: () => mailService,
   get dmarc() { return dmarcService; },
+  siteBackups: () => siteBackups,
 });
+// Restore points for sites, from Lyr Backup's nightly files (site-backups.mjs; off until BACKUP_BUCKET is set).
+const siteBackups = env.BACKUP_BUCKET ? createSiteBackups({ s3, commands: { GetObject: GetS3Object, ListObjectsV2: ListObjectsV2Command }, bucket: env.BACKUP_BUCKET }) : null;
 
 // The registrar side of DNSSEC for domains registered here (DNA publishes DS records; OpenSRS isn't wired yet).
 async function dnssecRegistrar(domain) {

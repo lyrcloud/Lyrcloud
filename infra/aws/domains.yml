@@ -304,6 +304,18 @@ Resources:
                 Resource:
                   - !Sub 'arn:aws:s3:::lyrcloud-mail-forwarding-${AWS::AccountId}/in/*'
                   - !Sub 'arn:aws:s3:::lyrcloud-mail-forwarding-${AWS::AccountId}/dmarc/*'
+              # Sites' restore points from Lyr Backup (infra/aws/backups.yml): only the per-site files.
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource:
+                  - !Sub 'arn:aws:s3:::lyrcloud-backups-${AWS::AccountId}/site-daily/*'
+                  - !Sub 'arn:aws:s3:::lyrcloud-backups-${AWS::AccountId}/site-monthly/*'
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !Sub 'arn:aws:s3:::lyrcloud-backups-${AWS::AccountId}'
+                Condition:
+                  StringLike:
+                    s3:prefix: ['site-daily/*', 'site-monthly/*']
               - Effect: Allow
                 Action: logs:StartQuery
                 Resource:
@@ -353,6 +365,7 @@ Resources:
           SHIELD_LOG_GROUP: !Ref ShieldLogGroupName
           DNSSEC_KMS_KEY_ARN: !GetAtt DnssecKey.Arn
           MAIL_BUCKET: !Ref MailBucket
+          BACKUP_BUCKET: !Sub 'lyrcloud-backups-${AWS::AccountId}'
           MAIL_FUNCTION_ARN: !Sub 'arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:lyrcloud-domains'
       Code:
         S3Bucket: !Ref ArtifactsBucketName

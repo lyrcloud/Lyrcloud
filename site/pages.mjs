@@ -1028,6 +1028,7 @@ const comparison = [
   ['Security events & attack emails', '✓', '✓', '✓'],
   ['Under Attack mode', '✓', '✓', '✓'],
   ['DMARC reports (who sends email as you)', '✓', '✓', '✓'],
+  ['Nightly backups of DNS records and security rules (one-click restore)', '7 days', '30 days', '30 days + 12 months'],
   ['Custom domains', '3', 'Unlimited', 'Unlimited'],
   ['Edge function requests', '100k / day', '10M / month', 'Custom'],
   ['Managed WAF rulesets', '—', '✓', '✓'],

@@ -45,6 +45,7 @@ import { cleanProtect, cleanRouting, DEFAULT_PROTECT, EdgeError, isS3Host, newEd
 import { DnssecError } from './dnssec.mjs';
 import { MailError } from './mail.mjs';
 import { siteStats, STATS_RANGES } from './stats.mjs';
+import { dnsRestorePlan, publicSet, zoneFile } from './site-backups.mjs';
 import { siteSecurity } from './security.mjs';
 import { DMARC_RANGES, reportsHere, suggestRecord } from './dmarc.mjs';
 
@@ -265,7 +266,7 @@ export function createSites(ctx) {
       routing: { routes: site.routing?.routes || [], spa: site.routing?.spa === true },
       ...(bucketPolicyFor(site) ? { bucketPolicy: bucketPolicyFor(site) } : {}),
       protect: { ...DEFAULT_PROTECT, ...(site.protect || {}) },
-      features: { edge: Boolean(KVS_ARN), firewall: Boolean(KVS_ARN), dnssec: Boolean(dnssec()?.available()), email: Boolean(mail()?.on()), stats: Boolean(logs && CDN_LOG_GROUP), security: Boolean(logs && SHIELD_LOG_GROUP) },
+      features: { edge: Boolean(KVS_ARN), firewall: Boolean(KVS_ARN), dnssec: Boolean(dnssec()?.available()), email: Boolean(mail()?.on()), stats: Boolean(logs && CDN_LOG_GROUP), security: Boolean(logs && SHIELD_LOG_GROUP), backups: Boolean(ctx.siteBackups?.()) },
       securityAlerts: site.securityAlerts !== false,
       dnssec: dnssec() ? dnssec().publicState(site) : { status: 'off' },
       email: mail() ? mail().publicState(site) : { status: 'off', routes: [] },
@@ -746,7 +747,7 @@ export function createSites(ctx) {
         }
         return error(404, 'not_found');
       }
-      const match = path.match(/^\/domains\/sites\/([^/]+)(\/records|\/cdn|\/routing|\/purge|\/protect|\/dnssec|\/email|\/email\/destinations|\/stats|\/security|\/dmarc)?$/);
+      const match = path.match(/^\/domains\/sites\/([^/]+)(\/records|\/cdn|\/routing|\/purge|\/protect|\/dnssec|\/email|\/email\/destinations|\/stats|\/security|\/dmarc|\/backups(?:\/[0-9-]+(?:\/restore)?)?)?$/);
       if (!match) return error(404, 'not_found');
       let site = await owned(decodeURIComponent(match[1]), who);
       if (!site) return error(404, 'That site isn’t in your account.');
@@ -764,6 +765,7 @@ export function createSites(ctx) {
         }
         return error(404, 'not_found');
       }
+      if (part?.startsWith('/backups')) return await backupRoutes(event, method, site, part, who);
       if (part === '/records') {
         if (method === 'PUT') await putRecord(site, parseJson(event));
         else if (method === 'DELETE') await deleteRecord(site, event.queryStringParameters?.type, event.queryStringParameters?.name);
@@ -865,6 +867,52 @@ export function createSites(ctx) {
     if (next.dnssec && next.dnssec.status !== 'on' && dnssec()) next = await dnssec().advance(next);
     if (next.email?.status === 'setting-up' && mail()) next = await mail().advance(next);
     return next;
+  }
+
+
+  // ---- restore points (site-backups.mjs, from Lyr Backup's nightly files)
+
+  async function backupRoutes(event, method, site, part, who) {
+    const { json, error, parseJson } = ctx;
+    const backups = ctx.siteBackups?.();
+    if (!backups) return error(503, 'Backups aren’t switched on for Lyrcloud yet.');
+    const [, , id, restore] = part.split('/');
+    if (!id && method === 'GET') {
+      const { points, keep } = await backups.list(site.domain, who.plan);
+      return json(200, { points, keep, plan: who.plan });
+    }
+    if (!id) return error(404, 'not_found');
+    const snap = await backups.read(site.domain, id, who.plan);
+    if (!snap || snap.ownerId !== site.ownerId) return error(404, `There’s no restore point ${id} for ${site.domain} on your plan.`);
+    const plan = dnsRestorePlan(site, snap.records || [], await zoneRecords(site.zoneId));
+    const rulesThen = snap.site?.protect || null;
+    const rulesDiffer = JSON.stringify(rulesThen || null) !== JSON.stringify(site.protect || null);
+    if (!restore && method === 'GET') {
+      return json(200, {
+        point: snap.point, records: (snap.records || []).map((set) => publicSet(set, site.domain)),
+        restore: { add: plan.add, remove: plan.remove, change: plan.change, rulesDiffer: rulesDiffer && Boolean(rulesThen) },
+        zoneFile: zoneFile(site.domain, snap.records || [], snap.point.id),
+      });
+    }
+    if (restore && method === 'POST') {
+      const body = parseJson(event) || {};
+      const out = { dns: 0, rules: false };
+      if (body.dns !== false && plan.changes.length) {
+        try {
+          await change(site.zoneId, plan.changes, `Lyrcloud restore ${snap.point.id}`);
+        } catch (err) {
+          if (err.name === 'InvalidChangeBatch' || err.name === 'InvalidInput') throw new SiteError(400, `Route 53 refused the restore: ${err.message}`);
+          throw err;
+        }
+        out.dns = plan.changes.length;
+      }
+      if (body.rules === true && rulesThen && rulesDiffer) {
+        await setProtect(site, rulesThen);
+        out.rules = true;
+      }
+      return json(200, { restored: out, point: snap.point });
+    }
+    return error(404, 'not_found');
   }
 
   return {

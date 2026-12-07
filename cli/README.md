@@ -373,6 +373,9 @@ lyrcloud sites security shop.example --alerts off  # stop the attack emails for 
 lyrcloud sites attack shop.example on            # Under Attack mode: browsers pass a short check first
 lyrcloud sites dmarc shop.example --policy none  # DMARC record with reports sent to Lyrcloud
 lyrcloud sites dmarc shop.example --range 30d    # who sends email as you; SPF, DKIM and DMARC pass rates
+lyrcloud sites backups shop.example              # nightly restore points (7 days on Launch, 30 on Scale, + 12 months on Enterprise)
+lyrcloud sites backups shop.example 2026-12-07   # what restoring that night would change; --zone-file prints a BIND zone file
+lyrcloud sites restore shop.example 2026-12-07   # put the DNS records back as they were (--rules: security rules too)
 lyrcloud email-check any-domain.com              # grade any domain's email security (no sign-in needed)
 lyrcloud audit                                   # who changed what on your sites, domains, functions and account, and from where
 ```

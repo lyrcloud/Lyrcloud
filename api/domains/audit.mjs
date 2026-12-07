@@ -177,6 +177,11 @@ export function describe(method, path, event = {}) {
       'PUT /security': `Turned attack emails ${on(body.alerts)}`,
       'PUT /dmarc': `Set the DMARC policy to ${body.policy || '?'}`,
     };
+    const restore = part.match(/^\/backups\/([0-9-]+)\/restore$/);
+    if (restore && method === 'POST') {
+      const what = [body.dns !== false ? 'DNS records' : null, body.rules === true ? 'security rules' : null].filter(Boolean).join(' and ') || 'nothing';
+      return { action: `Restored ${what} from the ${restore[1]} backup`, target: domain };
+    }
     if (`${method} ${part}` === 'PUT /protect') {
       const keys = Object.keys(body);
       if (keys.length === 1 && keys[0] === 'attack') return { action: `Turned Under Attack mode ${on(body.attack)}`, target: domain };
