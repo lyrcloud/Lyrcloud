@@ -11,6 +11,7 @@ process.env.RATE_TABLE_NAME = 'rates';
 process.env.USER_POOL_ID = 'pool';
 process.env.MAIL_FROM = 'Lyrcloud <no-reply@lyrcloud.com>';
 process.env.APP_SECRET = 'test-secret';
+process.env.AUDIT_TABLE_NAME = 'audit';
 const { handler } = await import('./index.mjs');
 
 const SUPER = { sub: 'sub-super', username: 'googleoidc_1', email: 'lyrclouds@gmail.com' };
@@ -25,6 +26,7 @@ let rates;
 let cognitoCalls;
 let emails;
 let texts;
+let audits = [];
 
 // Applies a DynamoDB UpdateExpression made of SET, REMOVE and ADD clauses to `item`.
 function applyUpdate(item, input) {
@@ -47,6 +49,7 @@ function applyUpdate(item, input) {
 DynamoDBDocumentClient.prototype.send = async function send(command) {
   const name = command.constructor.name;
   const input = command.input;
+  if (input.TableName === 'audit') return audits.push(input.Item), {};
   if (name === 'GetCommand') return { Item: table.get(input.Key.userId) && structuredClone(table.get(input.Key.userId)) };
   if (name === 'PutCommand') return table.set(input.Item.userId, structuredClone(input.Item)), {};
   if (name === 'DeleteCommand') return table.delete(input.Key.userId), {};
@@ -106,6 +109,7 @@ beforeEach(async () => {
   for (const person of [SUPER, ADMIN, USER]) await call(person, 'GET', '/me');
   table.get(ADMIN.sub).role = 'admin';
   cognitoCalls = [];
+  audits = [];
 });
 
 const publicCall = (method, path, query) =>
@@ -276,4 +280,22 @@ test('the super admin emails updates to everyone opted in, and links unsubscribe
   assert.equal((await publicCall('POST', '/public/unsubscribe', { ...query, t: 'forged' })).statusCode, 400);
   assert.equal((await publicCall('POST', '/public/unsubscribe', query)).statusCode, 200);
   assert.equal((await call(USER, 'GET', '/me')).body.emailUpdates, false);
+});
+
+test('changes go into the audit log; staff changes also into the changed account\'s log', async () => {
+  await call(USER, 'PUT', '/me', { name: 'New Name', emailUpdates: false });
+  assert.equal(audits.length, 1);
+  assert.equal(audits[0].pk, `audit#${USER.sub}`);
+  assert.equal(audits[0].action, 'Changed the name to New Name, turned product update emails off');
+  assert.equal(audits[0].ok, true);
+  await call(USER, 'GET', '/me');
+  assert.equal(audits.length, 1);
+  audits = [];
+  await call(SUPER, 'PUT', `/admin/users/${USER.sub}`, { disabled: true });
+  assert.deepEqual(audits.map((a) => a.pk), [`audit#${SUPER.sub}`, `audit#${USER.sub}`]);
+  assert.equal(audits[1].action, 'Staff: changed the account (disabled it)');
+  assert.match(audits[1].actor, /^Lyrcloud staff/);
+  audits = [];
+  await call(ADMIN, 'DELETE', `/admin/users/${USER.sub}`);
+  assert.equal(audits[0].ok, false);
 });

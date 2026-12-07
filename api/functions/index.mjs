@@ -928,7 +928,9 @@ async function ciRoutes(event, method, path) {
   if (!row.lastUsedAt || Date.now() - Date.parse(row.lastUsedAt) > 60_000) {
     await ddb.send(new PutCommand({ TableName: DATA_TABLE, Item: { ...row, lastUsedAt: now() } })).catch((err) => console.error('Token last-used update failed', err));
   }
-  return functionRoutes(event, method, inner, who);
+  // Logged in the owner's audit log as "CI token <label>", described like the signed-in route it stands for.
+  const asSignedIn = { ...event, requestContext: { ...event.requestContext, http: { ...event.requestContext?.http, path: inner } } };
+  return audit.audited(who, asSignedIn, () => functionRoutes(event, method, inner, who).catch(failed));
 }
 
 // ---------------------------------------------------------------- suspend and resume

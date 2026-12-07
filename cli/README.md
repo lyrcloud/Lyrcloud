@@ -374,7 +374,7 @@ lyrcloud sites attack shop.example on            # Under Attack mode: browsers p
 lyrcloud sites dmarc shop.example --policy none  # DMARC record with reports sent to Lyrcloud
 lyrcloud sites dmarc shop.example --range 30d    # who sends email as you; SPF, DKIM and DMARC pass rates
 lyrcloud email-check any-domain.com              # grade any domain's email security (no sign-in needed)
-lyrcloud audit                                   # who changed what on your sites, domains and functions, and from where
+lyrcloud audit                                   # who changed what on your sites, domains, functions and account, and from where
 ```
 
 Under Attack mode makes every visitor's browser solve a short proof-of-work at the edge (a few seconds, once a day) before the site loads. Bots and floods that can't run JavaScript never reach your origin. API clients and webhooks that aren't browsers can't pass either, so turn it off when the attack is over.

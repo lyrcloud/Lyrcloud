@@ -1,5 +1,6 @@
 // The audit log: every change an account makes through the domains API (sites, DNS, CDN, security rules, email,
-// domains, plans) and the functions API (Edge Functions, secrets, tokens, storage, queues, databases…), in words, with who, when, the IP address and the browser. Kept KEEP_DAYS in the domains table:
+// domains, plans), the functions API (Edge Functions, CI deploys, secrets, tokens, storage, queues, databases…) and the
+// account API (profile, mobile number, affiliate program, staff actions on accounts), in words, with who, when, the IP address and the browser. Kept KEEP_DAYS in the domains table:
 // { pk: "audit#<owner>", sk: "<ISO time>#<random>" }. Reads (GET) aren't logged; failed changes are, marked failed,
 // because a refused attempt (wrong plan, a blocked change) is worth seeing too.
 import { randomBytes } from 'node:crypto';
@@ -100,10 +101,61 @@ export function describeFunctions(method, path, body = {}, q = {}) {
   return { action: `${method} ${path}`, target: '' };
 }
 
+const ACCOUNT_ADMIN = /^\/admin\/(users|settings|updates|affiliates)(\/|$)/;
+
+// The account API's changes, in words.
+export function describeAccount(method, path, body = {}) {
+  if (path === '/me') {
+    const keys = Object.keys(body);
+    const bits = [];
+    if ('name' in body) bits.push(`changed the name to ${String(body.name).trim().slice(0, 80)}`);
+    if ('avatar' in body) bits.push('changed the picture');
+    if ('plan' in body) bits.push(`picked the ${body.plan} plan`);
+    if ('emailUpdates' in body) bits.push(`turned product update emails ${on(body.emailUpdates)}`);
+    const text = bits.length ? bits.join(', ') : `changed the profile (${keys.join(', ')})`;
+    return { action: text[0].toUpperCase() + text.slice(1), target: 'Profile' };
+  }
+  if (path === '/me/phone') return { action: method === 'DELETE' ? 'Removed the mobile number' : 'Asked for a code to verify a mobile number', target: 'Profile' };
+  if (path === '/me/phone/verify') return { action: 'Verified a mobile number', target: 'Profile' };
+  const aff = path.match(/^\/affiliate\/(claim|code|payout-method|payouts|partner)$/);
+  if (aff) {
+    const map = {
+      claim: `Joined through referral code ${body.code || ''}`.trim(),
+      code: `Changed the affiliate code to ${body.code || '?'}`,
+      'payout-method': `Set the payout method to ${body.method || '?'}`,
+      payouts: 'Asked for an affiliate payout',
+      partner: `Applied to be a partner${body.company ? ` (${String(body.company).slice(0, 80)})` : ''}`,
+    };
+    return { action: map[aff[1]], target: 'Affiliate program' };
+  }
+  const user = path.match(/^\/admin\/users\/([^/]+)(\/sign-out)?$/);
+  if (user) {
+    const id = dec(user[1]);
+    if (user[2]) return { action: 'Staff: signed the account out everywhere', target: id };
+    if (method === 'DELETE') return { action: 'Staff: deleted the account', target: id };
+    const bits = [];
+    if ('role' in body) bits.push(`role → ${body.role}`);
+    if ('plan' in body) bits.push(`plan → ${body.plan}`);
+    if ('disabled' in body) bits.push(body.disabled ? 'disabled it' : 'enabled it');
+    if ('name' in body) bits.push('name');
+    return { action: `Staff: changed the account (${bits.join(', ') || Object.keys(body).join(', ')})`, target: id };
+  }
+  if (path === '/admin/settings') return { action: body.announcement ? 'Admin: set the site announcement' : 'Admin: cleared the site announcement', target: '' };
+  if (path === '/admin/updates') return { action: body.updateId ? 'Admin: carried on sending a product update' : `Admin: emailed a product update${body.subject ? ` (${String(body.subject).slice(0, 80)})` : ''}`, target: '' };
+  const adminAff = path.match(/^\/admin\/affiliates\/([^/]+)(?:\/payouts\/([^/]+))?$/);
+  if (adminAff) {
+    if (adminAff[1] === 'settings') return { action: 'Admin: changed the affiliate program settings', target: '' };
+    if (adminAff[2]) return { action: `Admin: marked a payout ${body.status || '?'}`, target: dec(adminAff[1]) };
+    return { action: `Staff: changed the affiliate (${Object.keys(body).join(', ')})`, target: dec(adminAff[1]) };
+  }
+  return { action: `${method} ${path}`, target: '' };
+}
+
 // What a request did, in words: { action, target }, or null when it changed nothing worth logging.
 export function describe(method, path, event = {}) {
   const body = safeJson(event);
   const q = event.queryStringParameters || {};
+  if (path === '/me' || path.startsWith('/me/') || path.startsWith('/affiliate/') || ACCOUNT_ADMIN.test(path)) return describeAccount(method, path, body);
   if (!path.startsWith('/domains') && !path.startsWith('/admin/')) return describeFunctions(method, path, body, q);
   const site = path.match(/^\/domains\/sites\/([^/]+)(\/.*)?$/);
   if (path === '/domains/sites' && method === 'POST') return { action: 'Added a site', target: String(body.domain || '') };
@@ -181,8 +233,8 @@ export function createAudit({ ddb, TABLE, commands, now = Date.now }) {
       TableName: TABLE,
       Item: {
         pk: `audit#${who.userId}`, sk: `${at}#${randomBytes(4).toString('hex')}`,
-        at, action: action.slice(0, 300), target: String(target || '').slice(0, 200), ok: status < 400, status,
-        actor: who.email || who.userId, ip: event.requestContext?.http?.sourceIp || '', browser: browserOf(event.requestContext?.http?.userAgent || event.headers?.['user-agent']),
+        at, area: path.split('/')[1] || '', action: action.slice(0, 300), target: String(target || '').slice(0, 200), ok: status < 400, status,
+        actor: who.actor || who.email || who.userId, ip: event.requestContext?.http?.sourceIp || '', browser: browserOf(event.requestContext?.http?.userAgent || event.headers?.['user-agent']),
         expiresAt: Math.floor(now() / 1000) + KEEP_DAYS * 86400,
       },
     }));
@@ -210,7 +262,7 @@ export function createAudit({ ddb, TABLE, commands, now = Date.now }) {
       ScanIndexForward: false,
       Limit: Math.min(Number(limit) || PAGE, 200),
     }));
-    const entries = (page.Items || []).map(({ sk, at, action, target, ok, status, actor, ip, browser }) => ({ id: sk, at, action, target, ok, status, actor, ip, browser }));
+    const entries = (page.Items || []).map(({ sk, at, area, action, target, ok, status, actor, ip, browser }) => ({ id: sk, at, area: area || 'domains', action, target, ok, status, actor, ip, browser }));
     return { entries, next: page.LastEvaluatedKey ? page.LastEvaluatedKey.sk : null, keepDays: KEEP_DAYS };
   }
 

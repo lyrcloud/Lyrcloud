@@ -54,6 +54,7 @@ import {
   lyrbotReply,
 } from './lyrbot.mjs';
 import { affiliateRoutes } from './affiliates.mjs';
+import { createAudit } from '../domains/audit.mjs';
 import { unsubscribePage, unsubscribeToken, updateEmail, updateEmailError, validUnsubscribeToken, welcomeEmail } from './mail.mjs';
 import { createSignUp } from './signup.mjs';
 import { checkCode, CODE_TTL_MS, hashCode, newCode, normalizePhone, SMS_PER_USER_PER_DAY, SMS_SITE_PER_DAY, smsMessage } from './phone.mjs';
@@ -78,6 +79,9 @@ const USER_POOL_ID = process.env.USER_POOL_ID;
 // Site-wide settings live in the users table under this key. Cognito subs are UUIDs, so it can't
 // collide with an account, and listProfiles() skips it.
 const SETTINGS_KEY = '#settings';
+// The account audit log, shared with the domains and functions APIs (entries audit#<user> in that table).
+const AUDIT_TABLE_NAME = process.env.AUDIT_TABLE_NAME;
+const audit = createAudit({ ddb: { send: (cmd) => (AUDIT_TABLE_NAME ? ddb.send(cmd) : Promise.resolve({})) }, TABLE: AUDIT_TABLE_NAME, commands: { PutCommand, QueryCommand } });
 // The product update emails sent so far, newest first.
 const UPDATES_KEY = '#updates';
 const UPDATES_KEPT = 10;
@@ -652,6 +656,18 @@ export const handler = async (event) => {
   // Disabled accounts are also blocked in Cognito; this covers tokens issued before that.
   if (caller.disabled === true && callerRole !== 'superadmin') return errorResponse(403, 'This account has been disabled.');
 
+  // Every change lands in the account's audit log (the domains API's, see ../domains/audit.mjs).
+  const response = await audit.audited(caller, event, () => accountRoutes(event, method, path, caller, callerRole));
+  // Staff changing someone else's account: that person sees it in their own log too.
+  const other = path.match(/^\/admin\/users\/([^/]+)/);
+  if (other && method !== 'GET' && decodeURIComponent(other[1]) !== caller.userId) {
+    await audit.record({ userId: decodeURIComponent(other[1]), actor: `Lyrcloud staff (${caller.email || caller.userId})` }, event, response?.statusCode || 200)
+      .catch((err) => console.error('audit log failed', err.name, err.message));
+  }
+  return response;
+};
+
+async function accountRoutes(event, method, path, caller, callerRole) {
   if (path === '/me') {
     if (method === 'GET') {
       const { announcement } = await getSettings();
@@ -707,4 +723,4 @@ export const handler = async (event) => {
   if (path.startsWith('/admin/')) return adminRoutes(event, method, path, caller, callerRole);
 
   return errorResponse(404, 'not_found');
-};
+}

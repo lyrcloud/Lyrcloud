@@ -4295,7 +4295,17 @@ vpnClickActions['vpn-pair'] = async (target) => {
 };
 
 // Old links (and the program's emails) still open the affiliate page, now on Lyrsoft.
-// The audit log: every change made through the domains and functions APIs (api/domains/audit.mjs), newest first.
+// Where an audit entry's target lives in the dashboard (entries before areas existed are domains).
+const AUDIT_PAGES = { functions: '#/workers', storage: '#/workers', databases: '#/databases', queues: '#/queues', vectors: '#/vectors', email: '#/email',
+  realtime: '#/realtime', workflows: '#/workflows', images: '#/images', challenge: '#/challenge', monitors: '#/monitors', links: '#/links', me: '#/settings', admin: '#/admin' };
+function auditTarget(e) {
+  if (!e.target) return '<span class="muted">—</span>';
+  const site = (e.area || 'domains') === 'domains' && /^[a-z0-9.-]+\.[a-z]{2,}$/i.test(e.target);
+  const href = site ? `#/zones/${encodeURIComponent(e.target)}/overview` : AUDIT_PAGES[e.area];
+  return href ? `<a class="link" href="${href}">${esc(e.target)}</a>` : esc(e.target);
+}
+
+// The audit log: every change made through the domains, functions and account APIs (api/domains/audit.mjs), newest first.
 const auditLog = { entries: null, next: null, loading: false, error: '' };
 async function loadAudit(more = false) {
   auditLog.loading = true;
@@ -4313,7 +4323,7 @@ async function loadAudit(more = false) {
 }
 
 views.audit = () => {
-  const head = pageHead('Audit log', 'Every change to your sites, DNS, security rules, domains, Edge Functions, secrets, storage, databases and more: who made it, when and from where.',
+  const head = pageHead('Audit log', 'Every change to your sites, DNS, security rules, domains, Edge Functions, secrets, storage, databases, profile and more, including CI deploys and staff actions on your account: who made it, when and from where.',
     '<button class="btn small" data-action="audit-refresh">Refresh</button>');
   if (auditLog.error) return `${head}<section class="panel"><p class="form-error">${esc(auditLog.error)}</p></section>`;
   if (!auditLog.entries) return `${head}<section class="panel"><p class="muted">Loading…</p></section>`;
@@ -4321,8 +4331,8 @@ views.audit = () => {
   const when = (iso) => new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
   return `${head}
     <section class="panel">
-      <div class="table-scroll"><table class="table"><thead><tr><th>When</th><th>What</th><th>Site or domain</th><th>Who</th><th>From</th></tr></thead><tbody>
-      ${auditLog.entries.map((e) => `<tr><td>${esc(when(e.at))}</td><td>${esc(e.action)}${e.ok ? '' : ` <span class="status bad">Failed (${esc(e.status)})</span>`}</td><td>${e.target ? `<a class="link" href="#/zones/${encodeURIComponent(e.target)}/overview">${esc(e.target)}</a>` : '<span class="muted">—</span>'}</td><td>${esc(e.actor)}</td><td><span class="mono small">${esc(e.ip)}</span><br><span class="muted small">${esc(e.browser)}</span></td></tr>`).join('')}
+      <div class="table-scroll"><table class="table"><thead><tr><th>When</th><th>What</th><th>On</th><th>Who</th><th>From</th></tr></thead><tbody>
+      ${auditLog.entries.map((e) => `<tr><td>${esc(when(e.at))}</td><td>${esc(e.action)}${e.ok ? '' : ` <span class="status bad">Failed (${esc(e.status)})</span>`}</td><td>${auditTarget(e)}</td><td>${esc(e.actor)}</td><td><span class="mono small">${esc(e.ip)}</span><br><span class="muted small">${esc(e.browser)}</span></td></tr>`).join('')}
       </tbody></table></div>
       ${auditLog.next ? `<p><button class="btn" data-action="audit-more"${auditLog.loading ? ' disabled' : ''}>Show older</button></p>` : ''}
     </section>

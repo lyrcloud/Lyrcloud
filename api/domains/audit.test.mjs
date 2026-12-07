@@ -90,3 +90,24 @@ test('a skipped call writes nothing to the log', async () => {
   assert.equal(puts[0].input.Item.action, 'Deleted the function');
   assert.equal(puts[0].input.Item.browser, 'lyrcloud CLI 0.24.0');
 });
+
+import { describeAccount } from './audit.mjs';
+
+test('account API changes read as words, and phone numbers stay out', () => {
+  assert.equal(describeAccount('PUT', '/me', { plan: 'launch' }).action, 'Picked the launch plan');
+  const phone = describeAccount('POST', '/me/phone', { phone: '+15551234567' });
+  assert.equal(JSON.stringify(phone).includes('555'), false);
+  assert.equal(describeAccount('POST', '/admin/users/u9/sign-out').action, 'Staff: signed the account out everywhere');
+  assert.equal(describeAccount('PUT', '/admin/users/u9', { role: 'admin', plan: 'scale' }).action, 'Staff: changed the account (role → admin, plan → scale)');
+  assert.equal(describeAccount('PUT', '/affiliate/payout-method', { method: 'paypal', details: 'x@y.z' }).action, 'Set the payout method to paypal');
+  assert.equal(describeAccount('PUT', '/admin/affiliates/u9/payouts/p1', { status: 'paid' }).action, 'Admin: marked a payout paid');
+  assert.equal(describe('PUT', '/me', { body: JSON.stringify({ avatar: 'x' }) }).action, 'Changed the picture');
+});
+
+test('a CI token shows as the actor', async () => {
+  const puts = [];
+  const audit = createAudit({ ddb: { send: async (c) => puts.push(c) }, TABLE: 't', commands: { PutCommand: class { constructor(i) { this.input = i; } }, QueryCommand: class {} } });
+  await audit.audited({ userId: 'u1', email: 'a@b.c', actor: 'CI token github' }, { requestContext: { http: { method: 'PUT', path: '/functions/api' } } }, async () => ({ statusCode: 200 }));
+  assert.equal(puts[0].input.Item.actor, 'CI token github');
+  assert.equal(puts[0].input.Item.action, 'Deployed the function');
+});

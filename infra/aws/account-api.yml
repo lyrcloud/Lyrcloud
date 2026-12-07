@@ -155,6 +155,13 @@ Resources:
               - Effect: Allow
                 Action: dynamodb:Query
                 Resource: !GetAtt AlertsTable.Arn
+              # The account audit log (api/domains/audit.mjs) lives in the domains table: add entries only.
+              - Effect: Allow
+                Action: dynamodb:PutItem
+                Resource: !Sub 'arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/lyrcloud-domains'
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['audit#*']
         - PolicyName: UserPoolAdmin
           PolicyDocument:
             Version: '2012-10-17'
@@ -222,6 +229,7 @@ Resources:
           USER_POOL_ID: !Ref UserPoolId
           SIGN_UP_CLIENT_ID: !Ref SignUpGateClient
           ALERTS_TABLE_NAME: !Ref AlertsTable
+          AUDIT_TABLE_NAME: lyrcloud-domains
           COGNITO_DOMAIN: !Ref CognitoDomain
           ANTHROPIC_SECRET: !Ref AnthropicSecretName
           GEMINI_SECRET: !Ref GeminiSecretName
