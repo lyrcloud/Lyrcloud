@@ -99,6 +99,9 @@ import { recordSale, reverseSale } from '../account/affiliate-ledger.mjs';
 import { createSites, SiteError } from './sites.mjs';
 import { createDmarc, DMARC_ADDRESS } from './dmarc.mjs';
 import { checkEmail, cleanCheckDomain } from './emailcheck.mjs';
+import { createReports } from './report.mjs';
+import { siteSecurity } from './security.mjs';
+import { siteStats } from './stats.mjs';
 import { createDnssec, DnssecError } from './dnssec.mjs';
 import { createMail } from './mail.mjs';
 import { issueCertificate, LEAF_DAYS, publicKeyFrom } from './lyrca.mjs';
@@ -357,6 +360,34 @@ dmarcService = env.MAIL_BUCKET ? createDmarc({
   ddb, TABLE, commands: { GetCommand, PutCommand, UpdateCommand, QueryCommand },
   s3Get: async (key) => Buffer.from(await (await s3.send(new GetS3Object({ Bucket: env.MAIL_BUCKET, Key: key }))).Body.transformToByteArray()),
 }) : null;
+
+// The weekly site report (report.mjs): one email per owner on Monday mornings, from data that already exists.
+const reports = createReports({
+  ddb, TABLE, commands: { GetCommand, PutCommand },
+  apiBase: env.DOMAINS_API_URL || 'https://uqp5mc2gq0.execute-api.us-east-1.amazonaws.com',
+  listSites: () => collect(ScanCommand, { FilterExpression: '#k = :s', ExpressionAttributeNames: { '#k': 'kind' }, ExpressionAttributeValues: { ':s': 'site' } }),
+  async facts(site) {
+    const hosts = [site.domain, `www.${site.domain}`];
+    const quiet = (p) => p.catch((err) => { console.error('report part failed', site.domain, err.name, err.message); return null; });
+    const [stats, security, dmarc, check] = await Promise.all([
+      logs && env.CDN_LOG_GROUP && site.cdn?.status === 'live' ? quiet(siteStats(logs, env.CDN_LOG_GROUP, hosts, '7d')) : null,
+      logs && env.SHIELD_LOG_GROUP && site.cdn?.status === 'live' ? quiet(siteSecurity(logs, env.SHIELD_LOG_GROUP, hosts, '7d')) : null,
+      dmarcService ? quiet(dmarcService.summary(site.domain, '7d')) : null,
+      quiet(checkEmail(site.domain)),
+    ]);
+    return { stats, security, dmarc, check };
+  },
+  async send({ to, subject, text, html, unsubscribeUrl }) {
+    await ses.send(new SendEmailCommand({
+      FromEmailAddress: MAIL_FROM || 'Lyrcloud <no-reply@lyrcloud.com>',
+      Destination: { ToAddresses: [to] },
+      Content: { Simple: {
+        Subject: { Data: subject }, Body: { Text: { Data: text }, Html: { Data: html } },
+        Headers: [{ Name: 'List-Unsubscribe', Value: `<${unsubscribeUrl}>` }, { Name: 'List-Unsubscribe-Post', Value: 'List-Unsubscribe=One-Click' }],
+      } },
+    }));
+  },
+});
 
 // Runs `work` over `items`, `limit` at a time.
 async function pool(items, limit, work) {
@@ -2769,6 +2800,7 @@ export function resetCaches() {
 }
 
 export const handler = async (event) => {
+  if (event.task === 'weekly-report') return reports.run({ only: event.only || null });
   if (event.source === 'aws.events' || event['detail-type'] === 'Scheduled Event') return tick();
   if (event.Records?.[0]?.eventSource === 'aws:ses') {
     const forDmarc = (event.Records[0].ses?.receipt?.recipients || []).some((r) => String(r).toLowerCase() === DMARC_ADDRESS);
@@ -2788,6 +2820,7 @@ export const handler = async (event) => {
     if (path === '/public/lyr/available' && method === 'GET') return await lyrAvailable(event);
     if (path === '/public/mail/verify' && method === 'GET') return await confirmMailDestination(event);
     if (path === '/public/email-check' && method === 'GET') return await emailCheck(event);
+    if (path === '/public/reports/unsubscribe' && (method === 'GET' || method === 'POST')) return await reports.unsubscribe(event.queryStringParameters || {});
 
     const who = await caller(event);
     if (!who) return error(401, 'unauthorized');

@@ -368,6 +368,25 @@ Resources:
         - Id: domains
           Arn: !GetAtt DomainsFunction.Arn
 
+  # The weekly site report (report.mjs): hourly on Monday mornings; owners already sent this week are skipped.
+  WeeklyReportRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Description: Lyrcloud Sites - the weekly report email to site owners.
+      ScheduleExpression: cron(0 8-11 ? * MON *)
+      Targets:
+        - Id: weekly-report
+          Arn: !GetAtt DomainsFunction.Arn
+          Input: '{"task":"weekly-report"}'
+
+  WeeklyReportPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref DomainsFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt WeeklyReportRule.Arn
+
   # SES receipt calls the function for mail to forward.
   MailPermission:
     Type: AWS::Lambda::Permission
@@ -491,9 +510,17 @@ Resources:
     Type: AWS::ApiGatewayV2::Route
     Properties: { ApiId: !Ref HttpApi, RouteKey: 'GET /public/email-check', Target: !Sub 'integrations/${Integration}', AuthorizationType: NONE }
 
+  ReportUnsubscribeRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref HttpApi, RouteKey: 'GET /public/reports/unsubscribe', Target: !Sub 'integrations/${Integration}', AuthorizationType: NONE }
+
+  ReportUnsubscribePostRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref HttpApi, RouteKey: 'POST /public/reports/unsubscribe', Target: !Sub 'integrations/${Integration}', AuthorizationType: NONE }
+
   Stage:
     Type: AWS::ApiGatewayV2::Stage
-    DependsOn: [SearchRoute, DohGetRoute, DohPostRoute, LyrLookupRoute, LyrAvailableRoute, MailVerifyRoute, EmailCheckRoute]
+    DependsOn: [SearchRoute, DohGetRoute, DohPostRoute, LyrLookupRoute, LyrAvailableRoute, MailVerifyRoute, EmailCheckRoute, ReportUnsubscribeRoute, ReportUnsubscribePostRoute]
     Properties:
       ApiId: !Ref HttpApi
       StageName: '$default'
