@@ -1354,6 +1354,7 @@ const contactPage = {
               <option>Edge Functions &amp; storage</option>
               <option>Cloud clusters</option>
               <option>Enterprise plan</option>
+              <option>Something else</option>
             </select>
           </label>
           <label>Monthly traffic
