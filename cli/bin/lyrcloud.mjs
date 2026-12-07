@@ -128,6 +128,7 @@ ${bold('Sites')} ${dim('(your domains on Lyrcloud DNS, CDN and Lyr Shield)')}
   sites dmarc <domain> [--range 7d|30d|90d]   Who sends email as the domain, and whether it passes SPF and DKIM
   sites dmarc <domain> --policy none|quarantine|reject   Write the DMARC record (reports come to Lyrcloud)
   email-check <domain>             Grade any domain's SPF, DKIM, DMARC, MX, MTA-STS and BIMI (no sign-in)
+  audit [--limit 50] [--json]      Your audit log: every change to sites, DNS, security and domains
 
 ${bold('Monitors')} ${dim('(uptime checks, alerts and public status pages)')}
   monitors                         Your monitors: status, 24 h uptime and response time
@@ -1865,6 +1866,15 @@ async function sitesCommand([action, domain, ip], flags) {
   fail(`Unknown sites command: ${action}. Try lyrcloud sites, sites security <domain>, sites block <domain> <ip> or sites attack <domain> on.`);
 }
 
+async function auditCommand(_, flags) {
+  const limit = Math.min(Number(flags.limit) || 50, 200);
+  const { entries, keepDays } = await api('GET', '/domains/audit', { sites: true, query: { limit } });
+  if (flags.json) return console.log(JSON.stringify(entries, null, 2));
+  if (!entries.length) return console.log(dim('No changes yet.'));
+  table(entries.map((e) => [e.at.replace('T', ' ').slice(0, 16), e.ok ? e.action : `${e.action} ${red(`(failed ${e.status})`)}`, e.target || '—', e.actor, `${e.ip} ${dim(e.browser)}`]), ['TIME (UTC)', 'WHAT', 'TARGET', 'WHO', 'FROM']);
+  console.log(dim(`\nKept ${keepDays} days. Older entries: the dashboard's Audit log page.`));
+}
+
 // The free email security check (no sign-in): the same as lyrcloud.com/tools/email-check/.
 async function emailCheckCommand([domain], flags) {
   need(domain, 'email-check <domain>');
@@ -1888,7 +1898,7 @@ async function emailCheckCommand([domain], flags) {
   console.log(dim(`\nShare: https://www.lyrcloud.com/tools/email-check/?domain=${encodeURIComponent(data.domain)}`));
 }
 
-const COMMANDS = { login, logout, whoami, init, dev, deploy, list, ls: list, logs, tail: logs, delete: remove, rm: remove, storage, kv: kvCommand, bucket: bucketCommand, buckets: bucketCommand, ai: aiCommand, access: accessCommand, security: securityCommand, cache: cacheCommand, status, info: status, secrets: secretsCommand, secret: secretsCommand, releases: releasesCommand, rollback: rollbackCommand, suspend: suspendCommand, resume: resumeCommand, metrics: metricsCommand, tokens: tokensCommand, token: tokensCommand, db: dbCommand, database: dbCommand, databases: dbCommand, queues: queuesCommand, queue: queuesCommand, email: emailCommand, mail: emailCommand, vectors: vectorsCommand, vector: vectorsCommand, realtime: realtimeCommand, rt: realtimeCommand, workflows: workflowsCommand, workflow: workflowsCommand, wf: workflowsCommand, images: imagesCommand, image: imagesCommand, img: imagesCommand, browser: browserCommand, render: browserCommand, challenge: challengeCommand, captcha: challengeCommand, monitors: monitorsCommand, monitor: monitorsCommand, uptime: monitorsCommand, links: linksCommand, link: linksCommand, short: linksCommand, sites: sitesCommand, site: sitesCommand, zones: sitesCommand, 'email-check': emailCheckCommand, emailcheck: emailCheckCommand };
+const COMMANDS = { login, logout, whoami, init, dev, deploy, list, ls: list, logs, tail: logs, delete: remove, rm: remove, storage, kv: kvCommand, bucket: bucketCommand, buckets: bucketCommand, ai: aiCommand, access: accessCommand, security: securityCommand, cache: cacheCommand, status, info: status, secrets: secretsCommand, secret: secretsCommand, releases: releasesCommand, rollback: rollbackCommand, suspend: suspendCommand, resume: resumeCommand, metrics: metricsCommand, tokens: tokensCommand, token: tokensCommand, db: dbCommand, database: dbCommand, databases: dbCommand, queues: queuesCommand, queue: queuesCommand, email: emailCommand, mail: emailCommand, vectors: vectorsCommand, vector: vectorsCommand, realtime: realtimeCommand, rt: realtimeCommand, workflows: workflowsCommand, workflow: workflowsCommand, wf: workflowsCommand, images: imagesCommand, image: imagesCommand, img: imagesCommand, browser: browserCommand, render: browserCommand, challenge: challengeCommand, captcha: challengeCommand, monitors: monitorsCommand, monitor: monitorsCommand, uptime: monitorsCommand, links: linksCommand, link: linksCommand, short: linksCommand, sites: sitesCommand, site: sitesCommand, zones: sitesCommand, 'email-check': emailCheckCommand, emailcheck: emailCheckCommand, audit: auditCommand, 'audit-log': auditCommand };
 
 // ---------------------------------------------------------------- main
 

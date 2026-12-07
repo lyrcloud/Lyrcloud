@@ -1,6 +1,17 @@
 // Calls to the Edge Functions API with your sign-in attached.
 import { idToken } from './auth.mjs';
+import { readFileSync } from 'node:fs';
 import { API_URL, SITES_API_URL } from './config.mjs';
+
+// Sent with every call, so the audit log can say a change came from the CLI.
+const VERSION = (() => {
+  try {
+    return JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+  } catch {
+    return 'dev';
+  }
+})();
+export const USER_AGENT = `lyrcloud/${VERSION} (node ${process.versions.node}; ${process.platform})`;
 
 export class ApiError extends Error {
   constructor(status, message) {
@@ -26,7 +37,7 @@ export async function api(method, path, { body, query, sites = false } = {}) {
   try {
     response = await fetch(url, {
       method,
-      headers: { authorization: `Bearer ${token}`, ...(body ? { 'content-type': 'application/json' } : {}) },
+      headers: { authorization: `Bearer ${token}`, 'user-agent': USER_AGENT, ...(body ? { 'content-type': 'application/json' } : {}) },
       body: body ? JSON.stringify(body) : undefined,
     });
   } catch (err) {

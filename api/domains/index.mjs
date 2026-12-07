@@ -100,6 +100,7 @@ import { createSites, SiteError } from './sites.mjs';
 import { createDmarc, DMARC_ADDRESS } from './dmarc.mjs';
 import { checkEmail, cleanCheckDomain } from './emailcheck.mjs';
 import { createReports } from './report.mjs';
+import { createAudit } from './audit.mjs';
 import { siteSecurity } from './security.mjs';
 import { siteStats } from './stats.mjs';
 import { createDnssec, DnssecError } from './dnssec.mjs';
@@ -360,6 +361,9 @@ dmarcService = env.MAIL_BUCKET ? createDmarc({
   ddb, TABLE, commands: { GetCommand, PutCommand, UpdateCommand, QueryCommand },
   s3Get: async (key) => Buffer.from(await (await s3.send(new GetS3Object({ Bucket: env.MAIL_BUCKET, Key: key }))).Body.transformToByteArray()),
 }) : null;
+
+// The audit log (audit.mjs): every change through this API, in words.
+const audit = createAudit({ ddb, TABLE, commands: { PutCommand, QueryCommand } });
 
 // The weekly site report (report.mjs): one email per owner on Monday mornings, from data that already exists.
 const reports = createReports({
@@ -2825,9 +2829,10 @@ export const handler = async (event) => {
     const who = await caller(event);
     if (!who) return error(401, 'unauthorized');
     if (who.profile.disabled === true && who.role !== 'superadmin') return error(403, 'This account has been disabled.');
-    if (path.startsWith('/admin/')) return await adminRoutes(event, method, path, who);
-    if (path === '/domains/plan' || path.startsWith('/domains/plan/')) return await planRoutes(event, method, path, who);
-    if (path === '/domains' || path.startsWith('/domains/')) return await domainRoutes(event, method, path, who);
+    if (path === '/domains/audit' && method === 'GET') return json(200, await audit.list(who.userId, { before: event.queryStringParameters?.before, limit: event.queryStringParameters?.limit }));
+    if (path.startsWith('/admin/')) return await audit.audited(who, event, () => adminRoutes(event, method, path, who));
+    if (path === '/domains/plan' || path.startsWith('/domains/plan/')) return await audit.audited(who, event, () => planRoutes(event, method, path, who));
+    if (path === '/domains' || path.startsWith('/domains/')) return await audit.audited(who, event, () => domainRoutes(event, method, path, who));
     return error(404, 'not_found');
   } catch (err) {
     console.error('Domains API failed', err);

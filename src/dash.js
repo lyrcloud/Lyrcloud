@@ -303,6 +303,7 @@ function sidebar(route) {
   ].filter(([, , , items]) => items.length);
   const bottom = [
     ['#/settings', 'Account settings', icons.settings, v === 'settings'],
+    ...(DOMAINS_ENABLED ? [['#/audit', 'Audit log', '☰', v === 'audit']] : []),
     ...(isStaff(profile?.role) ? [['#/admin', 'Admin console', icons.users, v === 'admin' || v === 'users']] : []),
   ];
   const zone = v === 'zone' && route.zone ? { name: route.zone } : null;
@@ -4294,6 +4295,40 @@ vpnClickActions['vpn-pair'] = async (target) => {
 };
 
 // Old links (and the program's emails) still open the affiliate page, now on Lyrsoft.
+// The audit log: every change made through the domains API (api/domains/audit.mjs), newest first.
+const auditLog = { entries: null, next: null, loading: false, error: '' };
+async function loadAudit(more = false) {
+  auditLog.loading = true;
+  try {
+    const page = await domainsApi(`/domains/audit${more && auditLog.next ? `?before=${encodeURIComponent(auditLog.next)}` : ''}`);
+    auditLog.entries = more ? [...(auditLog.entries || []), ...page.entries] : page.entries;
+    auditLog.next = page.next;
+    auditLog.keepDays = page.keepDays;
+    auditLog.error = '';
+  } catch (error) {
+    auditLog.error = error.message;
+  }
+  auditLog.loading = false;
+  if (currentRoute?.view === 'audit') render();
+}
+
+views.audit = () => {
+  const head = pageHead('Audit log', 'Every change to your sites, DNS, security rules, email and domains: who made it, when and from where.',
+    '<button class="btn small" data-action="audit-refresh">Refresh</button>');
+  if (auditLog.error) return `${head}<section class="panel"><p class="form-error">${esc(auditLog.error)}</p></section>`;
+  if (!auditLog.entries) return `${head}<section class="panel"><p class="muted">Loading…</p></section>`;
+  if (!auditLog.entries.length) return `${head}<section class="panel"><p class="muted">No changes yet. Everything you change from now on shows up here.</p></section>`;
+  const when = (iso) => new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  return `${head}
+    <section class="panel">
+      <div class="table-scroll"><table class="table"><thead><tr><th>When</th><th>What</th><th>Site or domain</th><th>Who</th><th>From</th></tr></thead><tbody>
+      ${auditLog.entries.map((e) => `<tr><td>${esc(when(e.at))}</td><td>${esc(e.action)}${e.ok ? '' : ` <span class="status bad">Failed (${esc(e.status)})</span>`}</td><td>${e.target ? `<a class="link" href="#/zones/${encodeURIComponent(e.target)}/overview">${esc(e.target)}</a>` : '<span class="muted">—</span>'}</td><td>${esc(e.actor)}</td><td><span class="mono small">${esc(e.ip)}</span><br><span class="muted small">${esc(e.browser)}</span></td></tr>`).join('')}
+      </tbody></table></div>
+      ${auditLog.next ? `<p><button class="btn" data-action="audit-more"${auditLog.loading ? ' disabled' : ''}>Show older</button></p>` : ''}
+    </section>
+    <p class="muted small">Kept ${esc(auditLog.keepDays || 365)} days. Viewing pages isn’t logged, only changes.</p>`;
+};
+
 views.affiliate = () => {
   location.replace(LYRSOFT_AFFILIATE_URL);
   return `${pageHead('Affiliates & partners', '')}<section class="panel"><p>Your affiliate page has moved to <a class="link" href="${LYRSOFT_AFFILIATE_URL}">Lyrsoft</a>. Same Lyr account, same links and earnings.</p></section>`;
@@ -4435,6 +4470,7 @@ function render() {
   app.classList.remove('sidebar-open');
   bindCharts();
   if (currentRoute.view === 'settings') showProfile();
+  if (currentRoute.view === 'audit' && !auditLog.entries && !auditLog.loading && !auditLog.error) loadAudit();
   if (PROJECTS_ENABLED && currentRoute.view.startsWith('project')) projectsAfterRender(currentRoute);
   if (PROJECTS_ENABLED && currentRoute.view === 'workspace') workspaceAfterRender(currentRoute);
   if (isDomainView(currentRoute.view)) domainsAfterRender(currentRoute);
@@ -4702,6 +4738,8 @@ const clickActions = {
       toast(error.message);
     }
   },
+  'audit-refresh': () => { auditLog.entries = null; auditLog.error = ''; render(); },
+  'audit-more': () => loadAudit(true),
   'site-dmarc-policy': async (target) => {
     const policy = target.value && target.type === 'radio' ? target.value : target.dataset.value || 'none';
     if (policy === 'reject' && !confirm('Reject mail that fails DMARC? Real mail from a service that isn’t set up yet would be refused.')) return render();
