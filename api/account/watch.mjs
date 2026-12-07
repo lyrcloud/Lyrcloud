@@ -11,7 +11,9 @@ import { SendEmailCommand, SESv2Client } from '@aws-sdk/client-sesv2';
 import { createAlertStore, createWatch, productOfApi, TRAIL_EVENTS } from './alerts.mjs';
 
 const split = (text) => String(text || '').split(',').map((s) => s.trim()).filter(Boolean);
-const SHIELD_LOG_GROUPS = split(process.env.SHIELD_LOG_GROUPS || '/aws/cloudfront/function/lyrcloud-url-rewrite,/aws/cloudfront/function/lyrcloud-sites-edge');
+// Every CloudFront Function with Lyr Shield in it (scripts/deploy-live.sh, deploy-sites.sh, deploy-shield-sites.sh).
+const SHIELD_FUNCTIONS = ['lyrcloud-url-rewrite', 'lyrcloud-sites-edge', 'lyrsoft-site-www-redirect', 'lyrpay-spa-rewrite', 'lyrtrip-url-rewrite', 'lyr-shield'];
+const SHIELD_LOG_GROUPS = split(process.env.SHIELD_LOG_GROUPS || SHIELD_FUNCTIONS.map((name) => `/aws/cloudfront/function/${name}`).join(','));
 const SIGNUP_LOG_GROUPS = split(process.env.SIGNUP_LOG_GROUPS || '/aws/lambda/lyrcloud-pre-sign-up,/aws/lambda/lyrcloud-account-api-me');
 const ALERT_EMAILS = split(process.env.ALERT_EMAILS);
 const MAIL_FROM = process.env.MAIL_FROM;
