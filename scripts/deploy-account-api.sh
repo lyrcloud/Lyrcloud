@@ -14,10 +14,12 @@ npm test
 # Bundled with its dependencies (the Anthropic SDK for Lyrbot isn't in the Lambda runtime).
 build="$(mktemp -d)"
 trap 'rm -rf "$build"' EXIT
-npx esbuild index=api/account/index.mjs --bundle --platform=node --target=node24 \
+# watch.mjs is Lyr Watch (lyrcloud-security-alerts); CloudTrail and REST API Gateway come from the runtime's SDK.
+npx esbuild index=api/account/index.mjs watch=api/account/watch.mjs --bundle \
+  --external:@aws-sdk/client-cloudtrail --external:@aws-sdk/client-api-gateway --platform=node --target=node24 \
   --format=esm --minify-syntax --outdir="$build" --out-extension:.js=.mjs --log-level=warning \
   --banner:js="import{createRequire as __cr}from'node:module';const require=__cr(import.meta.url);"
-(cd "$build" && zip -q -X code.zip index.mjs)
+(cd "$build" && zip -q -X code.zip index.mjs watch.mjs)
 key="account-api/$(sha256sum "$build/code.zip" | cut -d' ' -f1).zip"
 aws s3 cp "$build/code.zip" "s3://$ARTIFACTS_BUCKET/$key" >/dev/null
 

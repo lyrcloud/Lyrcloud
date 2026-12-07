@@ -741,13 +741,13 @@ const views = {
     if (!profile) return '<section class="panel"><p class="muted">Loading…</p></section>';
     if (!isStaff(profile.role)) return views.missing();
     const isSuper = profile.role === 'superadmin';
-    const tab = ['overview', 'users', ...(PROJECTS_ENABLED ? ['projects'] : []), ...(DOMAINS_ENABLED ? ['domains'] : []), ...(CLOUD_ENABLED ? ['cloud'] : []), 'affiliates', 'settings'].includes(route.params.get('tab')) ? route.params.get('tab') : 'overview';
-    const tabs = [['overview', 'Overview'], ['users', `Users${adminUsers.list ? ` (${adminUsers.list.length})` : ''}`], ...(PROJECTS_ENABLED ? [['projects', 'Projects']] : []), ...(DOMAINS_ENABLED ? [['domains', 'Domains']] : []), ...(CLOUD_ENABLED ? [['cloud', 'Cloud']] : []), ['affiliates', 'Affiliates'], ['settings', 'Site settings']]
+    const tab = ['overview', 'users', ...(PROJECTS_ENABLED ? ['projects'] : []), ...(DOMAINS_ENABLED ? ['domains'] : []), ...(CLOUD_ENABLED ? ['cloud'] : []), 'affiliates', 'security', 'settings'].includes(route.params.get('tab')) ? route.params.get('tab') : 'overview';
+    const tabs = [['overview', 'Overview'], ['users', `Users${adminUsers.list ? ` (${adminUsers.list.length})` : ''}`], ...(PROJECTS_ENABLED ? [['projects', 'Projects']] : []), ...(DOMAINS_ENABLED ? [['domains', 'Domains']] : []), ...(CLOUD_ENABLED ? [['cloud', 'Cloud']] : []), ['affiliates', 'Affiliates'], ['security', 'Security'], ['settings', 'Site settings']]
       .map(([id, label]) => `<a class="admin-tab" href="#/admin?tab=${id}"${id === tab ? ' aria-current="page"' : ''}>${label}</a>`)
       .join('');
     const body = adminUsers.error
       ? `<section class="panel"><p class="form-error">${esc(adminUsers.error)}</p><button class="btn" data-action="admin-refresh">Try again</button></section>`
-      : !adminUsers.list && tab !== 'settings' && tab !== 'projects' && tab !== 'domains' && tab !== 'cloud' && tab !== 'affiliates'
+      : !adminUsers.list && tab !== 'settings' && tab !== 'projects' && tab !== 'domains' && tab !== 'cloud' && tab !== 'affiliates' && tab !== 'security'
         ? '<section class="panel"><p class="muted">Loading accounts…</p></section>'
         : adminTabs[tab](isSuper);
     return `
@@ -4033,6 +4033,58 @@ function adminAffiliatesTab() {
     </section>`;
 }
 adminTabs.affiliates = adminAffiliatesTab;
+
+// ---- Security: Lyr Watch alerts (GET /admin/alerts, api/account/alerts.mjs), checked every 15 minutes.
+const adminAlerts = { data: null, error: '', loading: false, severity: 'all' };
+const ALERT_SOURCES = 'Lyr Shield blocks on lyrcloud.com, Lyrshop and customer sites · refused sign-ups · new accounts in every user pool · risky AWS account events · API error bursts on every product and customer app';
+
+async function loadAdminAlerts() {
+  adminAlerts.loading = true;
+  try {
+    adminAlerts.data = await api('/admin/alerts');
+    adminAlerts.error = '';
+  } catch (error) {
+    adminAlerts.error = error.message;
+  }
+  adminAlerts.loading = false;
+  if (isAdminView()) render();
+}
+
+function adminSecurityTab() {
+  if (adminAlerts.error) return `<section class="panel"><p class="form-error">${esc(adminAlerts.error)}</p><button class="btn" data-action="admin-refresh">Try again</button></section>`;
+  if (!adminAlerts.data) return '<section class="panel"><p class="muted">Loading alerts…</p></section>';
+  const { alerts, lastRun } = adminAlerts.data;
+  const day = Date.now() - 86400000;
+  const recent = alerts.filter((a) => Date.parse(a.at) > day);
+  const stat = (label, value) => `<div class="stat"><span>${label}</span><strong>${value}</strong></div>`;
+  const s = lastRun?.stats || {};
+  const shown = adminAlerts.severity === 'all' ? alerts : alerts.filter((a) => a.severity === adminAlerts.severity);
+  const filters = [['all', 'All'], ['high', 'High'], ['medium', 'Medium'], ['low', 'Low']]
+    .map(([id, label]) => `<button class="btn small${adminAlerts.severity === id ? ' primary' : ''}" data-action="alerts-severity" data-severity="${id}">${label}</button>`).join('');
+  const list = shown.length
+    ? `<ul class="watch-list">${shown.map((a) => `
+        <li class="watch-item sev-${esc(a.severity)}">
+          <div class="watch-meta"><span class="watch-sev">${esc(a.severity)}</span><span class="badge">${esc(a.product)}</span><span class="muted">${formatDate(a.at)}</span></div>
+          <b>${esc(a.title)}</b>
+          <p class="muted">${esc(a.detail)}</p>
+        </li>`).join('')}</ul>`
+    : '<p class="muted">No alerts. Everything Lyr Watch looks at has been quiet.</p>';
+  return `
+    <div class="stat-grid">
+      ${stat('High alerts, 24 h', recent.filter((a) => a.severity === 'high').length)}
+      ${stat('All alerts, 24 h', recent.length)}
+      ${stat('Shield blocks, last check', s.shieldBlocks ?? '—')}
+      ${stat('Sign-ups refused, last check', s.signUpsRefused ?? '—')}
+    </div>
+    <section class="panel">
+      <div class="panel-head"><h2>Lyr Watch</h2><span class="muted">${lastRun?.lastRun ? `Last check ${formatDate(new Date(lastRun.lastRun).toISOString())}` : 'Not run yet'}</span></div>
+      <p class="muted">Checks every 15 minutes and emails the super admin about anything new (the same alert at most every 6 hours). Watches: ${ALERT_SOURCES}.</p>
+      ${lastRun?.errors?.length ? `<p class="form-error">Last check couldn’t read: ${esc(lastRun.errors.join('; '))}</p>` : ''}
+      <div class="row">${filters}</div>
+      ${list}
+    </section>`;
+}
+adminTabs.security = adminSecurityTab;
 // ---- Lyr Browser: links a browser to this account for Lyr VPN. The browser opens
 // #/vpn-connect?pair=<random code>&name=<computer>, the signed-in owner confirms here, and the browser
 // collects its key from the VPN API. The pairing code is the only secret in the link and works once.
@@ -4234,6 +4286,7 @@ function render() {
     if (PROJECTS_ENABLED && currentRoute.params.get('tab') === 'projects' && !adminProjects.list && !adminProjects.loading) loadAdminProjects();
     if (DOMAINS_ENABLED && currentRoute.params.get('tab') === 'domains' && !adminDomains.data && !adminDomains.loading && !adminDomains.error) loadAdminDomains();
     if (CLOUD_ENABLED && currentRoute.params.get('tab') === 'cloud' && !adminCloud.data && !adminCloud.loading && !adminCloud.error) loadAdminCloud();
+    if (currentRoute.params.get('tab') === 'security' && !adminAlerts.data && !adminAlerts.loading && !adminAlerts.error) loadAdminAlerts();
     if (currentRoute.params.get('tab') === 'affiliates' && !adminAffiliates.data && !adminAffiliates.loading && !adminAffiliates.error) loadAdminAffiliates();
     applyAdminSearch();
   }
@@ -4583,7 +4636,13 @@ const clickActions = {
     target.disabled = true;
     setAccountPlan(target.dataset.plan);
   },
+  'alerts-severity': (target) => {
+    adminAlerts.severity = target.dataset.severity;
+    render();
+  },
   'admin-refresh': () => {
+    adminAlerts.data = null;
+    adminAlerts.error = '';
     adminCloud.data = null;
     adminCloud.error = '';
     adminDomains.data = null;

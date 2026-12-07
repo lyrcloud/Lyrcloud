@@ -2433,3 +2433,47 @@ section.panel > .db-create { justify-content: start; margin: 0 0 8px; }
   .lk-head { grid-template-columns: 1fr auto; }
   .lk-actions { grid-column: 1 / -1; justify-content: flex-start; }
 }
+
+/* Admin console › Security (Lyr Watch alerts) */
+.watch-list {
+  display: grid;
+  gap: 10px;
+  margin: 14px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.watch-item {
+  display: grid;
+  gap: 4px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--line);
+  border-radius: 10px;
+}
+
+.watch-item p {
+  margin: 0;
+}
+
+.watch-item.sev-high { border-left-color: #e5484d; }
+.watch-item.sev-medium { border-left-color: #f5a524; }
+.watch-item.sev-low { border-left-color: #8b95a7; }
+
+.watch-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.8rem;
+}
+
+.watch-sev {
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.sev-high .watch-sev { color: #e5484d; }
+.sev-medium .watch-sev { color: #c27c0e; }
+.sev-low .watch-sev { color: var(--ink-soft); }

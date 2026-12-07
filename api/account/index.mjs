@@ -13,6 +13,7 @@
 //   GET /admin/updates                    product update emails sent so far
 //   POST /admin/updates                   { subject, message } email an update to everyone opted in (super
 //                                         admin); { updateId } carries on with one that ran out of time
+//   GET /admin/alerts                     Lyr Watch security alerts (alerts.mjs) and its last run (admins)
 //   POST /public/lyrbot                   the site's help assistant (lyrbot.mjs)
 //   POST /public/sign-up                  { email, password, name, validationData } email-and-password sign-up,
 //                                         checked (IP lists, limits, email and name rules) before Cognito (signup.mjs)
@@ -27,7 +28,8 @@
 // DynamoDB with the AWS SDK that ships with the Lambda Node.js runtime.
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { randomUUID } from 'node:crypto';
-import { DeleteCommand, DynamoDBDocumentClient, GetCommand, PutCommand, ScanCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
+import { DeleteCommand, DynamoDBDocumentClient, GetCommand, PutCommand, QueryCommand, ScanCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
+import { createAlertStore } from './alerts.mjs';
 import {
   AdminDeleteUserCommand,
   AdminDisableUserCommand,
@@ -260,6 +262,13 @@ async function adminRoutes(event, method, path, caller, callerRole) {
   if (!isStaff(callerRole)) return errorResponse(403, 'Admins only.');
 
   if (path === '/admin/updates') return updatesRoutes(event, method, caller, callerRole);
+
+  if (method === 'GET' && path === '/admin/alerts') {
+    if (!process.env.ALERTS_TABLE_NAME) return errorResponse(503, 'Security alerts aren’t set up yet.');
+    const store = createAlertStore(ddb, process.env.ALERTS_TABLE_NAME, { GetCommand, PutCommand, QueryCommand });
+    const [alerts, lastRun] = await Promise.all([store.list(100), store.getState()]);
+    return jsonResponse(200, { alerts, lastRun });
+  }
 
   if (path === '/admin/settings') {
     if (method === 'GET') return jsonResponse(200, await getSettings());

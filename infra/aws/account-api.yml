@@ -37,12 +37,17 @@ Parameters:
   MailReplyTo:
     Type: String
     Default: support@lyrcloud.com
+  AlertEmails:
+    Type: String
+    Default: ''
+    Description: Comma-separated addresses for Lyr Watch security alerts. Blank sends them to SuperAdminEmail.
   SmsSenderId:
     Type: String
     Default: ''
     Description: Optional alphanumeric sender ID for verification texts, where the destination country allows one.
 
 Conditions:
+  HasAlertEmails: !Not [!Equals [!Ref AlertEmails, '']]
   HasAnthropicSecret: !Not [!Equals [!Ref AnthropicSecretName, '']]
 
 Resources:
@@ -147,6 +152,9 @@ Resources:
                   - dynamodb:Scan
                   - dynamodb:ConditionCheckItem
                 Resource: !GetAtt AffiliatesTable.Arn
+              - Effect: Allow
+                Action: dynamodb:Query
+                Resource: !GetAtt AlertsTable.Arn
         - PolicyName: UserPoolAdmin
           PolicyDocument:
             Version: '2012-10-17'
@@ -213,6 +221,7 @@ Resources:
           SUPER_ADMIN_EMAIL: !Ref SuperAdminEmail
           USER_POOL_ID: !Ref UserPoolId
           SIGN_UP_CLIENT_ID: !Ref SignUpGateClient
+          ALERTS_TABLE_NAME: !Ref AlertsTable
           COGNITO_DOMAIN: !Ref CognitoDomain
           ANTHROPIC_SECRET: !Ref AnthropicSecretName
           GEMINI_SECRET: !Ref GeminiSecretName
@@ -223,6 +232,108 @@ Resources:
       Code:
         S3Bucket: !Ref ArtifactsBucketName
         S3Key: !Ref LambdaCodeS3Key
+
+  # ---------------------------------------------------------------- Lyr Watch (api/account/alerts.mjs, watch.mjs)
+  # Every 15 minutes: Lyr Shield blocks, refused sign-ups, new accounts, risky AWS account events and API error
+  # bursts across every product; new alerts are emailed to the admin and listed at GET /admin/alerts.
+  AlertsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: lyrcloud-security-alerts
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: pk, AttributeType: S }
+        - { AttributeName: sk, AttributeType: S }
+      KeySchema:
+        - { AttributeName: pk, KeyType: HASH }
+        - { AttributeName: sk, KeyType: RANGE }
+      TimeToLiveSpecification:
+        AttributeName: expiresAt
+        Enabled: true
+
+  WatchRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: lyr-watch
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: logs:FilterLogEvents
+                Resource: !Sub 'arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:*'
+              - Effect: Allow
+                Action:
+                  - cognito-idp:ListUserPools
+                  - cloudtrail:LookupEvents
+                  - cloudwatch:GetMetricStatistics
+                Resource: '*'
+              - Effect: Allow
+                Action: cognito-idp:ListUsers
+                Resource: !Sub 'arn:aws:cognito-idp:${AWS::Region}:${AWS::AccountId}:userpool/*'
+              - Effect: Allow
+                Action: apigateway:GET
+                Resource:
+                  - !Sub 'arn:aws:apigateway:${AWS::Region}::/apis'
+                  - !Sub 'arn:aws:apigateway:${AWS::Region}::/restapis'
+              - Effect: Allow
+                Action: ses:SendEmail
+                Resource: !Sub 'arn:aws:ses:${AWS::Region}:${AWS::AccountId}:identity/*'
+              - Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:PutItem
+                  - dynamodb:Query
+                Resource: !GetAtt AlertsTable.Arn
+
+  WatchFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: lyrcloud-security-alerts
+      Runtime: nodejs24.x
+      Handler: watch.handler
+      Role: !GetAtt WatchRole.Arn
+      MemorySize: 256
+      Timeout: 120
+      Environment:
+        Variables:
+          ALERTS_TABLE_NAME: !Ref AlertsTable
+          MAIL_FROM: !Ref MailFrom
+          ALERT_EMAILS: !If [HasAlertEmails, !Ref AlertEmails, !Ref SuperAdminEmail]
+      Code:
+        S3Bucket: !Ref ArtifactsBucketName
+        S3Key: !Ref LambdaCodeS3Key
+
+  WatchLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/lyrcloud-security-alerts
+      RetentionInDays: 14
+
+  WatchSchedule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: lyrcloud-security-alerts
+      ScheduleExpression: rate(15 minutes)
+      Targets:
+        - Id: watch
+          Arn: !GetAtt WatchFunction.Arn
+
+  WatchSchedulePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref WatchFunction
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt WatchSchedule.Arn
 
   HttpApi:
     Type: AWS::ApiGatewayV2::Api
@@ -267,6 +378,15 @@ Resources:
     Properties:
       ApiId: !Ref HttpApi
       RouteKey: 'GET /me'
+      Target: !Sub 'integrations/${LambdaIntegration}'
+      AuthorizationType: JWT
+      AuthorizerId: !Ref JwtAuthorizer
+
+  ListAlertsRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: 'GET /admin/alerts'
       Target: !Sub 'integrations/${LambdaIntegration}'
       AuthorizationType: JWT
       AuthorizerId: !Ref JwtAuthorizer
