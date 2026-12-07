@@ -312,6 +312,7 @@ function sidebar(route) {
         ['dns', 'DNS', icons.dns],
         ['cdn', 'CDN & HTTPS', icons.caching],
         ['security', 'Security & rules', icons.security],
+        ['events', 'Security events', '⚑'],
         ['email', 'Email', '✉'],
         ['analytics', 'Traffic', icons.analytics],
       ].map(([tab, label, icon]) => [`#/zones/${encodeURIComponent(zone.name)}/${tab}`, label, icon, route.tab === tab])
@@ -814,6 +815,7 @@ function sitesAfterRender(route) {
   if (route.tab === 'email' && sites.mailFor !== route.zone && !sites.mailLoading) loadSiteMail(route.zone);
   const range = route.params?.get('range') || '7d';
   if (route.tab === 'analytics' && (sites.statsFor !== `${route.zone}|${range}`) && !sites.statsLoading) loadSiteStats(route.zone, range);
+  if (route.tab === 'events' && (sites.eventsFor !== `${route.zone}|${range}`) && !sites.eventsLoading) loadSiteEvents(route.zone, range);
   // Name servers and CDN changes move on by themselves; keep the page fresh meanwhile.
   const site = sites.detail;
   if (site && site.domain === route.zone && (site.status !== 'active' || (site.cdn && site.cdn.status !== 'live' && site.cdn.status !== 'error'))) {
@@ -1143,6 +1145,79 @@ siteViews.analytics = (site, route) => {
       ${table('Top countries', stats.countries.length ? `<ul class="bars">${stats.countries.map((row) => `<li><span>${esc(row.country)}</span><b>${row.requests.toLocaleString()}</b></li>`).join('')}</ul>` : '')}
     </div>
     <p class="muted small">From the CDN’s access logs, kept 30 days. Figures can trail live traffic by a few minutes.</p>`;
+};
+
+// Security events: requests the edge refused for this site (Lyr Shield and the owner's own rules).
+async function loadSiteEvents(name, range) {
+  sites.eventsLoading = true;
+  sites.eventsFor = `${name}|${range}`;
+  try {
+    const answer = await domainsApi(`/domains/sites/${encodeURIComponent(name)}/security?range=${encodeURIComponent(range)}`);
+    sites.events = answer.security;
+    sites.eventsAlerts = answer.alerts;
+    sites.eventsError = '';
+  } catch (error) {
+    sites.events = null;
+    sites.eventsError = error.message;
+  }
+  sites.eventsLoading = false;
+  if (currentRoute?.view === 'zone' && currentRoute.zone === name) render();
+}
+
+siteViews.events = (site, route) => {
+  const range = route.params?.get('range') || '7d';
+  const key = `${site.domain}|${range}`;
+  const tabs = [['24h', 'Last 24 hours'], ['7d', '7 days'], ['30d', '30 days']].map(([k, label]) => `<a class="btn small${k === range ? ' primary' : ''}" href="#/zones/${encodeURIComponent(site.domain)}/events?range=${k}">${label}</a>`).join('');
+  const head = pageHead('Security events', `Requests to <b>${esc(site.domain)}</b> stopped at the edge`, `<div class="row">${tabs}</div>`);
+  if (!site.features?.security) return `${head}<section class="panel"><p class="muted">Security events are being switched on. Check back shortly.</p></section>`;
+  const alertsOn = sites.eventsFor === key ? sites.eventsAlerts !== false : site.securityAlerts !== false;
+  const alerts = `<section class="panel">
+      <div class="panel-head"><h2>Attack emails</h2>
+        <button class="btn small${alertsOn ? '' : ' primary'}" data-action="site-attack-alerts" data-value="${alertsOn ? 'off' : 'on'}">${alertsOn ? 'Turn off' : 'Turn on'}</button></div>
+      <p class="muted">${alertsOn ? 'We email you when Lyr Shield blocks a burst of attacks on this site, at most every 6 hours.' : 'Attack emails are off for this site.'}</p>
+    </section>`;
+  const protect = site.protect || {};
+  const callout = site.cdn?.status !== 'live'
+    ? `<section class="panel callout"><p>Lyr Shield guards sites on the Lyrcloud CDN. <a class="link" href="#/zones/${encodeURIComponent(site.domain)}/cdn">Turn on the CDN</a>, then switch on the firewall under Security &amp; rules.</p></section>`
+    : protect.firewall !== 'on' ? `<section class="panel callout"><p>The Lyr Shield firewall is off for this site, so only your own IP and bot rules block requests. <a class="link" href="#/zones/${encodeURIComponent(site.domain)}/security">Switch it on</a> (free).</p></section>` : '';
+  if (sites.eventsError && sites.eventsFor === key) return `${head}${callout}<section class="panel"><p class="form-error">${esc(sites.eventsError)}</p></section>${alerts}`;
+  const ev = sites.eventsFor === key ? sites.events : null;
+  if (!ev) return `${head}${callout}<section class="panel"><p class="muted">Looking for blocked requests…</p></section>${alerts}`;
+  const stat = (label, value) => `<div class="stat"><span>${label}</span><strong>${value}</strong></div>`;
+  const max = Math.max(1, ...ev.series.map((point) => point.blocked));
+  const blockedIps = new Set(protect.ips?.block || []);
+  const allowList = (protect.ips?.allow || []).length > 0;
+  const ipRow = (row) => `<li><span class="mono">${esc(row.ip)}</span><b>${row.blocked.toLocaleString()}</b>${
+    blockedIps.has(row.ip) ? '<span class="muted small">Blocked</span>'
+      : allowList ? '' : `<button class="btn small" data-action="site-block-ip" data-value="${esc(row.ip)}">Block</button>`}</li>`;
+  const when = (at) => esc(String(at || '').slice(0, 16).replace('T', ' '));
+  return `
+    ${head}
+    ${callout}
+    <div class="stat-grid">
+      ${stat('Requests blocked', ev.blocked.toLocaleString())}
+      ${stat('By Lyr Shield', ev.byShield.toLocaleString())}
+      ${stat('By your rules', ev.byRules.toLocaleString())}
+      ${stat('Attacking IPs (top)', ev.ips.length.toLocaleString())}
+    </div>
+    <section class="panel">
+      <div class="panel-head"><h2>Blocked over time</h2></div>
+      ${ev.series.length ? `<ul class="bars">${ev.series.map((point) => `<li><span>${esc(range === '24h' ? String(point.at).slice(11, 16) : String(point.at).slice(5, 10))}</span><span class="bar" aria-hidden="true"><i style="width:${(point.blocked / max) * 100}%"></i></span><b>${point.blocked.toLocaleString()}</b></li>`).join('')}</ul>` : '<p class="muted">Nothing blocked in this period.</p>'}
+    </section>
+    <div class="grid-2">
+      <section class="panel"><div class="panel-head"><h2>What was blocked</h2></div>
+        ${ev.reasons.length ? `<ul class="bars events-list">${ev.reasons.map((row) => `<li><span>${esc(row.reason)} <span class="muted small">${esc(row.source)}</span></span><b>${row.blocked.toLocaleString()}</b></li>`).join('')}</ul>` : '<p class="muted">Nothing yet.</p>'}
+      </section>
+      <section class="panel"><div class="panel-head"><h2>Top attacking IPs</h2></div>
+        ${ev.ips.length ? `<ul class="bars events-ips">${ev.ips.map(ipRow).join('')}</ul>` : '<p class="muted">Nothing yet.</p>'}
+      </section>
+    </div>
+    <section class="panel">
+      <div class="panel-head"><h2>Latest blocked requests</h2></div>
+      ${ev.recent.length ? `<div class="table-scroll"><table class="table"><thead><tr><th>Time (UTC)</th><th>Why</th><th>By</th><th>Host</th><th>IP</th></tr></thead><tbody>${ev.recent.map((row) => `<tr><td>${when(row.at)}</td><td>${esc(row.reason)}</td><td>${esc(row.source)}</td><td>${esc(row.host)}</td><td class="mono">${esc(row.ip)}</td></tr>`).join('')}</tbody></table></div>` : '<p class="muted">Nothing blocked in this period.</p>'}
+    </section>
+    ${alerts}
+    <p class="muted small">From the edge function’s logs. Figures can trail live traffic by a few minutes.</p>`;
 };
 
 // ------------------------------------------------------------------ admin console
@@ -4514,6 +4589,32 @@ const clickActions = {
       toast(error.message);
     }
     target.disabled = false;
+  },
+  'site-attack-alerts': async (target) => {
+    target.disabled = true;
+    try {
+      const { alerts } = await domainsApi(`/domains/sites/${encodeURIComponent(currentRoute.zone)}/security`, { method: 'PUT', body: JSON.stringify({ alerts: target.dataset.value === 'on' }) });
+      sites.eventsAlerts = alerts;
+      if (sites.detail) sites.detail = { ...sites.detail, securityAlerts: alerts };
+      toast(alerts ? 'Attack emails are on for this site.' : 'Attack emails are off for this site.');
+      render();
+    } catch (error) {
+      target.disabled = false;
+      toast(error.message);
+    }
+  },
+  'site-block-ip': async (target) => {
+    const ip = target.dataset.value;
+    target.disabled = true;
+    try {
+      const block = [...new Set([...(sites.detail?.protect?.ips?.block || []), ip])];
+      sites.detail = { ...sites.detail, ...(await domainsApi(`/domains/sites/${encodeURIComponent(currentRoute.zone)}/protect`, { method: 'PUT', body: JSON.stringify({ ips: { allow: [], block } }) })).site };
+      toast(`${ip} is blocked. It reaches every edge location within a minute.`);
+      render();
+    } catch (error) {
+      target.disabled = false;
+      toast(error.message);
+    }
   },
   'site-dnssec': async (target) => {
     target.disabled = true;

@@ -119,6 +119,12 @@ ${bold('Links')} ${dim('(short links and redirects, on our domain or yours)')}
   links domains [add|show|remove] <domain>   Your own short domain (HTTPS included)
   links domains root <domain> --to <url>   Where the bare domain goes
 
+${bold('Sites')} ${dim('(your domains on Lyrcloud DNS, CDN and Lyr Shield)')}
+  sites                            Your sites, their status and CDN
+  sites security <domain> [--range 24h|7d|30d]   Requests Lyr Shield and your rules blocked: why, top IPs, latest
+  sites security <domain> --alerts on|off   Attack emails for the site (on by default)
+  sites block <domain> <ip|cidr>   Add an address to the site's block list
+
 ${bold('Monitors')} ${dim('(uptime checks, alerts and public status pages)')}
   monitors                         Your monitors: status, 24 h uptime and response time
   monitors add <url> [--name] [--interval 5] [--expect 200-299] [--keyword text] [--absent] [--method HEAD] [--timeout 10] [--emails a@x,b@y] [--webhook https://…]
@@ -1770,7 +1776,57 @@ async function linksCommand([action, target, ...rest], flags) {
   throw new UsageError('Usage: lyrcloud links [list]|create|show|qr|update|delete|domains');
 }
 
-const COMMANDS = { login, logout, whoami, init, dev, deploy, list, ls: list, logs, tail: logs, delete: remove, rm: remove, storage, kv: kvCommand, bucket: bucketCommand, buckets: bucketCommand, ai: aiCommand, access: accessCommand, security: securityCommand, cache: cacheCommand, status, info: status, secrets: secretsCommand, secret: secretsCommand, releases: releasesCommand, rollback: rollbackCommand, suspend: suspendCommand, resume: resumeCommand, metrics: metricsCommand, tokens: tokensCommand, token: tokensCommand, db: dbCommand, database: dbCommand, databases: dbCommand, queues: queuesCommand, queue: queuesCommand, email: emailCommand, mail: emailCommand, vectors: vectorsCommand, vector: vectorsCommand, realtime: realtimeCommand, rt: realtimeCommand, workflows: workflowsCommand, workflow: workflowsCommand, wf: workflowsCommand, images: imagesCommand, image: imagesCommand, img: imagesCommand, browser: browserCommand, render: browserCommand, challenge: challengeCommand, captcha: challengeCommand, monitors: monitorsCommand, monitor: monitorsCommand, uptime: monitorsCommand, links: linksCommand, link: linksCommand, short: linksCommand };
+async function sitesCommand([action, domain, ip], flags) {
+  const str = (key) => (typeof flags[key] === 'string' ? flags[key] : undefined);
+  const path = (d, part = '') => `/domains/sites/${encodeURIComponent(need(d, `sites ${action} <domain>`).toLowerCase())}${part}`;
+  if (!action || action === 'list' || action === 'ls') {
+    const { sites } = await api('GET', '/domains/sites', { sites: true });
+    if (!sites.length) return console.log(dim(`No sites yet. Add one on ${bold('https://www.lyrcloud.com/dashboard.html#/sites')}`));
+    table(sites.map((s) => [s.domain, s.status, s.cdn ? s.cdn.status : 'off', s.protect?.firewall === 'on' ? 'on' : 'off']), ['DOMAIN', 'STATUS', 'CDN', 'LYR SHIELD']);
+    return;
+  }
+  if (action === 'security' || action === 'events' || action === 'attacks') {
+    const alerts = str('alerts');
+    if (alerts) {
+      if (!['on', 'off'].includes(alerts)) { process.exitCode = 1; return fail('Use --alerts on or --alerts off.'); }
+      const answer = await api('PUT', path(domain, '/security'), { sites: true, body: { alerts: alerts === 'on' } });
+      return ok(`Attack emails are ${answer.alerts ? 'on' : 'off'} for ${domain}.`);
+    }
+    const range = ['24h', '7d', '30d'].includes(str('range')) ? str('range') : '7d';
+    const { security: ev, alerts: emailOn } = await api('GET', path(domain, '/security'), { sites: true, query: { range } });
+    if (flags.json) return console.log(JSON.stringify(ev, null, 2));
+    console.log(`${bold(domain)}  ${bold(ev.blocked.toLocaleString())} requests blocked in ${range} ${dim(`· ${ev.byShield.toLocaleString()} by Lyr Shield, ${ev.byRules.toLocaleString()} by your rules · attack emails ${emailOn ? 'on' : 'off'}`)}`);
+    const max = Math.max(0, ...ev.series.map((p) => p.blocked));
+    if (max) console.log(`  ${ev.series.map((p) => (p.blocked ? '▁▂▃▄▅▆▇█'[Math.min(7, Math.floor((p.blocked / max) * 7.99))] : dim('·'))).join('')} ${dim(range === '24h' ? 'hourly' : 'daily')}`);
+    if (ev.reasons.length) {
+      console.log(bold('\nWhat was blocked'));
+      for (const r of ev.reasons) console.log(`  ${String(r.blocked).padStart(7)}  ${r.reason} ${dim(r.source)}`);
+    }
+    if (ev.ips.length) {
+      console.log(bold('\nTop IPs'));
+      for (const r of ev.ips) console.log(`  ${String(r.blocked).padStart(7)}  ${r.ip}`);
+      console.log(dim(`  Block one: lyrcloud sites block ${domain} <ip>`));
+    }
+    if (ev.recent.length) {
+      console.log(bold('\nLatest'));
+      table(ev.recent.slice(0, 15).map((r) => [String(r.at).slice(0, 16), r.reason, r.source, r.host, r.ip]), ['TIME (UTC)', 'WHY', 'BY', 'HOST', 'IP']);
+    }
+    if (!ev.blocked) console.log(dim('Nothing blocked in this period.'));
+    return;
+  }
+  if (action === 'block') {
+    const address = need(ip, 'sites block <domain> <ip|cidr>');
+    const { site } = await api('GET', path(domain), { sites: true });
+    if (site.protect?.ips?.allow?.length) return fail(`${domain} uses an allow list, so everything else is already blocked.`);
+    const block = [...new Set([...(site.protect?.ips?.block || []), address])];
+    await api('PUT', path(domain, '/protect'), { sites: true, body: { ips: { allow: [], block } } });
+    return ok(`${address} is blocked on ${domain}. It reaches every edge location within a minute.`);
+  }
+  process.exitCode = 1;
+  fail(`Unknown sites command: ${action}. Try lyrcloud sites, sites security <domain> or sites block <domain> <ip>.`);
+}
+
+const COMMANDS = { login, logout, whoami, init, dev, deploy, list, ls: list, logs, tail: logs, delete: remove, rm: remove, storage, kv: kvCommand, bucket: bucketCommand, buckets: bucketCommand, ai: aiCommand, access: accessCommand, security: securityCommand, cache: cacheCommand, status, info: status, secrets: secretsCommand, secret: secretsCommand, releases: releasesCommand, rollback: rollbackCommand, suspend: suspendCommand, resume: resumeCommand, metrics: metricsCommand, tokens: tokensCommand, token: tokensCommand, db: dbCommand, database: dbCommand, databases: dbCommand, queues: queuesCommand, queue: queuesCommand, email: emailCommand, mail: emailCommand, vectors: vectorsCommand, vector: vectorsCommand, realtime: realtimeCommand, rt: realtimeCommand, workflows: workflowsCommand, workflow: workflowsCommand, wf: workflowsCommand, images: imagesCommand, image: imagesCommand, img: imagesCommand, browser: browserCommand, render: browserCommand, challenge: challengeCommand, captcha: challengeCommand, monitors: monitorsCommand, monitor: monitorsCommand, uptime: monitorsCommand, links: linksCommand, link: linksCommand, short: linksCommand, sites: sitesCommand, site: sitesCommand, zones: sitesCommand };
 
 // ---------------------------------------------------------------- main
 

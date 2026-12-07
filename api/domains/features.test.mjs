@@ -8,6 +8,7 @@ import { buildEdge } from '../../scripts/lib/build-edge.mjs';
 import { createDnssec, parseDs } from './dnssec.mjs';
 import { cleanRoutes, forwardable } from './mail.mjs';
 import { statsQueries, summarize } from './stats.mjs';
+import { securityQueries, summarizeSecurity } from './security.mjs';
 import { currentRecords, importChange, resolver } from './sites.mjs';
 
 // The CloudFront Function, run as CloudFront would: `cf.kvs().get` answers from `store` or throws.
@@ -193,6 +194,45 @@ test('traffic statistics query one site’s hosts and add up the answers', () =>
   assert.deepEqual([stats.requests, stats.bytes, stats.cacheHitRate], [15, 1500, 0.6]);
   assert.deepEqual(stats.status, { '2xx': 12, '3xx': 0, '4xx': 3, '5xx': 0 });
   assert.deepEqual(stats.paths, [{ path: '/', requests: 8 }]);
+});
+
+test('security events query one site’s refusals and add up the answers', () => {
+  const queries = securityQueries(['example.com', 'www.example.com'], 7);
+  assert.match(queries.series, /parse @message .*\| filter host in \["example.com", "www.example.com"\] \| stats count\(\*\) as n by bin\(1d\)/);
+  assert.match(securityQueries(['a.com'], 1).series, /bin\(1h\)/);
+  // The Logs Insights pattern, run as a JS regex on the lines the edge function writes.
+  const pattern = new RegExp(queries.series.match(/parse @message \/(.+?)\/ \|/)[1]);
+  const line = 'a1b2rule== shield sql injection www.example.com 203.0.113.9';
+  assert.deepEqual({ ...line.match(pattern).groups }, { kind: 'shield', why: 'sql injection', host: 'www.example.com', ip: '203.0.113.9' });
+  assert.equal('xyz rule IP blocked example.com 2001:db8::1'.match(pattern).groups.why, 'IP blocked');
+  const cell = (field, value) => ({ field, value });
+  const security = summarizeSecurity({
+    series: [[cell('at', '2026-12-05'), cell('n', '7')], [cell('at', '2026-12-06'), cell('n', '3')]],
+    reasons: [[cell('kind', 'shield'), cell('why', 'scanner'), cell('n', '6')], [cell('kind', 'rule'), cell('why', 'IP blocked'), cell('n', '4')]],
+    ips: [[cell('ip', '203.0.113.9'), cell('n', '6')]],
+    recent: [[cell('@timestamp', '2026-12-06 10:00:00.000'), cell('@ptr', 'x'), cell('kind', 'shield'), cell('why', 'scanner'), cell('host', 'example.com'), cell('ip', '203.0.113.9')]],
+  });
+  assert.deepEqual([security.blocked, security.byShield, security.byRules], [10, 6, 4]);
+  assert.deepEqual(security.reasons[1], { source: 'Your rules', reason: 'IP blocked', blocked: 4 });
+  assert.deepEqual(security.recent[0], { at: '2026-12-06 10:00:00.000', source: 'Lyr Shield', reason: 'scanner', host: 'example.com', ip: '203.0.113.9' });
+});
+
+test('the edge function logs every refusal for the owner’s security events', async () => {
+  const protect = cleanProtect({ ips: { block: ['198.51.100.0/24'] }, bots: 'block', firewall: 'on' }, 'example.com');
+  const handler = edgeFunction('site-edge.js', { 'example.com': edgeEntry(protect, 'example.com') });
+  const lines = [];
+  const log = console.log;
+  console.log = (line) => lines.push(line);
+  try {
+    await handler(request('example.com', '/', { ip: '198.51.100.9' }));
+    await handler(request('example.com', '/', { ua: 'curl/8.4.0' }));
+    await handler(request('example.com', '/.env'));
+    await handler(request('example.com', '/'));
+  } finally {
+    console.log = log;
+  }
+  assert.deepEqual(lines, ['rule IP blocked example.com 198.51.100.9', 'rule automated client example.com 203.0.113.7', lines[2]]);
+  assert.match(lines[2], /^shield .+ example\.com 203\.0\.113\.7$/);
 });
 
 test('the record import keeps wildcards, SES DKIM records and a flattened CloudFront apex', async () => {

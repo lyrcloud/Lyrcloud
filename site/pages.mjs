@@ -39,7 +39,7 @@ const plans = [
     price: '$0',
     period: '/month',
     blurb: 'For prototypes, personal sites, and early product launches.',
-    items: ['Global CDN', 'Managed TLS', 'Unmetered DDoS protection', '5 edge functions with secrets and rollback', '2 cron triggers per function (every 5 min)', '1 serverless SQL database (0.5 GB)', '5 queues, 100k messages a month', 'Email from your domain: 3,000 a month', '2 vector indexes, 200k writes + queries a month', 'Realtime: 100 connections, 500k messages a month', '10 workflows, 20k steps a month', 'Images: 1,000 stored, 5k transforms a month', 'Browser rendering: 1 hour a month', 'Bot challenge: 3 sites, 100k checks a month', 'Uptime monitors: 10 every 5 min, 1 status page', 'Short links: 1,000 links, 1 domain, 100k clicks a month', 'Community support'],
+    items: ['Global CDN', 'Managed TLS', 'Unmetered DDoS protection', 'Security events and attack emails for every site', '5 edge functions with secrets and rollback', '2 cron triggers per function (every 5 min)', '1 serverless SQL database (0.5 GB)', '5 queues, 100k messages a month', 'Email from your domain: 3,000 a month', '2 vector indexes, 200k writes + queries a month', 'Realtime: 100 connections, 500k messages a month', '10 workflows, 20k steps a month', 'Images: 1,000 stored, 5k transforms a month', 'Browser rendering: 1 hour a month', 'Bot challenge: 3 sites, 100k checks a month', 'Uptime monitors: 10 every 5 min, 1 status page', 'Short links: 1,000 links, 1 domain, 100k clicks a month', 'Community support'],
     cta: ['/sign-up/?plan=launch', 'Start for free'],
   },
   {
@@ -1025,6 +1025,7 @@ const comparison = [
   ['Global CDN & caching', '✓', '✓', '✓'],
   ['Managed TLS certificates', '✓', '✓', '✓'],
   ['Unmetered DDoS protection', '✓', '✓', '✓'],
+  ['Security events & attack emails', '✓', '✓', '✓'],
   ['Custom domains', '3', 'Unlimited', 'Unlimited'],
   ['Edge function requests', '100k / day', '10M / month', 'Custom'],
   ['Managed WAF rulesets', '—', '✓', '✓'],

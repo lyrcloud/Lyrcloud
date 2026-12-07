@@ -361,6 +361,19 @@ lyrcloud links create https://example.com --domain go.example.com --slug hi
 
 Launch includes 1,000 links, 1 domain and 100k clicks a month, Scale 50,000 links, 10 domains and 5M clicks, Enterprise 1M links, 100 domains and 50M clicks. Extra clicks are $1 per million from your credit.
 
+## Sites security
+
+Your domains on Lyrcloud Sites are guarded at the edge by Lyr Shield and your own IP and bot rules. See what was stopped, and who tried:
+
+```sh
+lyrcloud sites                                  # your sites, CDN and Lyr Shield status
+lyrcloud sites security shop.example --range 24h   # blocked requests: why, top IPs, latest
+lyrcloud sites block shop.example 203.0.113.9   # add an address (or CIDR) to the block list
+lyrcloud sites security shop.example --alerts off  # stop the attack emails for this site
+```
+
+When Lyr Shield blocks a burst of attacks on a site (25 or more in 15 minutes), the owner gets an email, at most every 6 hours. The same events are in the dashboard under the site's **Security events**.
+
 ## Deploying from CI
 
 Make a deploy token for one function and keep it as a CI secret:

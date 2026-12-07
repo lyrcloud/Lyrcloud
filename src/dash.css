@@ -1123,6 +1123,14 @@ a.stat:hover {
   font-size: 0.9rem;
 }
 
+.bars.events-list li {
+  grid-template-columns: 1fr auto;
+}
+
+.bars.events-ips li {
+  grid-template-columns: 1fr auto auto;
+}
+
 .bar {
   height: 8px;
   overflow: hidden;

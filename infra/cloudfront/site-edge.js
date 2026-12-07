@@ -97,6 +97,12 @@ function redirect(status, location) {
   return { statusCode: status, statusDescription: status === 301 || status === 308 ? 'Moved Permanently' : 'Found', headers: { location: { value: location }, 'cache-control': { value: 'max-age=300' } } };
 }
 
+// Every refusal is logged ("shield|rule <why> <host> <ip>") for the owner's Security events (api/domains/security.mjs).
+function refuse(kind, why, host, ip) {
+  console.log(kind + ' ' + why + ' ' + host + ' ' + ip);
+  return blocked(why);
+}
+
 function blocked(why) {
   return {
     statusCode: 403,
@@ -119,20 +125,17 @@ async function handler(event) {
   } catch (err) {
     return request;
   }
-  if (conf.ia && conf.ia.length && !listed(ip, conf.ia)) return blocked('IP not allowed');
-  if (conf.ib && conf.ib.length && listed(ip, conf.ib)) return blocked('IP blocked');
+  if (conf.ia && conf.ia.length && !listed(ip, conf.ia)) return refuse('rule', 'IP not allowed', host, ip);
+  if (conf.ib && conf.ib.length && listed(ip, conf.ib)) return refuse('rule', 'IP blocked', host, ip);
   if (conf.b) {
     var ua = request.headers['user-agent'] ? request.headers['user-agent'].value : '';
-    if (!ua || BOTS.test(ua)) return blocked('automated client');
+    if (!ua || BOTS.test(ua)) return refuse('rule', 'automated client', host, ip);
   }
   var uri = request.uri;
   var qs = query(request.querystring);
   if (conf.f) {
     var why = await shield(request, ip, qs);
-    if (why) {
-      console.log('shield ' + why + ' ' + host + ' ' + ip);
-      return blocked(why);
-    }
+    if (why) return refuse('shield', why, host, ip);
   }
   if (conf.c === 'www' && host === conf.d) return redirect(301, 'https://www.' + conf.d + uri + qs);
   if (conf.c === 'apex' && host === 'www.' + conf.d) return redirect(301, 'https://' + conf.d + uri + qs);

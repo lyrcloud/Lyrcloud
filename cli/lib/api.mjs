@@ -1,6 +1,6 @@
 // Calls to the Edge Functions API with your sign-in attached.
 import { idToken } from './auth.mjs';
-import { API_URL } from './config.mjs';
+import { API_URL, SITES_API_URL } from './config.mjs';
 
 export class ApiError extends Error {
   constructor(status, message) {
@@ -14,11 +14,13 @@ export class ApiError extends Error {
 const DEPLOY_TOKEN = process.env.LYRCLOUD_TOKEN?.trim();
 export const usingDeployToken = () => Boolean(DEPLOY_TOKEN);
 
-export async function api(method, path, { body, query } = {}) {
+// { sites: true } sends the call to the Sites API (domains, DNS, CDN, security) instead.
+export async function api(method, path, { body, query, sites = false } = {}) {
+  if (sites && DEPLOY_TOKEN) throw new ApiError(0, 'LYRCLOUD_TOKEN only works for Edge Functions. Unset it to use your own sign-in.');
   if (API_URL.endsWith('.invalid')) throw new ApiError(0, 'This build of the CLI has no Lyrcloud API address. Update it with npm install -g lyrcloud@latest.');
   if (DEPLOY_TOKEN && !/^\/functions\/[^/]+/.test(path)) throw new ApiError(0, 'LYRCLOUD_TOKEN only works for deploy, status, releases, rollback and logs of one function. Unset it to use your own sign-in.');
   const token = DEPLOY_TOKEN || (await idToken());
-  const url = new URL(API_URL + (DEPLOY_TOKEN ? `/ci${path}` : path));
+  const url = new URL(sites ? SITES_API_URL + path : API_URL + (DEPLOY_TOKEN ? `/ci${path}` : path));
   for (const [key, value] of Object.entries(query || {})) if (value !== undefined && value !== null) url.searchParams.set(key, value);
   let response;
   try {

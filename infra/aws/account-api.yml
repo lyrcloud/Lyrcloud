@@ -293,6 +293,10 @@ Resources:
                   - dynamodb:PutItem
                   - dynamodb:Query
                 Resource: !GetAtt AlertsTable.Arn
+              # Site owners' attack emails: who owns a site, and whether they want them.
+              - Effect: Allow
+                Action: dynamodb:GetItem
+                Resource: !Sub 'arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/lyrcloud-domains'
 
   WatchFunction:
     Type: AWS::Lambda::Function
@@ -308,6 +312,7 @@ Resources:
           ALERTS_TABLE_NAME: !Ref AlertsTable
           MAIL_FROM: !Ref MailFrom
           ALERT_EMAILS: !If [HasAlertEmails, !Ref AlertEmails, !Ref SuperAdminEmail]
+          SITES_TABLE_NAME: lyrcloud-domains
       Code:
         S3Bucket: !Ref ArtifactsBucketName
         S3Key: !Ref LambdaCodeS3Key

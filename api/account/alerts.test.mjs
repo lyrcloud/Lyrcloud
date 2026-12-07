@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  accountAlerts, apiAlerts, createWatch, digestEmail, parseShield, productOfApi, productOfHost, shieldAlerts, signUpAlerts, trailAlerts,
+  accountAlerts, apiAlerts, createWatch, digestEmail, ownerAttackEmail, ownerSiteAttacks, parseShield, productOfApi, productOfHost, shieldAlerts, signUpAlerts, trailAlerts,
 } from './alerts.mjs';
 
 test('Shield log lines are parsed, multi-word reasons included', () => {
@@ -128,4 +128,43 @@ test('a run emails new alerts once, holds repeats, keeps going when a source fai
   assert.equal(mails.length, 1);
   assert.equal(saved.length, 1);
   assert.equal(saved[0].id, 'shield-ip#7.7.7.7');
+});
+
+test('site owners hear about attacks on their own sites, once per hold and only if they want to', async () => {
+  const lines = [
+    ...Array.from({ length: 20 }, (_, i) => `r shield scanner www.shop.example 10.0.0.${i % 4}`),
+    ...Array.from({ length: 10 }, () => 'r shield sql injection shop.example 9.9.9.9'),
+    ...Array.from({ length: 30 }, () => 'r shield scanner quiet.example 8.8.8.8'),
+    ...Array.from({ length: 30 }, () => 'r shield scanner lyrshop.com 7.7.7.7'),
+    ...Array.from({ length: 5 }, () => 'r shield scanner small.example 6.6.6.6'),
+  ];
+  const attacks = ownerSiteAttacks(parseShield(lines));
+  assert.deepEqual(attacks.map((a) => [a.domain, a.count]), [['shop.example', 30], ['quiet.example', 30]], 'Lyr sites and small numbers left out');
+  assert.deepEqual(attacks[0].topIps[0], ['9.9.9.9', 10]);
+  const mail = ownerAttackEmail(attacks[0]);
+  assert.match(mail.subject, /shop\.example is under attack: Lyr Shield blocked 30 requests/);
+  assert.match(mail.text, /#\/zones\/shop\.example\/events/);
+  assert.match(mail.html, /turn it off/);
+
+  const seen = new Map();
+  const store = {
+    getState: async () => null, putState: async () => {}, save: async () => {}, list: async () => [],
+    claim: async (id, until) => { if (seen.has(id)) return false; seen.set(id, until); return true; },
+  };
+  const sources = { shield: async () => lines, signUps: async () => [], pools: async () => [], trail: async () => [], apis: async () => ({ stats: [], throttles: 0 }) };
+  const sent = [];
+  const owners = {
+    owner: async (domain) => ({ 'shop.example': { email: 'owner@shop.example', alerts: true }, 'quiet.example': { email: 'q@quiet.example', alerts: false } })[domain] || null,
+    send: async (to, m) => sent.push([to, m.subject]),
+  };
+  const watch = createWatch({ store, sources, send: async () => true, owners });
+  const log = console.log;
+  console.log = () => {};
+  try {
+    assert.equal((await watch.run()).stats.ownerEmails, 1);
+    assert.equal((await watch.run()).stats.ownerEmails, 0, 'held for 6 hours');
+  } finally {
+    console.log = log;
+  }
+  assert.deepEqual(sent.map(([to]) => to), ['owner@shop.example']);
 });

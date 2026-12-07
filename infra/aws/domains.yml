@@ -70,6 +70,10 @@ Parameters:
     Type: String
     Default: ''
     Description: The CloudWatch Logs group with the CDN's access logs. Blank hides traffic statistics.
+  ShieldLogGroupName:
+    Type: String
+    Default: /aws/cloudfront/function/lyrcloud-sites-edge,/aws/cloudfront/function/lyrcloud-sites-viewer
+    Description: The Sites edge functions' log groups, comma-separated (Lyr Shield and rule refusals). Blank hides security events.
 
 Resources:
   # Signs site zones for DNSSEC (Route 53 key-signing keys). Retained: deleting it would break every signed zone.
@@ -291,7 +295,10 @@ Resources:
                 Resource: !Sub 'arn:aws:s3:::lyrcloud-mail-forwarding-${AWS::AccountId}/in/*'
               - Effect: Allow
                 Action: logs:StartQuery
-                Resource: !Sub 'arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/lyrcloud/sites/*'
+                Resource:
+                  - !Sub 'arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/lyrcloud/sites/*'
+                  - !Sub 'arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/cloudfront/function/lyrcloud-sites-edge:*'
+                  - !Sub 'arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/cloudfront/function/lyrcloud-sites-viewer:*'
               - Effect: Allow
                 Action: logs:GetQueryResults
                 Resource: '*'
@@ -332,6 +339,7 @@ Resources:
           SITES_KVS_ARN: !Ref SitesKvsArn
           SITES_FIREWALL_ARN: !Ref SitesFirewallArn
           CDN_LOG_GROUP: !Ref CdnLogGroupName
+          SHIELD_LOG_GROUP: !Ref ShieldLogGroupName
           DNSSEC_KMS_KEY_ARN: !GetAtt DnssecKey.Arn
           MAIL_BUCKET: !Ref MailBucket
           MAIL_FUNCTION_ARN: !Sub 'arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:lyrcloud-domains'

@@ -12,7 +12,7 @@ import { createAlertStore, createWatch, productOfApi, TRAIL_EVENTS } from './ale
 
 const split = (text) => String(text || '').split(',').map((s) => s.trim()).filter(Boolean);
 // Every CloudFront Function with Lyr Shield in it (scripts/deploy-live.sh, deploy-sites.sh, deploy-shield-sites.sh).
-const SHIELD_FUNCTIONS = ['lyrcloud-url-rewrite', 'lyrcloud-sites-edge', 'lyrsoft-site-www-redirect', 'lyrpay-spa-rewrite', 'lyrtrip-url-rewrite', 'lyr-shield'];
+const SHIELD_FUNCTIONS = ['lyrcloud-url-rewrite', 'lyrcloud-sites-edge', 'lyrcloud-sites-viewer', 'lyrsoft-site-www-redirect', 'lyrpay-spa-rewrite', 'lyrtrip-url-rewrite', 'lyr-shield'];
 const SHIELD_LOG_GROUPS = split(process.env.SHIELD_LOG_GROUPS || SHIELD_FUNCTIONS.map((name) => `/aws/cloudfront/function/${name}`).join(','));
 const SIGNUP_LOG_GROUPS = split(process.env.SIGNUP_LOG_GROUPS || '/aws/lambda/lyrcloud-pre-sign-up,/aws/lambda/lyrcloud-account-api-me');
 const ALERT_EMAILS = split(process.env.ALERT_EMAILS);
@@ -135,8 +135,25 @@ async function send({ subject, text, html }) {
 }
 
 // { "learnRootIps": 7 } marks the IPs root keys were used from in the last 7 days as known (no alerts).
+// Site owners (Lyrcloud Sites, table lyrcloud-domains) get their own attack emails.
+const SITES_TABLE = process.env.SITES_TABLE_NAME;
+const owners = SITES_TABLE ? {
+  async owner(domain) {
+    const site = (await ddb.send(new GetCommand({ TableName: SITES_TABLE, Key: { pk: `site#${domain}`, sk: 'site' } }))).Item;
+    return site ? { email: site.ownerEmail, alerts: site.securityAlerts !== false } : null;
+  },
+  async send(to, { subject, text, html }) {
+    if (!MAIL_FROM) return;
+    await ses.send(new SendEmailCommand({
+      FromEmailAddress: MAIL_FROM,
+      Destination: { ToAddresses: [to] },
+      Content: { Simple: { Subject: { Data: subject }, Body: { Text: { Data: text }, Html: { Data: html } } } },
+    }));
+  },
+} : null;
+
 export const handler = async (event = {}) => {
-  const watch = createWatch({ store: createAlertStore(ddb, process.env.ALERTS_TABLE_NAME, { GetCommand, PutCommand, QueryCommand }), sources, send });
+  const watch = createWatch({ store: createAlertStore(ddb, process.env.ALERTS_TABLE_NAME, { GetCommand, PutCommand, QueryCommand }), sources, send, owners });
   if (event.learnRootIps) {
     const until = Date.now();
     return { known: await watch.learnRootIps(await sources.trail(until - Math.min(Number(event.learnRootIps), 30) * 86400000, until, 40)) };

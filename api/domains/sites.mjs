@@ -45,6 +45,7 @@ import { cleanProtect, cleanRouting, DEFAULT_PROTECT, EdgeError, isS3Host, newEd
 import { DnssecError } from './dnssec.mjs';
 import { MailError } from './mail.mjs';
 import { siteStats, STATS_RANGES } from './stats.mjs';
+import { siteSecurity } from './security.mjs';
 
 export const route53 = new Route53Client({ region: 'us-east-1' });
 export const cloudfront = new CloudFrontClient({ region: 'us-east-1' });
@@ -175,7 +176,7 @@ export function createSites(ctx) {
   const { ddb, TABLE, FUNCTIONS_TABLE, PROXY_DISTRIBUTION_ID, FUNCTION_DISTRIBUTION_ID, APP_DISTRIBUTION_ID } = ctx;
   // Optional features, each off until its infrastructure exists: edge rules (KeyValueStore + shared firewall),
   // DNSSEC, email forwarding and traffic statistics.
-  const { kvs = null, KVS_ARN = '', FIREWALL_ARN = '', logs = null, CDN_LOG_GROUP = '' } = ctx;
+  const { kvs = null, KVS_ARN = '', FIREWALL_ARN = '', logs = null, CDN_LOG_GROUP = '', SHIELD_LOG_GROUP = '' } = ctx;
   const dnssec = () => ctx.dnssec?.();
   const mail = () => ctx.mail?.();
   const getItem = async (key, table = TABLE) => (await ddb.send(new GetCommand({ TableName: table, Key: key }))).Item;
@@ -263,7 +264,8 @@ export function createSites(ctx) {
       routing: { routes: site.routing?.routes || [], spa: site.routing?.spa === true },
       ...(bucketPolicyFor(site) ? { bucketPolicy: bucketPolicyFor(site) } : {}),
       protect: { ...DEFAULT_PROTECT, ...(site.protect || {}) },
-      features: { edge: Boolean(KVS_ARN), firewall: Boolean(KVS_ARN), dnssec: Boolean(dnssec()?.available()), email: Boolean(mail()?.on()), stats: Boolean(logs && CDN_LOG_GROUP) },
+      features: { edge: Boolean(KVS_ARN), firewall: Boolean(KVS_ARN), dnssec: Boolean(dnssec()?.available()), email: Boolean(mail()?.on()), stats: Boolean(logs && CDN_LOG_GROUP), security: Boolean(logs && SHIELD_LOG_GROUP) },
+      securityAlerts: site.securityAlerts !== false,
       dnssec: dnssec() ? dnssec().publicState(site) : { status: 'off' },
       email: mail() ? mail().publicState(site) : { status: 'off', routes: [] },
       ...(records ? { records } : {}),
@@ -742,7 +744,7 @@ export function createSites(ctx) {
         }
         return error(404, 'not_found');
       }
-      const match = path.match(/^\/domains\/sites\/([^/]+)(\/records|\/cdn|\/routing|\/purge|\/protect|\/dnssec|\/email|\/email\/destinations|\/stats)?$/);
+      const match = path.match(/^\/domains\/sites\/([^/]+)(\/records|\/cdn|\/routing|\/purge|\/protect|\/dnssec|\/email|\/email\/destinations|\/stats|\/security)?$/);
       if (!match) return error(404, 'not_found');
       let site = await owned(decodeURIComponent(match[1]), who);
       if (!site) return error(404, 'That site isn’t in your account.');
@@ -806,6 +808,23 @@ export function createSites(ctx) {
         const range = event.queryStringParameters?.range in STATS_RANGES ? event.queryStringParameters.range : '7d';
         try {
           return json(200, { stats: await siteStats(logs, CDN_LOG_GROUP, [site.domain, `www.${site.domain}`], range) });
+        } catch (err) {
+          if (err.status === 504) return error(504, err.message);
+          throw err;
+        }
+      }
+      if (part === '/security') {
+        if (method === 'PUT') {
+          const body = parseJson(event);
+          if (typeof body?.alerts !== 'boolean') return error(400, 'Send { "alerts": true | false }.');
+          site = await save(site, { securityAlerts: body.alerts });
+          return json(200, { alerts: site.securityAlerts !== false });
+        }
+        if (method !== 'GET') return error(404, 'not_found');
+        if (!logs || !SHIELD_LOG_GROUP) return error(503, 'Security events aren’t switched on for Lyrcloud yet.');
+        const range = event.queryStringParameters?.range in STATS_RANGES ? event.queryStringParameters.range : '7d';
+        try {
+          return json(200, { security: await siteSecurity(logs, SHIELD_LOG_GROUP, [site.domain, `www.${site.domain}`], range), alerts: site.securityAlerts !== false });
         } catch (err) {
           if (err.status === 504) return error(504, err.message);
           throw err;

@@ -14,6 +14,8 @@
 //   apis      bursts of 4xx/5xx responses on every API Gateway API (each product's, customers' Functions apps)
 //             and Lambda throttling (the account runs 10 functions at once), which is what a flood looks like
 // The same alert (same IP, site, event...) is emailed at most once every 6 hours.
+// Site owners are told too: a customer site with OWNER_SITE_BLOCKS or more Lyr Shield blocks in a run gets an
+// email to its owner (at most every 6 hours), unless they turned attack emails off on the site's Security page.
 import { signUpProblem } from '../auth-guard/rules.mjs';
 
 export const THRESHOLDS = {
@@ -231,6 +233,46 @@ export function apiAlerts(stats, throttles, t = THRESHOLDS) {
 const SEVERITY_ORDER = { high: 0, medium: 1, low: 2 };
 const escHtml = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 
+export const OWNER_SITE_BLOCKS = 25;
+
+// Lyr Shield blocks on customers' sites, per site (www. folded into the domain), busiest first.
+export function ownerSiteAttacks(blocks, min = OWNER_SITE_BLOCKS) {
+  const bySite = new Map();
+  for (const b of blocks) {
+    if (productOfHost(b.host) !== 'Customer site') continue;
+    const domain = String(b.host).toLowerCase().replace(/^www\./, '');
+    if (!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(domain)) continue;
+    const site = bySite.get(domain) || bySite.set(domain, { domain, count: 0, ips: new Map(), why: new Map() }).get(domain);
+    site.count++;
+    site.ips.set(b.ip, (site.ips.get(b.ip) || 0) + 1);
+    site.why.set(b.why, (site.why.get(b.why) || 0) + 1);
+  }
+  const top = (map, n) => [...map].sort((a, b) => b[1] - a[1]).slice(0, n);
+  return [...bySite.values()].filter((s) => s.count >= min).sort((a, b) => b.count - a.count)
+    .map((s) => ({ domain: s.domain, count: s.count, ipCount: s.ips.size, topIps: top(s.ips, 5), reasons: top(s.why, 5) }));
+}
+
+export function ownerAttackEmail(attack, dashboard = 'https://www.lyrcloud.com/dashboard.html') {
+  const page = `${dashboard}#/zones/${encodeURIComponent(attack.domain)}/events`;
+  const subject = `${attack.domain} is under attack: Lyr Shield blocked ${attack.count} requests`;
+  const ips = attack.topIps.map(([ip, n]) => `${ip} (${n})`).join(', ');
+  const reasons = attack.reasons.map(([why, n]) => `${why} (${n})`).join(', ');
+  const text = [
+    `Lyr Shield blocked ${attack.count} requests to ${attack.domain} in the last few minutes, from ${attack.ipCount} IP address${attack.ipCount === 1 ? '' : 'es'}.`,
+    `Your site is still up: every one of these requests was stopped at the edge.`,
+    '', `What they tried: ${reasons}`, `Busiest addresses: ${ips}`, '',
+    `See every blocked request, or block these addresses yourself: ${page}`,
+    '', `You get this email at most every 6 hours per site. Turn it off on the same page.`, '— Lyrcloud',
+  ].join('\n');
+  const html = `<div style="font-family:system-ui,sans-serif;max-width:600px;color:#222">
+<h2 style="margin:0 0 8px">${escHtml(attack.domain)} is under attack</h2>
+<p>Lyr Shield blocked <b>${attack.count}</b> requests to <b>${escHtml(attack.domain)}</b> in the last few minutes, from ${attack.ipCount} IP address${attack.ipCount === 1 ? '' : 'es'}. Your site is still up: every one of these requests was stopped at the edge.</p>
+<p><b>What they tried:</b> ${escHtml(reasons)}<br><b>Busiest addresses:</b> ${escHtml(ips)}</p>
+<p><a href="${page}" style="display:inline-block;background:#1f6feb;color:#fff;padding:10px 16px;border-radius:6px;text-decoration:none">See the security events</a></p>
+<p style="color:#666;font-size:13px">You get this email at most every 6 hours per site. You can turn it off on the same page.</p></div>`;
+  return { subject, text, html };
+}
+
 export function digestEmail(alerts, consoleUrl = 'https://www.lyrcloud.com/dashboard.html#/admin?tab=security') {
   const sorted = [...alerts].sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity]);
   const subject = `[Lyr Watch] ${sorted.length} security alert${sorted.length === 1 ? '' : 's'}: ${sorted[0].title}`.slice(0, 180);
@@ -251,7 +293,8 @@ ${sorted.map((a) => `<div style="border-left:4px solid ${colour[a.severity]};pad
 // deps: { store, sources, send, now }
 //   store:   { getState(), putState(state), claim(id, untilMs) -> bool, save(alert), list(n) }
 //   sources: { shield(since, until), signUps(since, until), pools(), trail(since, until), apis(since, until) }
-export function createWatch({ store, sources, send, now = Date.now, thresholds = THRESHOLDS }) {
+//   owners:  optional { owner(domain) -> { email, alerts } | null, send(to, mail) } for site owners' attack emails
+export function createWatch({ store, sources, send, owners = null, now = Date.now, thresholds = THRESHOLDS }) {
   async function run() {
     const until = now();
     const state = (await store.getState()) || {};
@@ -267,11 +310,24 @@ export function createWatch({ store, sources, send, now = Date.now, thresholds =
         console.error(`Lyr Watch ${name} failed`, err);
       }
     };
+    let blocks = [];
     await step('shield', async () => {
-      const blocks = parseShield(await sources.shield(since, until));
+      blocks = parseShield(await sources.shield(since, until));
       stats.shieldBlocks = blocks.length;
       found.push(...shieldAlerts(blocks, thresholds));
     });
+    if (owners) {
+      await step('owners', async () => {
+        stats.ownerEmails = 0;
+        for (const attack of ownerSiteAttacks(blocks, thresholds.ownerSite || OWNER_SITE_BLOCKS)) {
+          const owner = await owners.owner(attack.domain);
+          if (!owner?.email || owner.alerts === false) continue;
+          if (!(await store.claim(`owner-site#${attack.domain}`, until + REPEAT_HOURS * 3600 * 1000))) continue;
+          await owners.send(owner.email, ownerAttackEmail(attack));
+          stats.ownerEmails++;
+        }
+      });
+    }
     await step('sign-ups', async () => {
       const records = await sources.signUps(since, until);
       stats.signUpsRefused = records.filter((r) => r.event === 'sign-up refused').length;

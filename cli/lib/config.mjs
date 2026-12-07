@@ -6,6 +6,8 @@ import path from 'node:path';
 // The Edge Functions API (stack lyrcloud-functions). LYRCLOUD_API_URL overrides it.
 export const DEFAULT_API = 'https://0mxmbgsbqd.execute-api.us-east-1.amazonaws.com';
 export const API_URL = (process.env.LYRCLOUD_API_URL || DEFAULT_API).replace(/\/$/, '');
+// The Sites API (stack lyrcloud-domains): your domains on Lyrcloud DNS/CDN. LYRCLOUD_SITES_API_URL overrides it.
+export const SITES_API_URL = (process.env.LYRCLOUD_SITES_API_URL || 'https://uqp5mc2gq0.execute-api.us-east-1.amazonaws.com').replace(/\/$/, '');
 
 // Lyrcloud Challenge: puzzles at the edge (GET /v1/new) and the public verify endpoint (POST /v1/verify).
 export const CHALLENGE_URL = 'https://d2h5lrq5vx7ndf.cloudfront.net';

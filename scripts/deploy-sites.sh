@@ -64,3 +64,11 @@ else
   aws cloudformation wait stack-create-complete --stack-name "$STACK"
 fi
 aws cloudformation describe-stacks --stack-name "$STACK" --query 'Stacks[0].Outputs' --output table
+
+# The edge functions' logs (Lyr Shield and rule refusals, read by the owners' Security events and Lyr Watch)
+# are kept 30 days, like the access logs, so they never grow without end. They're made here so the Security
+# events query never meets a missing group.
+for group in /aws/cloudfront/function/lyrcloud-sites-edge /aws/cloudfront/function/lyrcloud-sites-viewer; do
+  aws logs create-log-group --log-group-name "$group" 2>/dev/null || true
+  aws logs put-retention-policy --log-group-name "$group" --retention-in-days 30 2>/dev/null || true
+done
