@@ -62,6 +62,8 @@ import {
   canManage,
   deleteUserError,
   EMAIL_PROVIDER,
+  grantUntil,
+  planFor,
   isStaff,
   normalizeProvider,
   PLANS,
@@ -327,6 +329,17 @@ async function adminRoutes(event, method, path, caller, callerRole) {
     if ('disabled' in changes && changes.disabled !== (target.disabled === true)) {
       await onCognitoUser(target, (input) => (changes.disabled ? new AdminDisableUserCommand(input) : new AdminEnableUserCommand(input)));
       if (changes.disabled) await onCognitoUser(target, (input) => new AdminUserGlobalSignOutCommand(input));
+    }
+
+    // A plan for some months (a free grant) ends on its own; a plan set without months has no end.
+    if ('planMonths' in changes) {
+      changes.planSource = 'grant';
+      changes.planPaidThrough = grantUntil(changes.planMonths);
+      changes.planGrantedBy = caller.email || caller.userId;
+      delete changes.planMonths;
+    } else if ('plan' in changes && changes.plan !== planFor(target)) {
+      changes.planSource = null;
+      changes.planPaidThrough = null;
     }
 
     const names = {};

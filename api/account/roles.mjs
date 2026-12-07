@@ -43,7 +43,20 @@ export const isStaff = (role) => role === 'admin' || role === 'superadmin';
 
 export const PLANS = ['launch', 'scale', 'enterprise'];
 export const DEFAULT_PLAN = 'launch';
-export const planFor = (profile) => (PLANS.includes(profile?.plan) ? profile.plan : DEFAULT_PLAN);
+// A plan with an end date (bought with Lyrpay, or granted by staff for some months) counts until that date;
+// the domains API's sweep then writes Launch back. Plans staff set without months have no end.
+export const planEnded = (profile, now = Date.now()) =>
+  ['lyrpay', 'grant'].includes(profile?.planSource) && Boolean(profile.planPaidThrough) && Date.parse(profile.planPaidThrough) <= now;
+export const planFor = (profile) => (PLANS.includes(profile?.plan) && !planEnded(profile) ? profile.plan : DEFAULT_PLAN);
+export const MAX_GRANT_MONTHS = 36;
+
+// The end of a grant of `months` from `from` (same day of the month, or the month's last day).
+export function grantUntil(months, from = new Date()) {
+  const day = from.getUTCDate();
+  const next = new Date(Date.UTC(from.getUTCFullYear(), from.getUTCMonth() + months, 1, from.getUTCHours(), from.getUTCMinutes(), from.getUTCSeconds()));
+  next.setUTCDate(Math.min(day, new Date(Date.UTC(next.getUTCFullYear(), next.getUTCMonth() + 1, 0)).getUTCDate()));
+  return next.toISOString();
+}
 
 // Who manages whom (same rule as Lyrtrip): admins manage regular users; only the super admin
 // manages admins; nobody manages the super admin through the admin API.
@@ -53,7 +66,7 @@ export function canManage(actorRole, targetRole) {
   return false;
 }
 
-const EDITABLE_FIELDS = ['role', 'plan', 'disabled', 'name'];
+const EDITABLE_FIELDS = ['role', 'plan', 'planMonths', 'disabled', 'name'];
 
 // Returns [statusCode, message] when `actorRole` may not apply `changes` to an account whose role is
 // `targetRole`, else null. `changes` may hold role, plan, disabled and name.
@@ -70,6 +83,10 @@ export function userUpdateError(actorRole, targetRole, changes) {
     if (refused) return refused;
   }
   if ('plan' in changes && !PLANS.includes(changes.plan)) return [400, `Plan must be one of ${PLANS.join(', ')}.`];
+  if ('planMonths' in changes) {
+    if (!('plan' in changes) || changes.plan === DEFAULT_PLAN) return [400, 'planMonths goes with a paid plan (scale or enterprise).'];
+    if (!Number.isInteger(changes.planMonths) || changes.planMonths < 1 || changes.planMonths > MAX_GRANT_MONTHS) return [400, `planMonths must be a whole number from 1 to ${MAX_GRANT_MONTHS}.`];
+  }
   if ('disabled' in changes && typeof changes.disabled !== 'boolean') return [400, '"disabled" must be true or false.'];
   if ('name' in changes && (typeof changes.name !== 'string' || changes.name.length > 120)) return [400, 'Name must be text of at most 120 characters.'];
   return null;
@@ -142,6 +159,8 @@ export function publicProfile(profile, superAdminEmail, { self = false } = {}) {
     provider: normalizeProvider(profile.provider),
     role: roleFor(profile, superAdminEmail),
     plan: planFor(profile),
+    planUntil: planFor(profile) !== DEFAULT_PLAN && ['lyrpay', 'grant'].includes(profile.planSource) ? profile.planPaidThrough || null : null,
+    planGranted: profile.planSource === 'grant' && planFor(profile) !== DEFAULT_PLAN,
     disabled: profile.disabled === true && roleFor(profile, superAdminEmail) !== 'superadmin',
     createdAt: profile.createdAt ?? null,
     lastLoginAt: profile.lastLoginAt ?? null,

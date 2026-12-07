@@ -1382,6 +1382,7 @@ const adminTabs = {
         ? `<form class="user-editor" data-form="admin-edit-user" data-id="${esc(user.userId)}">
             <label>Name<input name="name" value="${esc(user.name || '')}" maxlength="120" placeholder="${esc(user.email || '')}" /></label>
             <label>Plan<select name="plan">${PLAN_IDS.map((id) => `<option value="${id}"${id === user.plan ? ' selected' : ''}>${planName(id)}</option>`).join('')}</select></label>
+            <label>For<select name="planMonths"><option value="">${user.planUntil ? `Keep (until ${esc(new Date(user.planUntil).toLocaleDateString())})` : 'No end'}</option>${[1, 3, 6, 12, 24].map((m) => `<option value="${m}">${m} month${m === 1 ? '' : 's'} free, then Launch</option>`).join('')}</select></label>
             <button class="btn primary" type="submit">Save</button>
           </form>`
         : '';
@@ -1391,7 +1392,7 @@ const adminTabs = {
             <div class="user-who"><b>${esc(userLabel(user))}</b><small class="muted mono">${esc(user.email || '—')}</small></div>
             <div class="badges">
               ${badge(`role-badge role-${esc(user.role)}`, ROLE_LABELS[user.role] || esc(user.role))}
-              ${badge('plan-badge', `${esc(planName(user.plan))} plan`)}
+              ${badge('plan-badge', `${esc(planName(user.plan))} plan${user.planUntil ? ` until ${esc(new Date(user.planUntil).toLocaleDateString())}` : ''}${user.planGranted ? ' (free)' : ''}`)}
               ${badge('', esc(PROVIDER_LABELS[user.provider] || user.provider || '—'))}
               ${user.disabled ? badge('badge-danger', 'Disabled') : ''}
               ${self ? badge('', 'You') : ''}
@@ -5234,7 +5235,11 @@ const formActions = {
     try {
       const { user: saved } = await api(`/admin/users/${encodeURIComponent(user.userId)}`, {
         method: 'PUT',
-        body: JSON.stringify({ name: String(data.get('name')), plan: String(data.get('plan')) }),
+        body: JSON.stringify({
+          name: String(data.get('name')),
+          ...(String(data.get('plan')) !== user.plan || data.get('planMonths') ? { plan: String(data.get('plan')) } : {}),
+          ...(data.get('planMonths') ? { planMonths: Number(data.get('planMonths')) } : {}),
+        }),
       });
       replaceAdminUser(saved);
       adminEditing = null;

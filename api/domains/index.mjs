@@ -1980,7 +1980,7 @@ async function sweepPlans() {
   let lapsed = 0;
   let ExclusiveStartKey;
   do {
-    const page = await ddb.send(new ScanCommand({ TableName: USERS_TABLE, FilterExpression: 'planSource = :l', ExpressionAttributeValues: { ':l': 'lyrpay' }, ExclusiveStartKey }));
+    const page = await ddb.send(new ScanCommand({ TableName: USERS_TABLE, FilterExpression: 'planSource IN (:l, :g)', ExpressionAttributeValues: { ':l': 'lyrpay', ':g': 'grant' }, ExclusiveStartKey }));
     for (const profile of page.Items || []) {
       if (!planLapsed(profile)) continue;
       await ddb.send(new UpdateCommand({ TableName: USERS_TABLE, Key: { userId: profile.userId }, UpdateExpression: 'SET #p = :launch, planUpdatedAt = :now', ExpressionAttributeNames: { '#p': 'plan' }, ExpressionAttributeValues: { ':launch': 'launch', ':now': now() } }));

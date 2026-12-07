@@ -299,3 +299,22 @@ test('changes go into the audit log; staff changes also into the changed account
   await call(ADMIN, 'DELETE', `/admin/users/${USER.sub}`);
   assert.equal(audits[0].ok, false);
 });
+
+test('staff can give a plan for some months; it ends on its own and a name edit keeps it', async () => {
+  let res = await call(SUPER, 'PUT', `/admin/users/${USER.sub}`, { plan: 'enterprise', planMonths: 6 });
+  assert.equal(res.status, 200);
+  assert.equal(res.body.user.plan, 'enterprise');
+  assert.equal(res.body.user.planGranted, true);
+  const until = Date.parse(res.body.user.planUntil);
+  assert.ok(until > Date.now() + 179 * 864e5 && until < Date.now() + 185 * 864e5);
+  assert.equal(table.get(USER.sub).planSource, 'grant');
+  res = await call(SUPER, 'PUT', `/admin/users/${USER.sub}`, { name: 'Kept', plan: 'enterprise' });
+  assert.equal(table.get(USER.sub).planSource, 'grant');
+  table.get(USER.sub).planPaidThrough = new Date(Date.now() - 1000).toISOString();
+  assert.equal((await call(USER, 'GET', '/me')).body.plan, 'launch');
+  assert.equal((await call(SUPER, 'PUT', `/admin/users/${USER.sub}`, { plan: 'launch', planMonths: 3 })).status, 400);
+  assert.equal((await call(SUPER, 'PUT', `/admin/users/${USER.sub}`, { plan: 'scale', planMonths: 99 })).status, 400);
+  await call(SUPER, 'PUT', `/admin/users/${USER.sub}`, { plan: 'scale' });
+  assert.equal(table.get(USER.sub).planSource, null);
+  assert.equal((await call(USER, 'GET', '/me')).body.plan, 'scale');
+});

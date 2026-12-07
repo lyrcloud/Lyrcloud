@@ -30,6 +30,7 @@ export function extendPlan(profile, plan, period, now = new Date()) {
   return next.toISOString();
 }
 
-// A plan bought with Lyrpay that has run out (plans set by staff have no planSource and never lapse).
+// A plan bought with Lyrpay, or granted by staff for some months, that has run out (plans staff set without
+// months have no planSource and never lapse).
 export const planLapsed = (profile, now = new Date()) =>
-  profile?.planSource === 'lyrpay' && profile.plan !== 'launch' && Boolean(profile.planPaidThrough) && Date.parse(profile.planPaidThrough) <= now.getTime();
+  ['lyrpay', 'grant'].includes(profile?.planSource) && profile.plan !== 'launch' && Boolean(profile.planPaidThrough) && Date.parse(profile.planPaidThrough) <= now.getTime();
