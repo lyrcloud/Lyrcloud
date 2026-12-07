@@ -983,6 +983,18 @@ const COUNTRY_HINT = 'Two-letter codes, like CN, RU, KP';
 const cdnLiveNote = (site) => (site.cdn?.status === 'live' ? '' : `<p class="notice">These rules run on the Lyrcloud CDN, so they apply once it’s on for ${esc(site.domain)}. <a class="link" href="#/zones/${encodeURIComponent(site.domain)}/cdn">Set up the CDN</a></p>`);
 const redirectLines = (rules) => (rules || []).map((rule) => `${rule.from} ${rule.to}${rule.status === 301 ? '' : ` ${rule.status}`}`).join('\n');
 
+// Under Attack mode: one switch, kept out of the rules form so it can be flipped fast during an attack.
+const attackPanel = (site) => {
+  const on = site.protect?.attack === 'on';
+  return `<section class="panel${on ? ' callout' : ''}">
+      <div class="panel-head"><h2>Under Attack mode</h2>${on ? '<span class="status bad">● On</span>' : '<span class="status">Off</span>'}</div>
+      <p class="muted">${on
+        ? 'Every visitor’s browser solves a short check (a few seconds) before the site loads, then passes freely for 24 hours. Bots and floods that can’t run JavaScript are stopped at the edge. Turn it off when the attack is over: APIs, webhooks and feeds that aren’t browsers can’t get through while it’s on.'
+        : 'Under a flood or a bot attack? Turn this on and every visitor’s browser solves a short check before the site loads. Real people wait a few seconds, once a day. Bots that can’t run JavaScript are stopped at the edge.'}</p>
+      <button class="btn ${on ? '' : 'danger'}" data-action="site-attack-mode" data-value="${on ? 'off' : 'on'}"${site.features?.edge ? '' : ' disabled'}>${on ? 'Turn off Under Attack mode' : 'Turn on Under Attack mode'}</button>
+    </section>`;
+};
+
 siteViews.security = (site) => {
   const p = site.protect;
   const f = site.features || {};
@@ -993,6 +1005,7 @@ siteViews.security = (site) => {
   return `
     ${head}
     ${cdnLiveNote(site)}
+    ${attackPanel(site)}
     <form class="stack" data-form="site-protect">
       <section class="panel">
         <div class="panel-head"><h2>Firewall</h2>${p.firewall === 'on' ? '<span class="status ok">● On</span>' : '<span class="status">Off</span>'}</div>
@@ -1217,6 +1230,7 @@ siteViews.events = (site, route) => {
       ${ev.recent.length ? `<div class="table-scroll"><table class="table"><thead><tr><th>Time (UTC)</th><th>Why</th><th>By</th><th>Host</th><th>IP</th></tr></thead><tbody>${ev.recent.map((row) => `<tr><td>${when(row.at)}</td><td>${esc(row.reason)}</td><td>${esc(row.source)}</td><td>${esc(row.host)}</td><td class="mono">${esc(row.ip)}</td></tr>`).join('')}</tbody></table></div>` : '<p class="muted">Nothing blocked in this period.</p>'}
     </section>
     ${alerts}
+    ${attackPanel(site)}
     <p class="muted small">From the edge function’s logs. Figures can trail live traffic by a few minutes.</p>`;
 };
 
@@ -4597,6 +4611,18 @@ const clickActions = {
       sites.eventsAlerts = alerts;
       if (sites.detail) sites.detail = { ...sites.detail, securityAlerts: alerts };
       toast(alerts ? 'Attack emails are on for this site.' : 'Attack emails are off for this site.');
+      render();
+    } catch (error) {
+      target.disabled = false;
+      toast(error.message);
+    }
+  },
+  'site-attack-mode': async (target) => {
+    const on = target.dataset.value === 'on';
+    target.disabled = true;
+    try {
+      sites.detail = { ...sites.detail, ...(await domainsApi(`/domains/sites/${encodeURIComponent(currentRoute.zone)}/protect`, { method: 'PUT', body: JSON.stringify({ attack: on ? 'on' : 'off' }) })).site };
+      toast(on ? 'Under Attack mode is on. Every edge location has it within a minute.' : 'Under Attack mode is off.');
       render();
     } catch (error) {
       target.disabled = false;

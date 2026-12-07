@@ -41,7 +41,7 @@ import {
 import { ACMClient, DeleteCertificateCommand, DescribeCertificateCommand, RequestCertificateCommand } from '@aws-sdk/client-acm';
 import { DeleteCommand, GetCommand, PutCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { cleanDomain, fromRecordSet, recordError, recordName, route53RecordSet } from './rules.mjs';
-import { cleanProtect, cleanRouting, DEFAULT_PROTECT, EdgeError, isS3Host, newEdgeSecret, tenantCustomizations, writeEdge } from './edge.mjs';
+import { cleanProtect, cleanRouting, DEFAULT_PROTECT, EdgeError, isS3Host, newEdgeSecret, tenantCustomizations, writeEdge, ensureAttackKey } from './edge.mjs';
 import { DnssecError } from './dnssec.mjs';
 import { MailError } from './mail.mjs';
 import { siteStats, STATS_RANGES } from './stats.mjs';
@@ -709,6 +709,7 @@ export function createSites(ctx) {
       throw err;
     }
     if (protect.ips.allow.length && protect.ips.block.length) throw new SiteError(400, 'Use either an allow list or a block list of IP addresses, not both.');
+    if (protect.attack === 'on') await ensureAttackKey(kvs, KVS_ARN);
     await writeEdge(kvs, KVS_ARN, [site.domain, `www.${site.domain}`], protect, site.domain, site.routing || null, mainOrigin(site));
     // The firewall and country rules belong to the CDN tenant; update it if it exists.
     if (site.cdn?.tenantId) {

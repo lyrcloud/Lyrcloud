@@ -6,9 +6,11 @@
 // o = has path routes, s = single-page app (paths without a file extension get /index.html), m = the site is served
 // from a private S3 bucket (the tenant's "bucket" origin), k in #o = the site's secret Referer for that bucket.
 // ia = only these IPs may visit, ib = these IPs are blocked, b = block automation tools, f = Lyr Shield (attack
-// signatures and bad IPs, infra/cloudfront/shield.js), c = one canonical host, r = has redirects. A host with no key passes straight through. ROUTER is set at deploy time: true on
+// signatures and bad IPs, infra/cloudfront/shield.js), u = Under Attack mode (every visitor solves a short
+// proof-of-work in the browser first; "__uam" holds the signing key), c = one canonical host, r = has redirects. A host with no key passes straight through. ROUTER is set at deploy time: true on
 // the Edge Functions distribution, where the visitor's host and IP are copied for the router.
 import cf from 'cloudfront';
+import crypto from 'crypto';
 
 const kvs = cf.kvs();
 const ROUTER = __ROUTER__;
@@ -97,6 +99,37 @@ function redirect(status, location) {
   return { statusCode: status, statusDescription: status === 301 || status === 308 ? 'Moved Permanently' : 'Found', headers: { location: { value: location }, 'cache-control': { value: 'max-age=300' } } };
 }
 
+// Under Attack mode: a visitor without a valid "__lyr_ok" cookie (expiry.hmac(host|expiry)) gets PAGE, which finds
+// a such that SHA-256("<t>:<a>") starts with 16 zero bits and calls /__lyr/check; a fresh (5 min), signed t and a right
+// a earn the cookie for 24 hours, and the page reloads. Without a key the site is left open.
+var PAGE = '<!doctype html><meta name=viewport content="width=device-width"><title>Checking your browser</title><p style="font:18px system-ui;text-align:center;margin-top:20vh">Checking your browser…<script>(async()=>{const t="%T",e=new TextEncoder;for(let a=0;;a++){const d=await crypto.subtle.digest("SHA-256",e.encode(t+":"+a)),h=new Uint8Array(d);if(!h[0]&&!h[1]){await fetch("/__lyr/check?t="+t+"&a="+a);return location.reload()}}})()</script>';
+
+function sign(key, text) {
+  return crypto.createHmac('sha256', key).update(text).digest('hex').slice(0, 32);
+}
+
+async function underAttack(request, host, uri) {
+  var key;
+  try {
+    key = await kvs.get('__uam');
+  } catch (err) {
+    return null;
+  }
+  var now = Math.floor(Date.now() / 1000);
+  var q = request.querystring;
+  var c = request.cookies.__lyr_ok ? request.cookies.__lyr_ok.value.split('.') : [];
+  if (c[0] > now && sign(key, host + c[0]) === c[1]) return null;
+  if (uri === '/__lyr/check' && q.t && q.a) {
+    var p = q.t.value.split('.');
+    if (p[0] > now - 300 && sign(key, host + 'c' + p[0]) === p[1] && crypto.createHash('sha256').update(q.t.value + ':' + q.a.value).digest('hex').slice(0, 4) === '0000') {
+      var exp = now + 86400;
+      return { statusCode: 204, statusDescription: 'No Content', cookies: { __lyr_ok: { value: exp + '.' + sign(key, host + exp), attributes: 'Path=/; Max-Age=86400; Secure; HttpOnly' } } };
+    }
+  }
+  return { statusCode: 503, statusDescription: 'Service Unavailable', headers: { 'content-type': { value: 'text/html; charset=utf-8' }, 'cache-control': { value: 'no-store' } },
+    body: { encoding: 'text', data: PAGE.replace('%T', now + '.' + sign(key, host + 'c' + now)) } };
+}
+
 // Every refusal is logged ("shield|rule <why> <host> <ip>") for the owner's Security events (api/domains/security.mjs).
 function refuse(kind, why, host, ip) {
   console.log(kind + ' ' + why + ' ' + host + ' ' + ip);
@@ -136,6 +169,10 @@ async function handler(event) {
   if (conf.f) {
     var why = await shield(request, ip, qs);
     if (why) return refuse('shield', why, host, ip);
+  }
+  if (conf.u) {
+    var gate = await underAttack(request, host, uri);
+    if (gate) return gate;
   }
   if (conf.c === 'www' && host === conf.d) return redirect(301, 'https://www.' + conf.d + uri + qs);
   if (conf.c === 'apex' && host === 'www.' + conf.d) return redirect(301, 'https://' + conf.d + uri + qs);

@@ -370,7 +370,10 @@ lyrcloud sites                                  # your sites, CDN and Lyr Shield
 lyrcloud sites security shop.example --range 24h   # blocked requests: why, top IPs, latest
 lyrcloud sites block shop.example 203.0.113.9   # add an address (or CIDR) to the block list
 lyrcloud sites security shop.example --alerts off  # stop the attack emails for this site
+lyrcloud sites attack shop.example on            # Under Attack mode: browsers pass a short check first
 ```
+
+Under Attack mode makes every visitor's browser solve a short proof-of-work at the edge (a few seconds, once a day) before the site loads. Bots and floods that can't run JavaScript never reach your origin. API clients and webhooks that aren't browsers can't pass either, so turn it off when the attack is over.
 
 When Lyr Shield blocks a burst of attacks on a site (25 or more in 15 minutes), the owner gets an email, at most every 6 hours. The same events are in the dashboard under the site's **Security events**.
 

@@ -261,13 +261,14 @@ export function ownerAttackEmail(attack, dashboard = 'https://www.lyrcloud.com/d
     `Lyr Shield blocked ${attack.count} requests to ${attack.domain} in the last few minutes, from ${attack.ipCount} IP address${attack.ipCount === 1 ? '' : 'es'}.`,
     `Your site is still up: every one of these requests was stopped at the edge.`,
     '', `What they tried: ${reasons}`, `Busiest addresses: ${ips}`, '',
-    `See every blocked request, or block these addresses yourself: ${page}`,
+    `See every blocked request, block these addresses, or turn on Under Attack mode (every visitor's browser passes a short check first): ${page}`,
     '', `You get this email at most every 6 hours per site. Turn it off on the same page.`, '— Lyrcloud',
   ].join('\n');
   const html = `<div style="font-family:system-ui,sans-serif;max-width:600px;color:#222">
 <h2 style="margin:0 0 8px">${escHtml(attack.domain)} is under attack</h2>
 <p>Lyr Shield blocked <b>${attack.count}</b> requests to <b>${escHtml(attack.domain)}</b> in the last few minutes, from ${attack.ipCount} IP address${attack.ipCount === 1 ? '' : 'es'}. Your site is still up: every one of these requests was stopped at the edge.</p>
 <p><b>What they tried:</b> ${escHtml(reasons)}<br><b>Busiest addresses:</b> ${escHtml(ips)}</p>
+<p>If it keeps up, turn on <b>Under Attack mode</b> on the same page: every visitor's browser passes a short check first, and bots stop at the edge.</p>
 <p><a href="${page}" style="display:inline-block;background:#1f6feb;color:#fff;padding:10px 16px;border-radius:6px;text-decoration:none">See the security events</a></p>
 <p style="color:#666;font-size:13px">You get this email at most every 6 hours per site. You can turn it off on the same page.</p></div>`;
   return { subject, text, html };

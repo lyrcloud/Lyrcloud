@@ -1026,6 +1026,7 @@ const comparison = [
   ['Managed TLS certificates', '✓', '✓', '✓'],
   ['Unmetered DDoS protection', '✓', '✓', '✓'],
   ['Security events & attack emails', '✓', '✓', '✓'],
+  ['Under Attack mode', '✓', '✓', '✓'],
   ['Custom domains', '3', 'Unlimited', 'Unlimited'],
   ['Edge function requests', '100k / day', '10M / month', 'Custom'],
   ['Managed WAF rulesets', '—', '✓', '✓'],

@@ -1,6 +1,7 @@
 // Site features without AWS: the edge rules (validation, KeyValueStore entries and the CloudFront Function
 // itself), DNSSEC's steps, email forwarding's rewriting, traffic statistics and the record import.
 import assert from 'node:assert/strict';
+import nodeCrypto, { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { cleanProtect, cleanRouting, DEFAULT_PROTECT, edgeEntry, redirectEntry, routingEntry, tenantCustomizations } from './edge.mjs';
@@ -15,13 +16,13 @@ import { currentRecords, importChange, resolver } from './sites.mjs';
 // The function as deployed: Lyr Shield put in by scripts/lib/build-edge.mjs.
 function edgeFunction(file, store, router = false, origins = []) {
   const source = buildEdge(`infra/cloudfront/${file}`, file === 'site-edge.js' ? { router } : {})
-    .replace(/^import cf from 'cloudfront';$/m, '');
+    .replace(/^import cf from 'cloudfront';$/m, '').replace(/^import crypto from 'crypto';$/m, '');
   const cf = { kvs: () => ({ get: async (key) => { if (!(key in store)) throw new Error('KeyNotFound'); return store[key]; } }), updateRequestOrigin: (o) => origins.push(o), selectRequestOriginById: (id) => origins.push({ id }) };
-  return new Function('cf', `${source}\nreturn handler;`)(cf);
+  return new Function('cf', 'crypto', `${source}\nreturn handler;`)(cf, nodeCrypto);
 }
-const request = (host, uri = '/', { ip = '203.0.113.7', ua = 'Mozilla/5.0', qs = {} } = {}) => ({
+const request = (host, uri = '/', { ip = '203.0.113.7', ua = 'Mozilla/5.0', qs = {}, cookies = {} } = {}) => ({
   viewer: { ip },
-  request: { uri, querystring: qs, headers: { host: { value: host }, 'user-agent': { value: ua } } },
+  request: { uri, querystring: qs, headers: { host: { value: host }, 'user-agent': { value: ua } }, cookies },
 });
 
 test('security settings are validated and fit CloudFront’s 1 KB values', () => {
@@ -233,6 +234,35 @@ test('the edge function logs every refusal for the owner’s security events', a
   }
   assert.deepEqual(lines, ['rule IP blocked example.com 198.51.100.9', 'rule automated client example.com 203.0.113.7', lines[2]]);
   assert.match(lines[2], /^shield .+ example\.com 203\.0\.113\.7$/);
+});
+
+test('Under Attack mode: a browser solves the puzzle once, gets a day-long pass, and forgeries fail', async () => {
+  const protect = cleanProtect({ attack: 'on' }, 'example.com');
+  assert.deepEqual(JSON.parse(edgeEntry(protect, 'example.com')), { d: 'example.com', u: 1 });
+  const store = { 'example.com': edgeEntry(protect, 'example.com'), __uam: 'k'.repeat(64) };
+  const handler = edgeFunction('site-edge.js', store);
+  const page = await handler(request('example.com', '/shop'));
+  assert.equal(page.statusCode, 503);
+  const t = page.body.data.match(/const t="([^"]+)"/)[1];
+  assert.match(t, /^\d+\.[0-9a-f]{32}$/);
+  let a = 0;
+  while (!createHash('sha256').update(`${t}:${a}`).digest('hex').startsWith('0000')) a++;
+  const wrong = await handler(request('example.com', '/__lyr/check', { qs: { t: { value: t }, a: { value: String(a + 1) } } }));
+  assert.equal(wrong.statusCode, 503, 'a wrong answer gets the puzzle again');
+  const forged = await handler(request('example.com', '/__lyr/check', { qs: { t: { value: t.replace(/.$/, (c) => (c === '0' ? '1' : '0')) }, a: { value: String(a) } } }));
+  assert.equal(forged.statusCode, 503, 'a forged puzzle earns nothing');
+  const pass = await handler(request('example.com', '/__lyr/check', { qs: { t: { value: t }, a: { value: String(a) } } }));
+  assert.equal(pass.statusCode, 204);
+  const cookie = pass.cookies.__lyr_ok.value;
+  assert.match(pass.cookies.__lyr_ok.attributes, /HttpOnly/);
+  assert.equal((await handler(request('example.com', '/shop', { cookies: { __lyr_ok: { value: cookie } } }))).uri, '/shop');
+  assert.equal((await handler(request('example.com', '/', { cookies: { __lyr_ok: { value: cookie.replace(/^\d+/, (n) => String(Number(n) + 999999)) } } }))).statusCode, 503, 'a stretched expiry fails');
+  const other = edgeFunction('site-edge.js', { ...store, 'other.example': JSON.stringify({ d: 'other.example', u: 1 }) });
+  assert.equal((await other(request('other.example', '/', { cookies: { __lyr_ok: { value: cookie } } }))).statusCode, 503, 'a pass is for one host');
+  const noKey = edgeFunction('site-edge.js', { 'example.com': store['example.com'] });
+  assert.equal((await noKey(request('example.com', '/'))).uri, '/', 'without a key the site stays open');
+  assert.equal(cleanProtect({}, 'example.com').attack, 'off');
+  assert.throws(() => cleanProtect({ attack: 'maybe' }, 'example.com'), /Under Attack mode/);
 });
 
 test('the record import keeps wildcards, SES DKIM records and a flattened CloudFront apex', async () => {

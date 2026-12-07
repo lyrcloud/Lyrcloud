@@ -124,6 +124,7 @@ ${bold('Sites')} ${dim('(your domains on Lyrcloud DNS, CDN and Lyr Shield)')}
   sites security <domain> [--range 24h|7d|30d]   Requests Lyr Shield and your rules blocked: why, top IPs, latest
   sites security <domain> --alerts on|off   Attack emails for the site (on by default)
   sites block <domain> <ip|cidr>   Add an address to the site's block list
+  sites attack <domain> on|off     Under Attack mode: every visitor's browser passes a short check first
 
 ${bold('Monitors')} ${dim('(uptime checks, alerts and public status pages)')}
   monitors                         Your monitors: status, 24 h uptime and response time
@@ -1782,7 +1783,7 @@ async function sitesCommand([action, domain, ip], flags) {
   if (!action || action === 'list' || action === 'ls') {
     const { sites } = await api('GET', '/domains/sites', { sites: true });
     if (!sites.length) return console.log(dim(`No sites yet. Add one on ${bold('https://www.lyrcloud.com/dashboard.html#/sites')}`));
-    table(sites.map((s) => [s.domain, s.status, s.cdn ? s.cdn.status : 'off', s.protect?.firewall === 'on' ? 'on' : 'off']), ['DOMAIN', 'STATUS', 'CDN', 'LYR SHIELD']);
+    table(sites.map((s) => [s.domain, s.status, s.cdn ? s.cdn.status : 'off', s.protect?.firewall === 'on' ? 'on' : 'off', s.protect?.attack === 'on' ? 'ON' : 'off']), ['DOMAIN', 'STATUS', 'CDN', 'LYR SHIELD', 'UNDER ATTACK']);
     return;
   }
   if (action === 'security' || action === 'events' || action === 'attacks') {
@@ -1823,7 +1824,18 @@ async function sitesCommand([action, domain, ip], flags) {
     return ok(`${address} is blocked on ${domain}. It reaches every edge location within a minute.`);
   }
   process.exitCode = 1;
-  fail(`Unknown sites command: ${action}. Try lyrcloud sites, sites security <domain> or sites block <domain> <ip>.`);
+  if (action === 'attack' || action === 'under-attack') {
+    const value = ip;
+    if (!['on', 'off'].includes(value)) {
+      process.exitCode = 1;
+      return fail('Use lyrcloud sites attack <domain> on (or off).');
+    }
+    await api('PUT', path(domain, '/protect'), { sites: true, body: { attack: value } });
+    return ok(value === 'on'
+      ? `Under Attack mode is on for ${domain}. Visitors' browsers pass a short check first (once a day); bots and floods stop at the edge. Turn it off when it's over: non-browser clients can't get through.`
+      : `Under Attack mode is off for ${domain}.`);
+  }
+  fail(`Unknown sites command: ${action}. Try lyrcloud sites, sites security <domain>, sites block <domain> <ip> or sites attack <domain> on.`);
 }
 
 const COMMANDS = { login, logout, whoami, init, dev, deploy, list, ls: list, logs, tail: logs, delete: remove, rm: remove, storage, kv: kvCommand, bucket: bucketCommand, buckets: bucketCommand, ai: aiCommand, access: accessCommand, security: securityCommand, cache: cacheCommand, status, info: status, secrets: secretsCommand, secret: secretsCommand, releases: releasesCommand, rollback: rollbackCommand, suspend: suspendCommand, resume: resumeCommand, metrics: metricsCommand, tokens: tokensCommand, token: tokensCommand, db: dbCommand, database: dbCommand, databases: dbCommand, queues: queuesCommand, queue: queuesCommand, email: emailCommand, mail: emailCommand, vectors: vectorsCommand, vector: vectorsCommand, realtime: realtimeCommand, rt: realtimeCommand, workflows: workflowsCommand, workflow: workflowsCommand, wf: workflowsCommand, images: imagesCommand, image: imagesCommand, img: imagesCommand, browser: browserCommand, render: browserCommand, challenge: challengeCommand, captcha: challengeCommand, monitors: monitorsCommand, monitor: monitorsCommand, uptime: monitorsCommand, links: linksCommand, link: linksCommand, short: linksCommand, sites: sitesCommand, site: sitesCommand, zones: sitesCommand };

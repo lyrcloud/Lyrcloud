@@ -7,7 +7,9 @@
 //   bots       refuse automation tools (curl, scripts, headless browsers);
 //   headers    HSTS, nosniff, frame and referrer policies;
 //   canonical  one host: send www to the apex or the apex to www;
-//   redirects  path redirects, exact or with a trailing * that keeps the rest of the path.
+//   redirects  path redirects, exact or with a trailing * that keeps the rest of the path;
+//   attack     Under Attack mode: every visitor's browser solves a short puzzle at the edge before the site loads
+//              (a day-long signed cookie after that). The signing key is the store's "__uam" entry (ensureAttackKey).
 // Routing (cleanRouting, the "<host>#o" entry): send chosen paths to another origin, such as an API, and serve a
 // single-page app's index.html for page paths. A private S3 bucket can be the main origin of a cloud app site: the
 // edge selects the distribution's signed "bucket" origin and adds the site's secret Referer, which the bucket
@@ -18,7 +20,7 @@ import { randomBytes } from 'node:crypto';
 import { DeleteKeyCommand, DescribeKeyValueStoreCommand, GetKeyCommand, PutKeyCommand } from '@aws-sdk/client-cloudfront-keyvaluestore';
 
 export const DEFAULT_PROTECT = {
-  firewall: 'off', countries: { mode: 'off', list: [] }, ips: { block: [], allow: [] }, bots: 'off', headers: false, canonical: 'off', redirects: [],
+  firewall: 'off', countries: { mode: 'off', list: [] }, ips: { block: [], allow: [] }, bots: 'off', headers: false, canonical: 'off', redirects: [], attack: 'off',
 };
 const MAX_KVS_VALUE = 1000; // CloudFront allows 1 KB per value
 const COUNTRY_RE = /^[A-Z]{2}$/;
@@ -64,6 +66,10 @@ export function cleanProtect(body, domain) {
     out.bots = body.bots;
   }
   if (body.headers !== undefined) out.headers = body.headers === true;
+  if (body.attack !== undefined) {
+    if (!['on', 'off'].includes(body.attack)) throw new EdgeError('Under Attack mode is "on" or "off".');
+    out.attack = body.attack;
+  }
   if (body.canonical !== undefined) {
     if (!['off', 'www', 'apex'].includes(body.canonical)) throw new EdgeError('The main host is "off", "www" or "apex".');
     out.canonical = body.canonical;
@@ -151,6 +157,7 @@ export function edgeEntry(protect, domain, ignoreEmpty = false, routing = null, 
   if (protect.bots === 'block') entry.b = 1;
   if (protect.firewall === 'on') entry.f = 1;
   if (protect.headers) entry.h = 1;
+  if (protect.attack === 'on') entry.u = 1;
   if (protect.canonical !== 'off') entry.c = protect.canonical;
   if (protect.redirects.length) entry.r = 1;
   return Object.keys(entry).length > 1 || ignoreEmpty ? JSON.stringify(entry) : null;
@@ -159,6 +166,20 @@ export function edgeEntry(protect, domain, ignoreEmpty = false, routing = null, 
 export const redirectEntry = (protect) => (protect.redirects.length
   ? JSON.stringify(protect.redirects.map((rule) => [rule.from, rule.to, rule.status, rule.from.endsWith('*') ? 1 : 0]))
   : null);
+
+// Under Attack mode's signing key, made the first time a site turns it on. Rotating it (deleting the entry and
+// turning the mode on again) sends every visitor through the puzzle again.
+export async function ensureAttackKey(kvs, kvsArn) {
+  try {
+    await kvs.send(new GetKeyCommand({ KvsARN: kvsArn, Key: '__uam' }));
+    return false;
+  } catch (err) {
+    if (err.name !== 'ResourceNotFoundException') throw err;
+  }
+  const { ETag } = await kvs.send(new DescribeKeyValueStoreCommand({ KvsARN: kvsArn }));
+  await kvs.send(new PutKeyCommand({ KvsARN: kvsArn, Key: '__uam', Value: randomBytes(32).toString('hex'), IfMatch: ETag }));
+  return true;
+}
 
 // The tenant's customizations for these settings, around its certificate.
 export function tenantCustomizations(protect, certificateArn, firewallArn) {
