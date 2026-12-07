@@ -50,6 +50,7 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
     for name in ['roles', 'phone']:
         z.write(f'api/account/{name}.mjs', f'account/{name}.mjs')
     z.write('api/domains/lyrca.mjs', 'domains/lyrca.mjs')
+    z.write('api/domains/audit.mjs', 'domains/audit.mjs')
 PY
 key="functions/$(sha256sum "$work/code.zip" | cut -d' ' -f1).zip"
 aws s3 cp "$work/code.zip" "s3://$ARTIFACTS_BUCKET/$key" --only-show-errors

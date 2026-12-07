@@ -341,6 +341,13 @@ Resources:
                 Condition:
                   ForAllValues:StringEquals:
                     dynamodb:LeadingKeys: [!Sub 'lyr#${FunctionsDomain}']
+              # The account audit log (domains/audit.mjs): add entries only.
+              - Effect: Allow
+                Action: dynamodb:PutItem
+                Resource: !Sub 'arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${DomainsTableName}'
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['audit#*']
               - Effect: Allow
                 Action:
                   - lambda:CreateFunction

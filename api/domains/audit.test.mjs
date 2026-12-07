@@ -46,3 +46,47 @@ test('changes are logged with their outcome, reads are not, newest first', async
   assert.deepEqual(entries.map((e) => [e.action, e.ok, e.status]), [['Purged the whole cache', false, 500], ['Turned DNSSEC on', false, 409], ['Turned Under Attack mode on', true, 200]]);
   assert.deepEqual([entries[2].actor, entries[2].ip, entries[2].browser, entries[2].target], ['owner@shop.example', '203.0.113.9', 'Chrome on macOS', 'shop.example']);
 });
+
+// ---- functions API
+import { describeFunctions } from './audit.mjs';
+
+test('functions API changes read as words', () => {
+  const d = (method, path, body = {}) => describeFunctions(method, path, body, {});
+  assert.deepEqual(d('PUT', '/functions/hello'), { action: 'Deployed the function', target: 'hello' });
+  assert.deepEqual(d('DELETE', '/functions/hello'), { action: 'Deleted the function', target: 'hello' });
+  assert.deepEqual(d('PUT', '/functions/hello/secrets/API_KEY', { value: 'shh' }), { action: 'Set secret API_KEY', target: 'hello' });
+  assert.equal(JSON.stringify(d('PUT', '/functions/hello/secrets/API_KEY', { value: 'shh' })).includes('shh'), false);
+  assert.equal(d('POST', '/functions/hello/rollback', { version: 3 }).action, 'Rolled back to release 3');
+  assert.equal(d('POST', '/functions/hello/suspend').action, 'Suspended the function');
+  assert.equal(d('DELETE', '/functions/hello/tokens/abc').action, 'Revoked a deploy token');
+  assert.equal(d('POST', '/functions/hello/purge', { prefix: '/img' }).action, 'Purged the cache under /img');
+  assert.deepEqual(d('PUT', '/storage/kv/cache/keys/user%3A1'), { action: 'Saved key user:1', target: 'KV cache' });
+  assert.deepEqual(d('DELETE', '/storage/buckets/files/objects/a/b.png'), { action: 'Deleted object a/b.png', target: 'bucket files' });
+  assert.deepEqual(d('PUT', '/databases/shop'), { action: 'Created the database', target: 'shop' });
+  assert.equal(d('POST', '/databases/shop/connect', { minutes: 30 }).action, 'Created a 30-minute database password');
+  assert.equal(d('POST', '/databases/resume').action, 'Paid from credit and resumed paused databases');
+  assert.equal(d('POST', '/queues/jobs/replay').action, 'Replayed the dead letters');
+  assert.deepEqual(d('PUT', '/email/domains/example.com'), { action: 'Added a sending domain', target: 'example.com' });
+  assert.equal(d('POST', '/challenge/sites/sk1/rotate-secret').action, 'Rotated the challenge site secret');
+  assert.equal(d('POST', '/monitors/m1', { paused: true }).action, 'Paused the uptime monitor');
+  assert.equal(d('POST', '/links/domains/go.example.com/root', { target: 'https://example.com' }).action, 'Pointed the bare domain at https://example.com');
+  assert.equal(d('POST', '/workflows/ship/instances/i1/terminate').action, 'Terminated instance i1');
+});
+
+test('using a service is not a change', () => {
+  for (const [m, p] of [['POST', '/ai/run'], ['POST', '/browser/screenshot'], ['POST', '/email/send'], ['POST', '/queues/jobs/messages'],
+    ['POST', '/vectors/docs/query'], ['POST', '/realtime/publish'], ['POST', '/monitors/test'], ['POST', '/images'], ['POST', '/databases/shop/query'],
+    ['POST', '/workflows/ship/instances'], ['POST', '/access/grant']]) assert.equal(describeFunctions(m, p, {}, {}), null, p);
+});
+
+test('a skipped call writes nothing to the log', async () => {
+  const puts = [];
+  const audit = createAudit({ ddb: { send: async (c) => puts.push(c) }, TABLE: 't', commands: { PutCommand: class { constructor(i) { this.input = i; } }, QueryCommand: class {} } });
+  const ev = (method, path) => ({ requestContext: { http: { method, path, sourceIp: '1.2.3.4', userAgent: 'lyrcloud/0.24.0' } } });
+  await audit.audited({ userId: 'u1', email: 'a@b.c' }, ev('POST', '/ai/run'), async () => ({ statusCode: 200 }));
+  assert.equal(puts.length, 0);
+  await audit.audited({ userId: 'u1', email: 'a@b.c' }, ev('DELETE', '/functions/hello'), async () => ({ statusCode: 200 }));
+  assert.equal(puts.length, 1);
+  assert.equal(puts[0].input.Item.action, 'Deleted the function');
+  assert.equal(puts[0].input.Item.browser, 'lyrcloud CLI 0.24.0');
+});

@@ -162,6 +162,7 @@ import { GetSecretValueCommand, SecretsManagerClient } from '@aws-sdk/client-sec
 import { DeleteCommand, DynamoDBDocumentClient, GetCommand, PutCommand, QueryCommand, ScanCommand } from '@aws-sdk/lib-dynamodb';
 import { isStaff, planFor, roleFor } from '../account/roles.mjs';
 import { issueCertificate } from '../domains/lyrca.mjs';
+import { createAudit } from '../domains/audit.mjs';
 import {
   archiveError,
   certNeedsRenewal,
@@ -289,6 +290,8 @@ export const links = createLinkService({
   dataTable: DATA_TABLE, creditTable: env.CREDIT_TABLE_NAME, bucket: env.LINKS_BUCKET, logsBucket: env.LINKS_LOGS_BUCKET,
   sharedUrl: env.LINKS_URL, tenantDistribution: env.LINKS_TENANT_DIST, planOf: (owner) => planOfOwner(owner),
 });
+// The account's audit log, kept in the domains table next to the domains API's entries.
+const audit = createAudit({ ddb: { send: (cmd) => (DOMAINS_TABLE ? ddb.send(cmd) : Promise.resolve({})) }, TABLE: DOMAINS_TABLE, commands: { PutCommand, QueryCommand } });
 const getItem = async (key, table = TABLE) => (await ddb.send(new GetCommand({ TableName: table, Key: key }))).Item;
 const isConditionFailure = (err) => err?.name === 'ConditionalCheckFailedException';
 
@@ -1266,6 +1269,24 @@ export const handler = async (event) => {
     const who = await caller(event);
     if (!who) return error(401, 'Sign in again with `lyrcloud login`.');
     if (who.profile.disabled === true && who.role !== 'superadmin') return error(403, 'This account has been disabled.');
+    // Every change lands in the account's audit log (shared with the domains API; see domains/audit.mjs).
+    return await audit.audited(who, event, () => signedInRoutes(event, method, path, who));
+  } catch (err) {
+    return failed(err);
+  }
+};
+
+function failed(err) {
+  console.error('Functions API failed', err);
+  if (err instanceof UserError) return error(err.statusCode, err.message);
+  if (err instanceof StorageError) return error(err.status, err.message);
+  if (err instanceof URIError) return error(400, 'That key isn’t encoded correctly.');
+  return error(500, 'Something went wrong on Lyrcloud’s side. Please try again.');
+}
+
+// Errors become responses here, so the audit log sees the status the caller got.
+async function signedInRoutes(event, method, path, who) {
+  try {
     if (path.startsWith('/admin/')) return await adminRoutes(method, path, who);
     if (path === '/functions' || path.startsWith('/functions/')) return await functionRoutes(event, method, path, who);
     if (path === '/storage' || path.startsWith('/storage/')) return await storageRoutes(event, method, who);
@@ -1284,10 +1305,6 @@ export const handler = async (event) => {
     if (path === '/access/grant' && method === 'POST') return await grantAccess(event, who);
     return error(404, 'not_found');
   } catch (err) {
-    console.error('Functions API failed', err);
-    if (err instanceof UserError) return error(err.statusCode, err.message);
-    if (err instanceof StorageError) return error(err.status, err.message);
-    if (err instanceof URIError) return error(400, 'That key isn’t encoded correctly.');
-    return error(500, 'Something went wrong on Lyrcloud’s side. Please try again.');
+    return failed(err);
   }
-};
+}

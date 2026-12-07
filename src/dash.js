@@ -4295,7 +4295,7 @@ vpnClickActions['vpn-pair'] = async (target) => {
 };
 
 // Old links (and the program's emails) still open the affiliate page, now on Lyrsoft.
-// The audit log: every change made through the domains API (api/domains/audit.mjs), newest first.
+// The audit log: every change made through the domains and functions APIs (api/domains/audit.mjs), newest first.
 const auditLog = { entries: null, next: null, loading: false, error: '' };
 async function loadAudit(more = false) {
   auditLog.loading = true;
@@ -4313,7 +4313,7 @@ async function loadAudit(more = false) {
 }
 
 views.audit = () => {
-  const head = pageHead('Audit log', 'Every change to your sites, DNS, security rules, email and domains: who made it, when and from where.',
+  const head = pageHead('Audit log', 'Every change to your sites, DNS, security rules, domains, Edge Functions, secrets, storage, databases and more: who made it, when and from where.',
     '<button class="btn small" data-action="audit-refresh">Refresh</button>');
   if (auditLog.error) return `${head}<section class="panel"><p class="form-error">${esc(auditLog.error)}</p></section>`;
   if (!auditLog.entries) return `${head}<section class="panel"><p class="muted">Loading…</p></section>`;
