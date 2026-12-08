@@ -19,8 +19,12 @@ test('Lambda rows and what needs a look, worst first', () => {
     { Id: 'err_q', Label: 'lyrcloud-domains', Values: [15] },
     { Id: 'inv_q', Label: 'quiet', Values: [5] },
     { Id: 'thr_q', Label: 'quiet', Values: [2] },
+    { Id: 'inv_q', Label: 'lyrcloud-pre-sign-up', Values: [9] },
+    { Id: 'err_q', Label: 'lyrcloud-pre-sign-up', Values: [30] },
   ]));
-  assert.deepEqual(rows.map((r) => [r.name, r.calls, r.errors, r.throttles]), [['lyrcloud-domains', 200, 15, 0], ['quiet', 5, 0, 2]]);
+  assert.equal(rows.at(-1).name, 'lyrcloud-pre-sign-up', 'refusals by design sort last');
+  assert.match(rows.at(-1).expected, /Sign-in trigger/);
+  assert.deepEqual(rows.slice(0, 2).map((r) => [r.name, r.calls, r.errors, r.throttles]), [['lyrcloud-domains', 200, 15, 0], ['quiet', 5, 0, 2]]);
   const list = problems({
     at: '2026-12-08T10:00:00Z',
     products: [{ name: 'Lyrpay', state: 'down', status: 502 }, { name: 'Lyrsoft', state: 'up' }],
@@ -34,6 +38,7 @@ test('Lambda rows and what needs a look, worst first', () => {
   assert.ok(list.some((p) => /quiet: 2 calls throttled/.test(p.text)));
   assert.ok(list.some((p) => /x: 30 server errors/.test(p.text)));
   assert.equal(list.at(-1).severity, 'low');
+  assert.ok(!list.some((p) => /pre-sign-up/.test(p.text)), 'sign-in refusals aren’t problems');
 });
 
 test('backup summary: ok, errors, late, missing', () => {

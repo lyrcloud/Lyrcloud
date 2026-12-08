@@ -27,6 +27,10 @@ export async function checkSite(fetchFn, name, url, timeoutMs = 8000) {
   }
 }
 
+// Cognito triggers say no by throwing (a wrong password, a refused sign-up), so Lambda counts every no as an
+// error. Their errors are shown, not raised as problems.
+export const REFUSES_BY_THROWING = /^(lyrcloud-lyr-account-bridge|lyrcloud-pre-sign-up|lyrtrip-auth-challenge)$/;
+
 // GetMetricData SEARCH results -> { [label]: { [metric]: value } }
 export function byLabel(results) {
   const out = {};
@@ -44,9 +48,10 @@ export function lambdaRows(metrics) {
     .map(([name, m]) => {
       const calls = Math.round(m.inv || 0);
       const errors = Math.round(m.err || 0);
-      return { name, calls, errors, throttles: Math.round(m.thr || 0), errorRate: calls ? errors / calls : 0 };
+      const expected = REFUSES_BY_THROWING.test(name);
+      return { name, calls, errors, throttles: Math.round(m.thr || 0), errorRate: calls ? errors / calls : 0, ...(expected ? { expected: 'Sign-in trigger: a refused password or sign-up counts as an error' } : {}) };
     })
-    .sort((a, b) => b.errors - a.errors || b.throttles - a.throttles || b.calls - a.calls);
+    .sort((a, b) => Boolean(a.expected) - Boolean(b.expected) || b.errors - a.errors || b.throttles - a.throttles || b.calls - a.calls);
 }
 
 export function backupSummary(manifest, nowMs) {
@@ -70,6 +75,7 @@ export function problems(s) {
   for (const p of s.products || []) if (p.state === 'down') out.push({ severity: 'high', text: `${p.name} is down (${p.status || p.error})` });
   for (const p of s.products || []) if (p.state === 'slow') out.push({ severity: 'medium', text: `${p.name} took ${(p.ms / 1000).toFixed(1)} s to answer` });
   for (const l of s.lambdas || []) {
+    if (l.expected) continue;
     if (l.errors >= 10 && l.errorRate >= 0.05) out.push({ severity: 'high', text: `${l.name}: ${l.errors} errors in 24 h (${Math.round(l.errorRate * 100)}%)` });
     else if (l.errors >= 1) out.push({ severity: 'low', text: `${l.name}: ${l.errors} error${l.errors === 1 ? '' : 's'} in 24 h` });
     if (l.throttles) out.push({ severity: 'medium', text: `${l.name}: ${l.throttles} calls throttled` });

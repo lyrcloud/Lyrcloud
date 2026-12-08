@@ -4450,7 +4450,7 @@ function adminMonitoringTab() {
       <div class="panel-head"><h2>Lambda functions</h2><span class="muted">Last 24 hours, failing first</span></div>
       ${failed('lambdas')}
       <div class="table-scroll"><table class="table"><thead><tr><th>Function</th><th>Calls</th><th>Errors</th><th>Error rate</th><th>Throttled</th></tr></thead><tbody>
-        ${lambdas.slice(0, 40).map((l) => `<tr${l.errors ? ' class="row-warn"' : ''}><td><code>${esc(l.name)}</code></td><td>${num(l.calls)}</td><td>${num(l.errors)}</td><td>${pct(l.errorRate)}</td><td>${num(l.throttles)}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">No calls in the last 24 hours.</td></tr>'}
+        ${lambdas.slice(0, 40).map((l) => `<tr${l.errors && !l.expected ? ' class="row-warn"' : ''}><td><code>${esc(l.name)}</code>${l.expected ? `<br><span class="muted small">${esc(l.expected)}</span>` : ''}</td><td>${num(l.calls)}</td><td>${num(l.errors)}</td><td>${pct(l.errorRate)}</td><td>${num(l.throttles)}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">No calls in the last 24 hours.</td></tr>'}
       </tbody></table></div>
     </section>
     <section class="panel">
