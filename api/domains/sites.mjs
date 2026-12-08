@@ -536,30 +536,33 @@ export function createSites(ctx) {
   const STAGING_LABEL = 'lyr-cdn';
   const ourDistributions = () => [PROXY_DISTRIBUTION_ID, APP_DISTRIBUTION_ID, FUNCTION_DISTRIBUTION_ID].filter(Boolean);
 
-  // A standard distribution in this account that already has the domain or www as an alternate name.
+  // Standard distributions in this account that already have the domain or www as an alternate name
+  // (the apex and www can sit on two different ones).
   async function existingDistribution(site) {
     const names = [site.domain, `www.${site.domain}`];
+    const sources = {};
     let Marker;
     do {
       const { DistributionList: list } = await cloudfront.send(new ListDistributionsCommand({ Marker }));
       for (const dist of list?.Items || []) {
         if (ourDistributions().includes(dist.Id)) continue;
         const aliases = (dist.Aliases?.Items || []).map((a) => a.toLowerCase());
-        const held = names.filter((name) => aliases.includes(name));
-        if (held.length) return { from: dist.Id, hosts: held };
+        for (const name of names) if (aliases.includes(name)) sources[name] = dist.Id;
       }
       Marker = list?.IsTruncated ? list.NextMarker : undefined;
     } while (Marker);
-    return null;
+    const hosts = names.filter((name) => sources[name]);
+    return hosts.length ? { from: sources[hosts[0]], hosts, sources } : null;
   }
 
   // Moves each host onto the tenant (forward) or back to the distribution it came from. Safe to repeat.
   async function moveDomains(cdn, back) {
     for (const host of cdn.takeover.hosts) {
-      const target = back ? { DistributionId: cdn.takeover.from } : { DistributionTenantId: cdn.tenantId };
+      const from = cdn.takeover.sources?.[host] || cdn.takeover.from;
+      const target = back ? { DistributionId: from } : { DistributionTenantId: cdn.tenantId };
       let ETag;
       if (back) {
-        const got = await cloudfront.send(new GetDistributionCommand({ Id: cdn.takeover.from }));
+        const got = await cloudfront.send(new GetDistributionCommand({ Id: from }));
         if ((got.Distribution?.DistributionConfig?.Aliases?.Items || []).includes(host)) continue;
         ETag = got.ETag;
       } else {

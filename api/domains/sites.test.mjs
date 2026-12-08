@@ -391,3 +391,19 @@ test('CDN takes the domain over from another distribution in the account, and gi
   assert.deepEqual(distributions.get('EOLD').aliases.sort(), ['shop.com', 'www.shop.com']);
   assert.equal(find('shop.com', 'shop.com', 'A').ResourceRecords[0].Value, '203.0.113.10');
 });
+
+test('CDN takeover when the apex and www sit on two different distributions', async () => {
+  await activeSite();
+  distributions.set('EAPEX', { aliases: ['shop.com'], etag: 'D1' });
+  distributions.set('EWWW', { aliases: ['www.shop.com'], etag: 'D7' });
+  await call(ALICE, 'PUT', '/domains/sites/shop.com/cdn', { mode: 'app', origin: 'app.example.net' });
+  certs.get('arn:aws:acm:us-east-1:1:certificate/shop.com').status = 'ISSUED';
+  await call(ALICE, 'GET', '/domains/sites/shop.com');
+  tenants.get('dt_1').Status = 'Deployed';
+  const res = await call(ALICE, 'GET', '/domains/sites/shop.com');
+  assert.equal(res.body.site.cdn.status, 'live');
+  assert.deepEqual(tenants.get('dt_1').Domains.map((d) => d.Domain), ['lyr-cdn.shop.com', 'shop.com', 'www.shop.com']);
+  await call(ALICE, 'PUT', '/domains/sites/shop.com/cdn', { mode: 'off' });
+  assert.deepEqual(distributions.get('EAPEX').aliases, ['shop.com']);
+  assert.deepEqual(distributions.get('EWWW').aliases, ['www.shop.com']);
+});
