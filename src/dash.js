@@ -871,7 +871,7 @@ const siteViews = {
       <section class="panel">
         <div class="panel-head"><h2>CDN & HTTPS</h2>${ownCloudFront(site) ? '<span class="status ok">● CloudFront</span>' : cdnBadge(cdn)}</div>
         ${ownCloudFront(site) ? ownCloudFrontNote(site, ownCloudFront(site)) : cdn
-          ? `<p>${cdnOrigin(cdn)} is served through Lyrcloud’s CDN at ${cdn.hosts.map((host) => `<code>${esc(host)}</code>`).join(' and ')}.${cdn.message ? ` <span class="muted">${esc(cdn.message)}</span>` : ''}</p>`
+          ? `<p>${cdnOrigin(cdn)} is served through Lyrcloud’s CDN at ${cdn.hosts.map((host) => `<code>${esc(host)}</code>`).join(' and ')}.${cdn.movedFrom ? ` <span class="muted">Moved over from CloudFront distribution ${esc(cdn.movedFrom)} with no downtime; turning the CDN off moves it back.</span>` : ''}${cdn.message ? ` <span class="muted">${esc(cdn.message)}</span>` : ''}</p>`
           : `<p class="muted">${site.status === 'active' ? 'Put the site behind the CDN for caching, free HTTPS certificates and DDoS protection.' : 'Available once the nameservers point at Lyrcloud.'}</p>`}
         ${ownCloudFront(site) ? '' : `<a class="btn${cdn ? '' : ' primary'}" href="#/zones/${encodeURIComponent(site.domain)}/cdn">${cdn ? 'Manage CDN' : 'Set up the CDN'}</a>`}
       </section>

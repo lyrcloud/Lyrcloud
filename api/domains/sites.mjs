@@ -26,6 +26,9 @@
 //   live:        once the tenant is deployed, the domain and www become aliases of CloudFront's routing
 //                endpoint. Their old records are kept and put back when the CDN is turned off.
 // Turning it off restores the records, disables the tenant (removing), then deletes it and the certificate.
+// Takeover: when another distribution in this AWS account already serves the domain (a site that ran on its own
+// CloudFront before), the tenant is made with a staging name (lyr-cdn.<domain>), then the domain and www are moved
+// onto it with UpdateDomainAssociation, so nothing goes offline. Turning the CDN off moves them back.
 import { randomUUID } from 'node:crypto';
 import { Resolver } from 'node:dns/promises';
 import { isIP } from 'node:net';
@@ -36,7 +39,8 @@ import {
 } from '@aws-sdk/client-route-53';
 import {
   CloudFrontClient, CreateDistributionTenantCommand, CreateInvalidationForDistributionTenantCommand, DeleteDistributionTenantCommand,
-  GetConnectionGroupCommand, GetDistributionTenantCommand, ListConnectionGroupsCommand, UpdateDistributionTenantCommand,
+  GetConnectionGroupCommand, GetDistributionCommand, GetDistributionTenantCommand, ListConnectionGroupsCommand, ListDistributionsCommand,
+  UpdateDistributionTenantCommand, UpdateDomainAssociationCommand,
 } from '@aws-sdk/client-cloudfront';
 import { ACMClient, DeleteCertificateCommand, DescribeCertificateCommand, RequestCertificateCommand } from '@aws-sdk/client-acm';
 import { DeleteCommand, GetCommand, PutCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
@@ -261,7 +265,7 @@ export function createSites(ctx) {
     return {
       domain: site.domain, status: site.status, source: site.source, nameservers: site.nameservers, createdAt: site.createdAt,
       activatedAt: site.activatedAt || null, checkedAt: site.checkedAt || null, registered: site.source === 'registered',
-      cdn: cdn ? { mode: cdn.mode, origin: cdn.origin || null, fn: cdn.fn || null, status: cdn.status, hosts: cdn.hosts, message: cdn.message || null, liveAt: cdn.liveAt || null } : null,
+      cdn: cdn ? { mode: cdn.mode, origin: cdn.origin || null, fn: cdn.fn || null, status: cdn.status, hosts: cdn.hosts, movedFrom: cdn.takeover?.from || null, message: cdn.message || null, liveAt: cdn.liveAt || null } : null,
       cdnAvailable: cdnOn(),
       routing: { routes: site.routing?.routes || [], spa: site.routing?.spa === true },
       ...(bucketPolicyFor(site) ? { bucketPolicy: bucketPolicyFor(site) } : {}),
@@ -276,6 +280,8 @@ export function createSites(ctx) {
 
   // The origin the edge sees for the site (not for Edge Functions, whose origin is the router).
   const mainOrigin = (site) => (site.cdn && site.cdn.mode !== 'function' ? site.cdn.originHost : null);
+  // The hosts with edge entries: the domain, www, and a takeover's staging name (so it can be tried first).
+  const edgeHosts = (site) => [site.domain, `www.${site.domain}`, ...(site.cdn?.takeover?.staging ? [site.cdn.takeover.staging] : [])];
   const s3Origins = (site) => [mainOrigin(site)].filter(isS3Host);
 
   // What a private S3 bucket's policy needs so this site's CDN can read it: signed by the distribution, with the
@@ -299,7 +305,7 @@ export function createSites(ctx) {
     if (!KVS_ARN) return site;
     if (s3Origins(site).length && !site.routing?.secret) site = await save(site, { routing: { routes: [], spa: false, ...(site.routing || {}), secret: newEdgeSecret() } });
     const protect = { ...DEFAULT_PROTECT, ...(site.protect || {}) };
-    await writeEdge(kvs, KVS_ARN, [site.domain, `www.${site.domain}`], protect, site.domain, site.routing || null, mainOrigin(site));
+    await writeEdge(kvs, KVS_ARN, edgeHosts(site), protect, site.domain, site.routing || null, mainOrigin(site));
     return site;
   }
 
@@ -527,6 +533,43 @@ export function createSites(ctx) {
   // bucket.s3.us-east-1.amazonaws.com -> the bucket's name (the distribution's bucket origin is in this Region).
   const bucketParams = (host) => [{ Name: 'bucket', Value: host.replace(/\.s3[.-].*$/, '') }];
   const distributionFor = (mode) => (mode === 'proxy' ? PROXY_DISTRIBUTION_ID : mode === 'app' ? APP_DISTRIBUTION_ID : FUNCTION_DISTRIBUTION_ID);
+  const STAGING_LABEL = 'lyr-cdn';
+  const ourDistributions = () => [PROXY_DISTRIBUTION_ID, APP_DISTRIBUTION_ID, FUNCTION_DISTRIBUTION_ID].filter(Boolean);
+
+  // A standard distribution in this account that already has the domain or www as an alternate name.
+  async function existingDistribution(site) {
+    const names = [site.domain, `www.${site.domain}`];
+    let Marker;
+    do {
+      const { DistributionList: list } = await cloudfront.send(new ListDistributionsCommand({ Marker }));
+      for (const dist of list?.Items || []) {
+        if (ourDistributions().includes(dist.Id)) continue;
+        const aliases = (dist.Aliases?.Items || []).map((a) => a.toLowerCase());
+        const held = names.filter((name) => aliases.includes(name));
+        if (held.length) return { from: dist.Id, hosts: held };
+      }
+      Marker = list?.IsTruncated ? list.NextMarker : undefined;
+    } while (Marker);
+    return null;
+  }
+
+  // Moves each host onto the tenant (forward) or back to the distribution it came from. Safe to repeat.
+  async function moveDomains(cdn, back) {
+    for (const host of cdn.takeover.hosts) {
+      const target = back ? { DistributionId: cdn.takeover.from } : { DistributionTenantId: cdn.tenantId };
+      let ETag;
+      if (back) {
+        const got = await cloudfront.send(new GetDistributionCommand({ Id: cdn.takeover.from }));
+        if ((got.Distribution?.DistributionConfig?.Aliases?.Items || []).includes(host)) continue;
+        ETag = got.ETag;
+      } else {
+        const got = await cloudfront.send(new GetDistributionTenantCommand({ Identifier: cdn.tenantId }));
+        if (got.DistributionTenant.Domains.some(({ Domain }) => Domain === host)) continue;
+        ETag = got.ETag;
+      }
+      await cloudfront.send(new UpdateDomainAssociationCommand({ Domain: host, TargetResource: target, IfMatch: ETag }));
+    }
+  }
   const tenantName = (domain) => `site-${domain.replace(/[^a-z0-9-]/g, '-')}`.slice(0, 120);
 
   // An IP origin gets lyr-origin.<domain> in the site's own zone, since CloudFront origins are host names.
@@ -557,14 +600,17 @@ export function createSites(ctx) {
       }
       return syncEdge(await save(site, { cdn }));
     }
-    const hosts = await hostsFor(site);
+    let hosts = await hostsFor(site);
+    const takeover = await existingDistribution(site);
+    if (takeover) hosts = [...new Set([site.domain, ...hosts, ...takeover.hosts])];
+    const staging = takeover ? `${STAGING_LABEL}.${site.domain}` : null;
     await writeOriginRecord(site, settings);
     const cert = await acm.send(new RequestCertificateCommand({
-      DomainName: site.domain, SubjectAlternativeNames: hosts.filter((host) => host !== site.domain), ValidationMethod: 'DNS',
+      DomainName: site.domain, SubjectAlternativeNames: [...hosts, ...(staging ? [staging] : [])].filter((host) => host !== site.domain), ValidationMethod: 'DNS',
       IdempotencyToken: site.domain.replace(/[^a-z0-9]/g, '').slice(0, 32), Tags: [{ Key: 'lyrcloud', Value: 'site' }, { Key: 'site', Value: site.domain }],
       Options: { CertificateTransparencyLoggingPreference: 'ENABLED' },
     }));
-    const next = await syncEdge(await save(site, { cdn: { ...settings, hosts, status: 'certificate', certificateArn: cert.CertificateArn, startedAt: now(), message: 'Issuing the HTTPS certificate.' } }));
+    const next = await syncEdge(await save(site, { cdn: { ...settings, hosts, ...(takeover ? { takeover: { ...takeover, staging } } : {}), status: 'certificate', certificateArn: cert.CertificateArn, startedAt: now(), message: 'Issuing the HTTPS certificate.' } }));
     return advanceCdn(next);
   }
 
@@ -572,8 +618,17 @@ export function createSites(ctx) {
     if (!site.cdn) return site;
     if (site.cdn.status === 'removing') return site;
     // Put the domain's own records back first, so visitors go straight to the old destination.
+    // Domains taken over from another distribution go back to it, before their old records return.
+    if (site.cdn.takeover?.moved) {
+      try {
+        await moveDomains(site.cdn, true);
+      } catch (err) {
+        if (err.name !== 'NoSuchDistribution') throw err;
+      }
+    }
     if (site.cdn.status === 'live') await restoreRecords(site);
     const cdn = { ...site.cdn, status: 'removing', message: 'Turning the CDN off.' };
+    if (cdn.takeover) cdn.takeover = { ...cdn.takeover, moved: false };
     if (cdn.tenantId) {
       try {
         const { DistributionTenant: tenant, ETag } = await cloudfront.send(new GetDistributionTenantCommand({ Identifier: cdn.tenantId }));
@@ -634,7 +689,7 @@ export function createSites(ctx) {
         if (cert.Status !== 'ISSUED') return site;
         const made = await cloudfront.send(new CreateDistributionTenantCommand({
           DistributionId: distributionFor(site.cdn.mode), Name: tenantName(site.domain), Enabled: true,
-          Domains: site.cdn.hosts.map((Domain) => ({ Domain })), Parameters: originParam(site.cdn),
+          Domains: (site.cdn.takeover ? [site.cdn.takeover.staging] : site.cdn.hosts).map((Domain) => ({ Domain })), Parameters: originParam(site.cdn),
           Customizations: tenantCustomizations(site.protect, site.cdn.certificateArn, FIREWALL_ARN),
           Tags: { Items: [{ Key: 'lyrcloud', Value: 'site' }, { Key: 'site', Value: site.domain }] },
         }));
@@ -643,8 +698,16 @@ export function createSites(ctx) {
       if (cdn.status === 'deploying') {
         const { DistributionTenant: tenant } = await cloudfront.send(new GetDistributionTenantCommand({ Identifier: cdn.tenantId }));
         if (tenant.Status !== 'Deployed') return site;
+        let next = cdn;
+        if (cdn.takeover && !cdn.takeover.moved) {
+          await moveDomains(cdn, false);
+          next = { ...cdn, takeover: { ...cdn.takeover, moved: true, movedAt: now() } };
+          site = await save(site, { cdn: next });
+        }
         const previous = await switchToCdn(site);
-        return save(site, { cdn: { ...cdn, status: 'live', previous, liveAt: now(), message: null } });
+        // The tenant keeps the staging name (it has no DNS record), so it never ends up with no domains
+        // when they move back to the old distribution.
+        return save(site, { cdn: { ...next, status: 'live', previous, liveAt: now(), message: null } });
       }
       if (cdn.status === 'removing') {
         if (cdn.tenantId) {
@@ -673,7 +736,7 @@ export function createSites(ctx) {
       }
     } catch (err) {
       if (err.name === 'CNAMEAlreadyExists' || err.name === 'EntityAlreadyExists') {
-        return save(site, { cdn: { ...cdn, status: 'error', message: 'Another CloudFront distribution already serves this domain. Remove it there first, then turn the CDN off and on.' } });
+        return save(site, { cdn: { ...cdn, status: 'error', message: 'A CloudFront distribution in another AWS account already serves this domain. Remove the domain there first, then turn the CDN off and on.' } });
       }
       if (err.name === 'ResourceInUseException' || err.name === 'PreconditionFailed' || err.name === 'ThrottlingException' || err.name === 'TooManyRequestsException') return site;
       console.error('CDN step failed', site.domain, cdn.status, err.name, err.message);
@@ -712,7 +775,7 @@ export function createSites(ctx) {
     }
     if (protect.ips.allow.length && protect.ips.block.length) throw new SiteError(400, 'Use either an allow list or a block list of IP addresses, not both.');
     if (protect.attack === 'on') await ensureAttackKey(kvs, KVS_ARN);
-    await writeEdge(kvs, KVS_ARN, [site.domain, `www.${site.domain}`], protect, site.domain, site.routing || null, mainOrigin(site));
+    await writeEdge(kvs, KVS_ARN, edgeHosts(site), protect, site.domain, site.routing || null, mainOrigin(site));
     // The firewall and country rules belong to the CDN tenant; update it if it exists.
     if (site.cdn?.tenantId) {
       const { DistributionTenant: tenant, ETag } = await cloudfront.send(new GetDistributionTenantCommand({ Identifier: site.cdn.tenantId }));

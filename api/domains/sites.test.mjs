@@ -10,6 +10,7 @@ let zones; // zoneId -> { name, sets: Map(`${name}|${type}`, set) }
 let tenants; // id -> tenant
 let certs; // arn -> { status, domain }
 let invalidations;
+let distributions; // standard distributions in the account: id -> { aliases, etag }
 let publicDns; // what public resolvers answer: { ns: { domain: [...] }, a: { host: [...] }, ... }
 let calls;
 
@@ -110,6 +111,32 @@ cloudfront.send = async function send(command) {
     return {};
   }
   if (name === 'CreateInvalidationForDistributionTenantCommand') { invalidations.push(input); return {}; }
+  if (name === 'ListDistributionsCommand') {
+    return { DistributionList: { IsTruncated: false, Items: [...distributions].map(([Id, d]) => ({ Id, Aliases: { Items: [...d.aliases] } })) } };
+  }
+  if (name === 'GetDistributionCommand') {
+    const d = distributions.get(input.Id);
+    if (!d) throw Object.assign(new Error('gone'), { name: 'NoSuchDistribution' });
+    return { Distribution: { Id: input.Id, DistributionConfig: { Aliases: { Items: [...d.aliases] } } }, ETag: d.etag };
+  }
+  if (name === 'UpdateDomainAssociationCommand') {
+    const { Domain } = input;
+    const from = [...distributions.values()].find((d) => d.aliases.includes(Domain));
+    const fromTenant = [...tenants.values()].find((t) => t.Domains.some((d) => d.Domain === Domain));
+    assert.ok(from || fromTenant, `${Domain} isn't anywhere`);
+    if (input.TargetResource.DistributionTenantId) {
+      const t = tenants.get(input.TargetResource.DistributionTenantId);
+      assert.equal(input.IfMatch, t.etag);
+      from.aliases = from.aliases.filter((a) => a !== Domain);
+      t.Domains.push({ Domain });
+    } else {
+      const d = distributions.get(input.TargetResource.DistributionId);
+      assert.equal(input.IfMatch, d.etag);
+      fromTenant.Domains = fromTenant.Domains.filter((x) => x.Domain !== Domain);
+      d.aliases.push(Domain);
+    }
+    return {};
+  }
   throw new Error(`unexpected ${name}`);
 };
 
@@ -141,7 +168,7 @@ const setsOf = (domain) => [...[...zones.values()].find((z) => z.name === domain
 const find = (domain, name, type) => setsOf(domain).find((s) => s.Name === fqdn(name) && s.Type === type);
 
 beforeEach(() => {
-  table = new Map(); zones = new Map(); tenants = new Map(); certs = new Map(); invalidations = []; calls = [];
+  table = new Map(); zones = new Map(); tenants = new Map(); certs = new Map(); invalidations = []; calls = []; distributions = new Map();
   publicDns = {
     ns: { 'shop.com': ['ns1.oldhost.net', 'ns2.oldhost.net'] },
     a: { 'shop.com': ['203.0.113.10'], 'api.shop.com': ['203.0.113.20'] },
@@ -332,4 +359,35 @@ test('CDN in front of a cloud app: its own address, on the distribution that kee
   assert.equal(tenant.DistributionId, 'EAPP');
   assert.deepEqual(tenant.Parameters, [{ Name: 'origin', Value: 'web-site-abc.a.run.app' }]);
   assert.equal((await call(ALICE, 'PUT', '/domains/sites/shop.com/cdn', { mode: 'proxy', origin: '203.0.113.10' })).status, 409, 'turn it off before switching');
+});
+
+test('CDN takes the domain over from another distribution in the account, and gives it back', async () => {
+  await activeSite();
+  distributions.set('EOLD', { aliases: ['shop.com', 'www.shop.com'], etag: 'D1' });
+  let res = await call(ALICE, 'PUT', '/domains/sites/shop.com/cdn', { mode: 'app', origin: 'shop-site.s3.us-east-1.amazonaws.com' });
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.body.site.cdn.hosts, ['shop.com', 'www.shop.com']);
+  assert.equal(res.body.site.cdn.movedFrom, 'EOLD');
+  assert.ok(certs.get('arn:aws:acm:us-east-1:1:certificate/shop.com').names.includes('lyr-cdn.shop.com'));
+
+  // The tenant starts with only the staging name, since the real ones are still on EOLD.
+  certs.get('arn:aws:acm:us-east-1:1:certificate/shop.com').status = 'ISSUED';
+  res = await call(ALICE, 'GET', '/domains/sites/shop.com');
+  assert.equal(res.body.site.cdn.status, 'deploying');
+  assert.deepEqual(tenants.get('dt_1').Domains, [{ Domain: 'lyr-cdn.shop.com' }]);
+  assert.equal(tenants.get('dt_1').DistributionId, 'EAPP');
+
+  // Deployed: both names move over, then DNS follows.
+  tenants.get('dt_1').Status = 'Deployed';
+  res = await call(ALICE, 'GET', '/domains/sites/shop.com');
+  assert.equal(res.body.site.cdn.status, 'live');
+  assert.deepEqual(distributions.get('EOLD').aliases, []);
+  assert.deepEqual(tenants.get('dt_1').Domains.map((d) => d.Domain), ['lyr-cdn.shop.com', 'shop.com', 'www.shop.com']);
+  assert.equal(find('shop.com', 'shop.com', 'A').AliasTarget.DNSName, 'd111.cloudfront.net');
+
+  // Off: the names go back to EOLD first, then the old records return.
+  res = await call(ALICE, 'PUT', '/domains/sites/shop.com/cdn', { mode: 'off' });
+  assert.equal(res.status, 200);
+  assert.deepEqual(distributions.get('EOLD').aliases.sort(), ['shop.com', 'www.shop.com']);
+  assert.equal(find('shop.com', 'shop.com', 'A').ResourceRecords[0].Value, '203.0.113.10');
 });

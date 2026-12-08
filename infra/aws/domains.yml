@@ -267,6 +267,11 @@ Resources:
                   - cloudfront:ListConnectionGroups
                   - cloudfront:GetConnectionGroup
                   - cloudfront:GetDistribution
+                  # Taking a domain over from a distribution that already serves it, and giving it back.
+                  - cloudfront:ListDistributions
+                  - cloudfront:UpdateDomainAssociation
+                  # Moving a name off a distribution counts as updating it (the code never calls UpdateDistribution itself).
+                  - cloudfront:UpdateDistribution
                 Resource: '*'
               # A tenant's certificate must be readable by CloudFront through the caller.
               - Effect: Allow
