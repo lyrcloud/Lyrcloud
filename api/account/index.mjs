@@ -13,7 +13,11 @@
 //   GET /admin/updates                    product update emails sent so far
 //   POST /admin/updates                   { subject, message } email an update to everyone opted in (super
 //                                         admin); { updateId } carries on with one that ran out of time
-//   GET /admin/alerts                     Lyr Watch security alerts (alerts.mjs) and its last run (admins)
+//   GET /admin/alerts                     Lyr Watch security alerts (alerts.mjs), its last run, the email setting
+//                                         and how many are unread by the caller (admins)
+//   POST /admin/alerts/read               mark every alert read for the caller (the bell's count goes to 0)
+//   PUT /admin/alerts/email               { email: critical | daily | all | off } what Lyr Watch emails (super admin)
+//   GET /admin/monitoring                 products up/down, Lambda and API errors, backup, email, CDN (monitoring.mjs)
 //   POST /public/lyrbot                   the site's help assistant (lyrbot.mjs)
 //   POST /public/sign-up                  { email, password, name, validationData } email-and-password sign-up,
 //                                         checked (IP lists, limits, email and name rules) before Cognito (signup.mjs)
@@ -29,7 +33,12 @@
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { randomUUID } from 'node:crypto';
 import { DeleteCommand, DynamoDBDocumentClient, GetCommand, PutCommand, QueryCommand, ScanCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
-import { createAlertStore } from './alerts.mjs';
+import { createAlertStore, EMAIL_MODES, emailModeOf } from './alerts.mjs';
+import { createMonitoring } from './monitoring.mjs';
+import { CloudWatchClient, GetMetricDataCommand } from '@aws-sdk/client-cloudwatch';
+import { ApiGatewayV2Client, GetApisCommand } from '@aws-sdk/client-apigatewayv2';
+import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { CloudFrontClient, ListDistributionTenantsCommand } from '@aws-sdk/client-cloudfront';
 import {
   AdminDeleteUserCommand,
   AdminDisableUserCommand,
@@ -42,7 +51,7 @@ import {
   SignUpCommand,
 } from '@aws-sdk/client-cognito-identity-provider';
 import { GetSecretValueCommand, SecretsManagerClient } from '@aws-sdk/client-secrets-manager';
-import { SendEmailCommand, SESv2Client } from '@aws-sdk/client-sesv2';
+import { GetAccountCommand, SendEmailCommand, SESv2Client } from '@aws-sdk/client-sesv2';
 import { PublishCommand, SNSClient } from '@aws-sdk/client-sns';
 import {
   cleanLyrbotMessages,
@@ -262,6 +271,15 @@ async function onCognitoUser(profile, makeCommand) {
   }
 }
 
+// Built on first use and kept while the Lambda is warm, so its five-minute cache survives between requests.
+let monitoringService = null;
+const monitoring = () => (monitoringService ||= createMonitoring({
+  cw: new CloudWatchClient({}), apigw2: new ApiGatewayV2Client({}), s3: new S3Client({}), ses,
+  cf: new CloudFrontClient({ region: 'us-east-1' }), backupBucket: process.env.BACKUP_BUCKET || '',
+  watchState: process.env.ALERTS_TABLE_NAME ? () => createAlertStore(ddb, process.env.ALERTS_TABLE_NAME, { GetCommand, PutCommand, QueryCommand }).getState() : null,
+  commands: { GetMetricData: GetMetricDataCommand, GetApis: GetApisCommand, GetObject: GetObjectCommand, GetAccount: GetAccountCommand, ListDistributionTenants: ListDistributionTenantsCommand },
+}));
+
 const getProfile = async (userId) => (await ddb.send(new GetCommand({ TableName: TABLE_NAME, Key: { userId } }))).Item;
 
 async function adminRoutes(event, method, path, caller, callerRole) {
@@ -269,11 +287,32 @@ async function adminRoutes(event, method, path, caller, callerRole) {
 
   if (path === '/admin/updates') return updatesRoutes(event, method, caller, callerRole);
 
-  if (method === 'GET' && path === '/admin/alerts') {
+  if (path.startsWith('/admin/alerts')) {
     if (!process.env.ALERTS_TABLE_NAME) return errorResponse(503, 'Security alerts aren’t set up yet.');
     const store = createAlertStore(ddb, process.env.ALERTS_TABLE_NAME, { GetCommand, PutCommand, QueryCommand });
-    const [alerts, lastRun] = await Promise.all([store.list(100), store.getState()]);
-    return jsonResponse(200, { alerts, lastRun });
+    if (method === 'GET' && path === '/admin/alerts') {
+      const [alerts, lastRun, config, readAt] = await Promise.all([store.list(100), store.getState(), store.getConfig(), store.getRead(caller.userId)]);
+      const unread = alerts.filter((a) => !readAt || a.at > readAt).length;
+      return jsonResponse(200, { alerts, lastRun, email: emailModeOf(config), emailModes: EMAIL_MODES, readAt, unread });
+    }
+    if (method === 'POST' && path === '/admin/alerts/read') {
+      const at = new Date().toISOString();
+      await store.putRead(caller.userId, at);
+      return jsonResponse(200, { readAt: at, unread: 0 });
+    }
+    if (method === 'PUT' && path === '/admin/alerts/email') {
+      if (callerRole !== 'superadmin') return errorResponse(403, 'Only the super admin can change what Lyr Watch emails.');
+      const email = parseBody(event)?.email;
+      if (!EMAIL_MODES.includes(email)) return errorResponse(400, `Send { "email": "${EMAIL_MODES.join('" | "')}" }.`);
+      await store.putConfig({ ...((await store.getConfig()) || {}), email, changedBy: caller.email || caller.userId, changedAt: new Date().toISOString() });
+      return jsonResponse(200, { email });
+    }
+    return errorResponse(404, 'not_found');
+  }
+
+  if (method === 'GET' && path === '/admin/monitoring') {
+    const fresh = event.queryStringParameters?.fresh === '1';
+    return jsonResponse(200, await monitoring().summary({ fresh }));
   }
 
   if (path === '/admin/settings') {

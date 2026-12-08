@@ -2485,3 +2485,62 @@ section.panel > .db-create { justify-content: start; margin: 0 0 8px; }
 .sev-high .watch-sev { color: #e5484d; }
 .sev-medium .watch-sev { color: #c27c0e; }
 .sev-low .watch-sev { color: var(--ink-soft); }
+
+/* Lyr Watch bell (staff) and the admin Monitoring tab */
+.alert-bell {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  text-decoration: none;
+  font-size: 1rem;
+  opacity: 0.7;
+}
+.alert-bell:hover,
+.alert-bell.has-unread { opacity: 1; background: var(--brand-tint); }
+.bell-count,
+.tab-count {
+  min-width: 18px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: #e5484d;
+  color: #fff;
+  font-size: 0.68rem;
+  font-weight: 750;
+  line-height: 16px;
+  text-align: center;
+}
+.bell-count { position: absolute; top: -3px; right: -5px; }
+.tab-count { margin-left: 4px; }
+.new-badge { background: #e5484d; color: #fff; }
+.link-button {
+  border: 0;
+  background: none;
+  padding: 0;
+  color: var(--brand-strong);
+  font: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+}
+.plain-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.row-warn td { background: rgba(229, 72, 77, 0.06); }
+.mon-dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  background: #8b95a7;
+  vertical-align: middle;
+}
+.mon-up { background: #30a46c; }
+.mon-slow { background: #f5a524; }
+.mon-down { background: #e5484d; }
+
+/* Backups page */
+.row.between { justify-content: space-between; align-items: center; gap: 12px; }
+.backup-detail { margin-top: 16px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 10px; }
+.backup-detail h3 { margin: 0 0 10px; }
+tr.is-selected td { background: var(--brand-tint); }

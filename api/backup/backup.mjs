@@ -20,6 +20,7 @@
 // Daily snapshots are kept 35 days and monthly ones 400 days by the buckets' lifecycle rules, so the run never
 // deletes anything itself. Secrets Manager values are deliberately not copied.
 import { gzipSync } from 'node:zlib';
+import { accountSnapshots, countItems, MANUAL_KEPT, manualId } from './accounts.mjs';
 
 export const dayOf = (date) => new Date(date).toISOString().slice(0, 10);
 export const monthOf = (date) => new Date(date).toISOString().slice(0, 7);
@@ -63,10 +64,13 @@ export async function pool(list, limit, work) {
 //   commands: { ListTables, Scan, ListUserPools, ListUsers, ListHostedZones, ListResourceRecordSets,
 //               PutObject, CopyObject, DeleteObject, ListObjectsV2 } command classes,
 //   snapshotBucket, mirrorBucket, mirrorBuckets: [names], sitesTable,
+//   accountTables: { functions, data }, objectsBucket   (every account's own restore points, accounts.mjs)
 //   notify(subject, text) on failure, now: () => ms
 // }
 export function createBackup(deps) {
   const { clients, commands: c, snapshotBucket, mirrorBucket, mirrorBuckets = [], sitesTable, now = Date.now, notify = async () => {}, unmarshall = (x) => x } = deps;
+  const accountTables = deps.accountTables || {};
+  const objectsBucket = deps.objectsBucket || '';
 
   const put = (Key, Body, ContentType = 'application/gzip') => clients.s3.send(new c.PutObject({ Bucket: snapshotBucket, Key, Body, ContentType }));
 
@@ -149,9 +153,9 @@ export function createBackup(deps) {
   }
 
   // Brings mirror/<bucket>/… in line with the bucket. Stops early near the deadline; the next run carries on.
-  async function mirror(bucket, deadline) {
-    const source = await listObjects(bucket);
-    const dest = (await listObjects(mirrorBucket, `${bucket}/`)).map((o) => ({ ...o, Key: o.Key.slice(bucket.length + 1) }));
+  async function mirror(bucket, deadline, prefix = '', listed = null) {
+    const source = listed || await listObjects(bucket, prefix);
+    const dest = (await listObjects(mirrorBucket, `${bucket}/${prefix}`)).map((o) => ({ ...o, Key: o.Key.slice(bucket.length + 1) }));
     const plan = mirrorPlan(source, dest);
     let copied = 0;
     let removed = 0;
@@ -190,6 +194,7 @@ export function createBackup(deps) {
     };
 
     let siteItems = [];
+    const accountItems = { functions: [], data: [] };
     for (const table of await listTables()) {
       await step(`table ${table}`, async () => {
         const items = await scanAll(table);
@@ -197,6 +202,8 @@ export function createBackup(deps) {
         await save(`dynamodb/${table}.jsonl.gz`, body);
         manifest.tables.push({ table, items: items.length, bytes: body.length });
         if (table === sitesTable) siteItems = sitesIn(items.map((item) => unmarshall(item)));
+        if (table === accountTables.functions) accountItems.functions = items;
+        if (table === accountTables.data) accountItems.data = items;
       });
     }
     await step('user pools', async () => {
@@ -235,8 +242,30 @@ export function createBackup(deps) {
     if (monthStart) {
       for (const [key, body] of saved) await step(`monthly ${key}`, () => put(`monthly/${monthOf(started)}/${key}`, body));
     }
+    let objectsListing = null;
     if (mirrorBucket) {
-      for (const bucket of mirrorBuckets) await step(`mirror ${bucket}`, async () => manifest.mirrors.push(await mirror(bucket, deadline)));
+      for (const bucket of mirrorBuckets) {
+        await step(`mirror ${bucket}`, async () => {
+          const listed = bucket === objectsBucket ? (objectsListing = await listObjects(bucket)) : null;
+          manifest.mirrors.push(await mirror(bucket, deadline, '', listed));
+        });
+      }
+    }
+    // Every account's own restore point, cut from the same copy (after the mirror, so the files are in it).
+    manifest.accounts = [];
+    if (accountTables.data || accountTables.functions) {
+      await step('accounts', async () => {
+        const objects = objectsListing || (objectsBucket ? await listObjects(objectsBucket) : []);
+        const snaps = accountSnapshots({ dataItems: accountItems.data, fnItems: accountItems.functions, objects, id: day, kind: 'daily', at: new Date(started).toISOString(), filesAt: new Date(now()).toISOString() });
+        for (const snap of snaps.values()) {
+          await step(`account ${snap.owner}`, async () => {
+            const body = gz(JSON.stringify(snap));
+            await put(`account-daily/${snap.owner}/${day}.json.gz`, body);
+            if (monthStart) await put(`account-monthly/${snap.owner}/${monthOf(started)}.json.gz`, gz(JSON.stringify({ ...snap, id: monthOf(started), kind: 'monthly' })));
+            manifest.accounts.push({ owner: snap.owner, items: countItems(snap), files: snap.files.length });
+          });
+        }
+      });
     }
     manifest.finishedAt = new Date(now()).toISOString();
     manifest.seconds = Math.round((now() - started) / 1000);
@@ -248,12 +277,35 @@ export function createBackup(deps) {
     }
     const summary = {
       day, tables: manifest.tables.length, items: manifest.tables.reduce((a, t) => a + t.items, 0), userPools: manifest.userPools.length,
-      zones: manifest.zones.length, sites: manifest.sites.length, mirrored: manifest.mirrors.map((m) => `${m.bucket}: +${m.copied} -${m.removed}${m.unfinished ? ' (continues tomorrow)' : ''}`),
+      zones: manifest.zones.length, sites: manifest.sites.length, accounts: manifest.accounts.length, mirrored: manifest.mirrors.map((m) => `${m.bucket}: +${m.copied} -${m.removed}${m.unfinished ? ' (continues tomorrow)' : ''}`),
       errors: manifest.errors.length, seconds: manifest.seconds,
     };
     console.log('backup done', JSON.stringify(summary));
     return summary;
   }
 
-  return { run, mirror, listTables };
+  // "Back up now" for one account: its rows from the two Functions tables, and its files copied to the mirror
+  // first, so the restore point can always find their bytes. Older manual points past MANUAL_KEPT go.
+  async function runAccount(owner) {
+    if (!/^[A-Za-z0-9-]{2,64}$/.test(String(owner || ''))) throw new Error('bad owner');
+    const started = now();
+    // Whole-table scans, filtered to the owner by accountSnapshots: both tables are small (move to per-owner
+    // queries once they aren't).
+    const dataItems = accountTables.data ? await scanAll(accountTables.data) : [];
+    const fnItems = accountTables.functions ? await scanAll(accountTables.functions) : [];
+    let objects = [];
+    if (objectsBucket) {
+      objects = await listObjects(objectsBucket, `${owner}/`);
+      if (mirrorBucket) await mirror(objectsBucket, started + 10 * 60_000, `${owner}/`, objects);
+    }
+    const id = manualId(started);
+    const snap = accountSnapshots({ dataItems, fnItems, objects, id, kind: 'manual', at: new Date(started).toISOString(), filesAt: new Date(now()).toISOString(), only: owner }).get(owner)
+      || { version: 1, owner, id, kind: 'manual', at: new Date(started).toISOString(), filesAt: new Date(now()).toISOString(), collections: {}, files: [] };
+    await put(`account-manual/${owner}/${id}.json.gz`, gz(JSON.stringify(snap)));
+    const manual = (await listObjects(snapshotBucket, `account-manual/${owner}/`)).map((o) => o.Key).sort().reverse();
+    for (const Key of manual.slice(MANUAL_KEPT)) await clients.s3.send(new c.DeleteObject({ Bucket: snapshotBucket, Key }));
+    return { id, kind: 'manual', items: countItems(snap), files: snap.files.length };
+  }
+
+  return { run, runAccount, mirror, listTables };
 }

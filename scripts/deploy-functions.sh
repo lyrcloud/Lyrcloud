@@ -41,7 +41,7 @@ npx esbuild api/functions/challenge-kvs.mjs --bundle --platform=node --target=no
 python3 - "$work/code.zip" "$work/db-engine.mjs" "$work/vector-engine.mjs" "$work/image-uploads.mjs" "$work/challenge-kvs.mjs" <<'PY'
 import sys, zipfile
 with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
-    for name in ['index', 'router', 'rules', 'runtime', 'zip', 'platform', 'storage', 'ai', 'access', 'security', 'apps', 'tokens', 'databases', 'db-routes', 'db-lazy', 'queues', 'queue-service', 'email', 'email-service', 'vectors', 'vector-service', 'vector-lazy', 'realtime', 'realtime-service', 'workflows', 'workflow-service', 'images', 'image-service', 'image-lazy', 'browser', 'browser-service', 'challenge', 'challenge-service', 'challenge-lazy', 'monitors', 'monitor-service', 'links', 'link-service']:
+    for name in ['index', 'router', 'rules', 'runtime', 'zip', 'platform', 'storage', 'ai', 'access', 'security', 'apps', 'tokens', 'databases', 'db-routes', 'db-lazy', 'queues', 'queue-service', 'email', 'email-service', 'vectors', 'vector-service', 'vector-lazy', 'realtime', 'realtime-service', 'workflows', 'workflow-service', 'images', 'image-service', 'image-lazy', 'browser', 'browser-service', 'challenge', 'challenge-service', 'challenge-lazy', 'monitors', 'monitor-service', 'links', 'link-service', 'account-backups']:
         z.write(f'api/functions/{name}.mjs', f'functions/{name}.mjs')
     z.write(sys.argv[2], 'functions/db-engine.mjs')
     z.write(sys.argv[3], 'functions/vector-engine.mjs')
@@ -51,6 +51,7 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
         z.write(f'api/account/{name}.mjs', f'account/{name}.mjs')
     z.write('api/domains/lyrca.mjs', 'domains/lyrca.mjs')
     z.write('api/domains/audit.mjs', 'domains/audit.mjs')
+    z.write('api/domains/site-backups.mjs', 'domains/site-backups.mjs')
 PY
 key="functions/$(sha256sum "$work/code.zip" | cut -d' ' -f1).zip"
 aws s3 cp "$work/code.zip" "s3://$ARTIFACTS_BUCKET/$key" --only-show-errors

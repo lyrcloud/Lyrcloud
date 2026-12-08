@@ -466,6 +466,32 @@ Resources:
               - Effect: Allow
                 Action: lambda:InvokeFunction
                 Resource: !Sub 'arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:lyrcloud-browser'
+              # Backups (account-backups.mjs): read the account's own restore points, put files back from the
+              # backup mirror's versions, and run "Back up now" in Lyr Backup.
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !Sub 'arn:aws:s3:::lyrcloud-backups-${AWS::AccountId}'
+                Condition:
+                  StringLike:
+                    s3:prefix: ['account-daily/*', 'account-monthly/*', 'account-manual/*']
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource:
+                  - !Sub 'arn:aws:s3:::lyrcloud-backups-${AWS::AccountId}/account-daily/*'
+                  - !Sub 'arn:aws:s3:::lyrcloud-backups-${AWS::AccountId}/account-monthly/*'
+                  - !Sub 'arn:aws:s3:::lyrcloud-backups-${AWS::AccountId}/account-manual/*'
+              - Effect: Allow
+                Action: s3:ListBucketVersions
+                Resource: !Sub 'arn:aws:s3:::lyrcloud-backup-mirror-${AWS::AccountId}'
+                Condition:
+                  StringLike:
+                    s3:prefix: [!Sub '${ObjectsBucket}/*']
+              - Effect: Allow
+                Action: [s3:GetObjectVersion, s3:GetObject]
+                Resource: !Sub 'arn:aws:s3:::lyrcloud-backup-mirror-${AWS::AccountId}/${ObjectsBucket}/*'
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !Sub 'arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:lyrcloud-backups'
               - Effect: Allow
                 Action: cloudfront:CreateInvalidation
                 Resource: !Sub 'arn:aws:cloudfront::${AWS::AccountId}:distribution/${ImagesDistribution}'
@@ -1197,6 +1223,9 @@ Resources:
           BROWSER_GLOBAL_CAP: !Ref BrowserGlobalCap
           CHALLENGE_KVS_ARN: !GetAtt ChallengeKvs.Arn
           CHALLENGE_URL: !Sub 'https://${ChallengeDistribution.DomainName}'
+          BACKUP_BUCKET: !Sub 'lyrcloud-backups-${AWS::AccountId}'
+          BACKUP_MIRROR_BUCKET: !Sub 'lyrcloud-backup-mirror-${AWS::AccountId}'
+          BACKUP_FUNCTION: lyrcloud-backups
           LINKS_BUCKET: !Ref LinksBucket
           LINKS_LOGS_BUCKET: !Ref LinksLogsBucket
           LINKS_URL: !If [HasLinksAlias, !Sub 'https://${LinksAlias}', !Sub 'https://${LinksDistribution.DomainName}']
@@ -1413,6 +1442,18 @@ Resources:
   MonitorsDeleteRoute:
     Type: AWS::ApiGatewayV2::Route
     Properties: { ApiId: !Ref ControlApi, RouteKey: 'DELETE /monitors/{proxy+}', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
+  BackupsGetRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref ControlApi, RouteKey: 'GET /backups', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
+  BackupsPostRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref ControlApi, RouteKey: 'POST /backups', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
+  BackupsGetAnyRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref ControlApi, RouteKey: 'GET /backups/{proxy+}', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
+  BackupsPostAnyRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties: { ApiId: !Ref ControlApi, RouteKey: 'POST /backups/{proxy+}', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }
   LinksGetRoute:
     Type: AWS::ApiGatewayV2::Route
     Properties: { ApiId: !Ref ControlApi, RouteKey: 'GET /links', Target: !Sub 'integrations/${ControlIntegration}', AuthorizationType: JWT, AuthorizerId: !Ref JwtAuthorizer }

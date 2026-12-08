@@ -118,6 +118,11 @@
 //   GET|DELETE /links/domains/{domain}   its status (moves it along) / remove it (once it has no links)
 //   POST   /links/domains/{domain}/root  { target } where the bare domain goes
 //
+// Backups (account-backups.mjs; restore points written nightly by Lyr Backup, api/backup/accounts.mjs):
+//   GET|POST /backups                   restore points the plan keeps / back up now
+//   GET  /backups/{id}                  what it holds (?download=1: all of it as JSON)
+//   POST /backups/{id}/restore          { collection: kv:<ns> | links | monitors | files[:<bucket>] }
+//
 // Lyrcloud Access (access.mjs):
 //   POST /access/grant              { to } from www.lyrcloud.com/access/: checks the signed-in visitor
 //                                   against the function's allow-list, logs it, returns the ticket URL
@@ -142,7 +147,8 @@ import {
 import { CloudWatchLogsClient, CreateLogGroupCommand, DeleteLogGroupCommand, FilterLogEventsCommand, PutRetentionPolicyCommand } from '@aws-sdk/client-cloudwatch-logs';
 import { CloudWatchClient, GetMetricDataCommand } from '@aws-sdk/client-cloudwatch';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
-import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { CopyObjectCommand, DeleteObjectCommand, GetObjectCommand, ListObjectsV2Command, ListObjectVersionsCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { unmarshall } from '@aws-sdk/util-dynamodb';
 import {
   CreateScheduleCommand,
   DeleteScheduleCommand,
@@ -154,6 +160,7 @@ import {
   CreateFunctionCommand,
   DeleteFunctionCommand,
   GetFunctionConfigurationCommand,
+  InvokeCommand,
   LambdaClient,
   UpdateFunctionCodeCommand,
   UpdateFunctionConfigurationCommand,
@@ -205,6 +212,7 @@ import { createWorkflowService } from './workflow-service.mjs';
 import { createEmailService } from './email-service.mjs';
 import { createMonitorService } from './monitor-service.mjs';
 import { createLinkService } from './link-service.mjs';
+import { createAccountBackups } from './account-backups.mjs';
 import { CloudFrontClient } from '@aws-sdk/client-cloudfront';
 import { Route53Client } from '@aws-sdk/client-route-53';
 import { SESv2Client } from '@aws-sdk/client-sesv2';
@@ -289,6 +297,16 @@ export const links = createLinkService({
   ddb, s3, acm: new ACMClient({ region: 'us-east-1' }), cloudfront: new CloudFrontClient({ region: 'us-east-1' }),
   dataTable: DATA_TABLE, creditTable: env.CREDIT_TABLE_NAME, bucket: env.LINKS_BUCKET, logsBucket: env.LINKS_LOGS_BUCKET,
   sharedUrl: env.LINKS_URL, tenantDistribution: env.LINKS_TENANT_DIST, planOf: (owner) => planOfOwner(owner),
+});
+// Backups (account-backups.mjs): every account's nightly and "Back up now" restore points from Lyr Backup.
+export const accountBackups = createAccountBackups({
+  ddb, s3, lambda, unmarshall,
+  commands: {
+    Query: QueryCommand, Put: PutCommand, Delete: DeleteCommand, Get: GetCommand, ListObjectsV2: ListObjectsV2Command, GetObject: GetObjectCommand,
+    ListObjectVersions: ListObjectVersionsCommand, CopyObject: CopyObjectCommand, PutObject: PutObjectCommand, Invoke: InvokeCommand,
+  },
+  snapshotBucket: env.BACKUP_BUCKET, mirrorBucket: env.BACKUP_MIRROR_BUCKET, objectsBucket: env.OBJECTS_BUCKET, linksBucket: env.LINKS_BUCKET,
+  dataTable: env.DATA_TABLE_NAME, backupFunction: env.BACKUP_FUNCTION, planOf: (owner) => planOfOwner(owner),
 });
 // The account's audit log, kept in the domains table next to the domains API's entries.
 const audit = createAudit({ ddb: { send: (cmd) => (DOMAINS_TABLE ? ddb.send(cmd) : Promise.resolve({})) }, TABLE: DOMAINS_TABLE, commands: { PutCommand, QueryCommand } });
@@ -1304,6 +1322,7 @@ async function signedInRoutes(event, method, path, who) {
     if (path === '/challenge' || path.startsWith('/challenge/')) return await challenge.routes(event, method, path, who, { json, error, parseJson });
     if (path === '/monitors' || path.startsWith('/monitors/')) return await monitors.routes(event, method, path, who, { json, error, parseJson });
     if (path === '/links' || path.startsWith('/links/')) return await links.routes(event, method, path, who, { json, error, parseJson });
+    if (path === '/backups' || path.startsWith('/backups/')) return await accountBackups.routes(event, method, path, who, { json, error, parseJson });
     if (path === '/access/grant' && method === 'POST') return await grantAccess(event, who);
     return error(404, 'not_found');
   } catch (err) {

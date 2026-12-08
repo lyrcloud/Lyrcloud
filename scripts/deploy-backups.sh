@@ -16,8 +16,8 @@ node --test api/backup/backup.test.mjs
 
 build="$(mktemp -d)"
 trap 'rm -rf "$build"' EXIT
-cp api/backup/index.mjs api/backup/backup.mjs "$build/"
-(cd "$build" && zip -q -X code.zip index.mjs backup.mjs)
+cp api/backup/index.mjs api/backup/backup.mjs api/backup/accounts.mjs "$build/"
+(cd "$build" && zip -q -X code.zip index.mjs backup.mjs accounts.mjs)
 key="backups/$(sha256sum "$build/code.zip" | cut -d' ' -f1).zip"
 aws s3 cp "$build/code.zip" "s3://$ARTIFACTS_BUCKET/$key" >/dev/null
 

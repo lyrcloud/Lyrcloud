@@ -303,6 +303,7 @@ function sidebar(route) {
   ].filter(([, , , items]) => items.length);
   const bottom = [
     ['#/settings', 'Account settings', icons.settings, v === 'settings'],
+    ['#/backups', 'Backups', '⟲', v === 'backups'],
     ...(DOMAINS_ENABLED ? [['#/audit', 'Audit log', '☰', v === 'audit']] : []),
     ...(isStaff(profile?.role) ? [['#/admin', 'Admin console', icons.users, v === 'admin' || v === 'users']] : []),
   ];
@@ -356,11 +357,25 @@ function topbar(route) {
       <button class="icon-button sidebar-toggle" data-action="toggle-sidebar" aria-label="Toggle navigation">☰</button>
       ${list.length ? `<label class="zone-picker"><span class="visually-hidden">Site</span><select data-action="pick-zone"><option value="">All sites</option>${options}</select></label>` : '<span></span>'}
       <div class="topbar-right">
+        ${isStaff(profile?.role) ? alertBell() : ''}
         ${isStaff(profile?.role) ? `<a class="role-pill" href="#/admin" title="Open the admin console">${ROLE_LABELS[profile.role]} · Admin</a>` : ''}
         <a class="plan-pill" href="#/plans" title="Change plan">${esc(planName(state.plan))} plan</a>
         ${accountMenu()}
       </div>
     </header>`;
+}
+
+// Staff see Lyr Watch's unread alerts on a bell instead of in their inbox. Checked on load and every 5 minutes.
+function alertBell() {
+  const n = adminAlerts.data?.unread || 0;
+  const label = n ? `${n} unread security alert${n === 1 ? '' : 's'}` : 'Security alerts';
+  return `<a class="alert-bell${n ? ' has-unread' : ''}" href="#/admin?tab=security" title="${label}" aria-label="${label}"><span aria-hidden="true">🔔</span>${n ? `<span class="bell-count">${n > 99 ? '99+' : n}</span>` : ''}</a>`;
+}
+let bellTimer = null;
+function startAlertBell() {
+  if (bellTimer || !isStaff(profile?.role)) return;
+  loadAdminAlerts();
+  bellTimer = setInterval(() => { if (!document.hidden) loadAdminAlerts(); }, 5 * 60 * 1000);
 }
 
 // Who is signed in: the API profile once loaded, the ID token's claims until then.
@@ -745,13 +760,13 @@ const views = {
     if (!profile) return '<section class="panel"><p class="muted">Loading…</p></section>';
     if (!isStaff(profile.role)) return views.missing();
     const isSuper = profile.role === 'superadmin';
-    const tab = ['overview', 'users', ...(PROJECTS_ENABLED ? ['projects'] : []), ...(DOMAINS_ENABLED ? ['domains'] : []), ...(CLOUD_ENABLED ? ['cloud'] : []), 'affiliates', 'security', 'settings'].includes(route.params.get('tab')) ? route.params.get('tab') : 'overview';
-    const tabs = [['overview', 'Overview'], ['users', `Users${adminUsers.list ? ` (${adminUsers.list.length})` : ''}`], ...(PROJECTS_ENABLED ? [['projects', 'Projects']] : []), ...(DOMAINS_ENABLED ? [['domains', 'Domains']] : []), ...(CLOUD_ENABLED ? [['cloud', 'Cloud']] : []), ['affiliates', 'Affiliates'], ['security', 'Security'], ['settings', 'Site settings']]
+    const tab = ['overview', 'users', ...(PROJECTS_ENABLED ? ['projects'] : []), ...(DOMAINS_ENABLED ? ['domains'] : []), ...(CLOUD_ENABLED ? ['cloud'] : []), 'affiliates', 'security', 'monitoring', 'settings'].includes(route.params.get('tab')) ? route.params.get('tab') : 'overview';
+    const tabs = [['overview', 'Overview'], ['users', `Users${adminUsers.list ? ` (${adminUsers.list.length})` : ''}`], ...(PROJECTS_ENABLED ? [['projects', 'Projects']] : []), ...(DOMAINS_ENABLED ? [['domains', 'Domains']] : []), ...(CLOUD_ENABLED ? [['cloud', 'Cloud']] : []), ['affiliates', 'Affiliates'], ['security', `Security${adminAlerts.data?.unread ? ` <span class="tab-count">${adminAlerts.data.unread}</span>` : ''}`], ['monitoring', 'Monitoring'], ['settings', 'Site settings']]
       .map(([id, label]) => `<a class="admin-tab" href="#/admin?tab=${id}"${id === tab ? ' aria-current="page"' : ''}>${label}</a>`)
       .join('');
     const body = adminUsers.error
       ? `<section class="panel"><p class="form-error">${esc(adminUsers.error)}</p><button class="btn" data-action="admin-refresh">Try again</button></section>`
-      : !adminUsers.list && tab !== 'settings' && tab !== 'projects' && tab !== 'domains' && tab !== 'cloud' && tab !== 'affiliates' && tab !== 'security'
+      : !adminUsers.list && tab !== 'settings' && tab !== 'projects' && tab !== 'domains' && tab !== 'cloud' && tab !== 'affiliates' && tab !== 'security' && tab !== 'monitoring'
         ? '<section class="panel"><p class="muted">Loading accounts…</p></section>'
         : adminTabs[tab](isSuper);
     return `
@@ -1349,7 +1364,7 @@ siteViews.events = (site, route) => {
   const alerts = `<section class="panel">
       <div class="panel-head"><h2>Attack emails</h2>
         <button class="btn small${alertsOn ? '' : ' primary'}" data-action="site-attack-alerts" data-value="${alertsOn ? 'off' : 'on'}">${alertsOn ? 'Turn off' : 'Turn on'}</button></div>
-      <p class="muted">${alertsOn ? 'We email you when Lyr Shield blocks a burst of attacks on this site, at most every 6 hours.' : 'Attack emails are off for this site.'}</p>
+      <p class="muted">${alertsOn ? 'We email you when Lyr Shield blocks a burst of attacks on this site, at most once a day.' : 'Attack emails are off for this site.'}</p>
     </section>`;
   const protect = site.protect || {};
   const callout = site.cdn?.status !== 'live'
@@ -4299,13 +4314,39 @@ async function loadAdminAlerts() {
     adminAlerts.error = error.message;
   }
   adminAlerts.loading = false;
-  if (isAdminView()) render();
+  render();
 }
+
+// Opening the Security tab reads the alerts: the ones that were new stay marked until the next visit.
+async function markAlertsRead() {
+  const data = adminAlerts.data;
+  if (!data?.unread || adminAlerts.marking) return;
+  adminAlerts.marking = true;
+  adminAlerts.newSince = data.readAt || '';
+  try {
+    const { readAt } = await api('/admin/alerts/read', { method: 'POST' });
+    data.unread = 0;
+    data.readAt = readAt;
+  } catch {
+    // the count just stays until next time
+  }
+  adminAlerts.marking = false;
+  render();
+}
+
+const EMAIL_MODE_LABELS = {
+  critical: 'Critical only: AWS account events (root keys from a new place, new IAM users or keys, logging turned off)',
+  daily: 'Critical at once, plus one summary a day at 08:00 UTC',
+  all: 'Every new alert (up to every 15 minutes)',
+  off: 'No email: the admin console only',
+};
 
 function adminSecurityTab() {
   if (adminAlerts.error) return `<section class="panel"><p class="form-error">${esc(adminAlerts.error)}</p><button class="btn" data-action="admin-refresh">Try again</button></section>`;
   if (!adminAlerts.data) return '<section class="panel"><p class="muted">Loading alerts…</p></section>';
-  const { alerts, lastRun } = adminAlerts.data;
+  const { alerts, lastRun, email = 'critical', emailModes = Object.keys(EMAIL_MODE_LABELS) } = adminAlerts.data;
+  const isSuper = profile?.role === 'superadmin';
+  const isNew = (a) => adminAlerts.newSince !== undefined && (!adminAlerts.newSince || a.at > adminAlerts.newSince);
   const day = Date.now() - 86400000;
   const recent = alerts.filter((a) => Date.parse(a.at) > day);
   const stat = (label, value) => `<div class="stat"><span>${label}</span><strong>${value}</strong></div>`;
@@ -4316,7 +4357,7 @@ function adminSecurityTab() {
   const list = shown.length
     ? `<ul class="watch-list">${shown.map((a) => `
         <li class="watch-item sev-${esc(a.severity)}">
-          <div class="watch-meta"><span class="watch-sev">${esc(a.severity)}</span><span class="badge">${esc(a.product)}</span><span class="muted">${formatDate(a.at)}</span></div>
+          <div class="watch-meta">${isNew(a) ? '<span class="badge new-badge">New</span>' : ''}<span class="watch-sev">${esc(a.severity)}</span><span class="badge">${esc(a.product)}</span><span class="muted">${formatDate(a.at)}</span></div>
           <b>${esc(a.title)}</b>
           <p class="muted">${esc(a.detail)}</p>
         </li>`).join('')}</ul>`
@@ -4330,13 +4371,111 @@ function adminSecurityTab() {
     </div>
     <section class="panel">
       <div class="panel-head"><h2>Lyr Watch</h2><span class="muted">${lastRun?.lastRun ? `Last check ${formatDate(new Date(lastRun.lastRun).toISOString())}` : 'Not run yet'}</span></div>
-      <p class="muted">Checks every 15 minutes and emails the super admin about anything new (the same alert at most every 6 hours). Watches: ${ALERT_SOURCES}.</p>
+      <p class="muted">Checks every 15 minutes and shows anything new here and on the bell at the top (the same alert at most every 6 hours). Watches: ${ALERT_SOURCES}.</p>
+      <div class="setting-row">
+        <div><h3>Email</h3><p>What reaches the super admin’s inbox. Every alert is here either way.</p></div>
+        <div class="setting-control">${isSuper
+          ? `<select data-action="alerts-email" aria-label="Lyr Watch email">${emailModes.map((m) => `<option value="${m}"${m === email ? ' selected' : ''}>${esc(EMAIL_MODE_LABELS[m] || m)}</option>`).join('')}</select>`
+          : `<span class="muted">${esc(EMAIL_MODE_LABELS[email] || email)}</span>`}</div>
+      </div>
       ${lastRun?.errors?.length ? `<p class="form-error">Last check couldn’t read: ${esc(lastRun.errors.join('; '))}</p>` : ''}
       <div class="row">${filters}</div>
       ${list}
     </section>`;
 }
 adminTabs.security = adminSecurityTab;
+
+// ---- Monitoring (GET /admin/monitoring, api/account/monitoring.mjs): read live, cached 5 minutes on the server.
+const adminMonitoring = { data: null, error: '', loading: false };
+async function loadAdminMonitoring(fresh = false) {
+  adminMonitoring.loading = true;
+  if (fresh) render();
+  try {
+    adminMonitoring.data = await api(`/admin/monitoring${fresh ? '?fresh=1' : ''}`);
+    adminMonitoring.error = '';
+  } catch (error) {
+    adminMonitoring.error = error.message;
+  }
+  adminMonitoring.loading = false;
+  if (isAdminView()) render();
+}
+
+function adminMonitoringTab() {
+  const m = adminMonitoring;
+  if (m.error) return `<section class="panel"><p class="form-error">${esc(m.error)}</p><button class="btn" data-action="admin-refresh">Try again</button></section>`;
+  if (!m.data) return '<section class="panel"><p class="muted">Checking every product, Lambda and API…</p></section>';
+  const d = m.data;
+  const num = (n) => (n == null ? '—' : Number(n).toLocaleString());
+  const pct = (x) => (x == null ? '—' : `${(x * 100).toFixed(x < 0.01 ? 2 : 1)}%`);
+  const dot = (state) => `<span class="mon-dot mon-${esc(state)}" aria-hidden="true"></span>`;
+  const failed = (part) => (d.failed?.[part] ? `<p class="form-error">Couldn’t read this: ${esc(d.failed[part])}</p>` : '');
+  const stat = (label, value) => `<div class="stat"><span>${label}</span><strong>${value}</strong></div>`;
+  const products = d.products || [];
+  const lambdas = d.lambdas || [];
+  const apis = d.apis || [];
+  const problems = d.problems || [];
+  const b = d.backup;
+  const e = d.email;
+  const tenants = d.cdn?.tenants || [];
+  const w = d.watch;
+  const sev = { high: 'High', medium: 'Medium', low: 'Low' };
+  return `
+    <div class="stat-grid">
+      ${stat('Products up', `${products.filter((p) => p.state !== 'down').length} / ${products.length}`)}
+      ${stat('Lambda errors, 24 h', num(lambdas.reduce((n, l) => n + l.errors, 0)))}
+      ${stat('API 5xx, 24 h', num(apis.reduce((n, a) => n + a.c5xx, 0)))}
+      ${stat('Needs a look', problems.length)}
+    </div>
+    <section class="panel">
+      <div class="panel-head"><h2>Needs a look</h2><span class="muted">Checked ${formatDate(d.at)} · <button class="link-button" data-action="admin-refresh">${m.loading ? 'Checking…' : 'Check now'}</button></span></div>
+      ${problems.length
+        ? `<ul class="watch-list">${problems.map((p) => `<li class="watch-item sev-${esc(p.severity)}"><div class="watch-meta"><span class="watch-sev">${sev[p.severity]}</span></div><b>${esc(p.text)}</b></li>`).join('')}</ul>`
+        : '<p>✓ Nothing needs a look. Every product answers, nothing is failing, and last night’s backup ran.</p>'}
+    </section>
+    <section class="panel">
+      <div class="panel-head"><h2>Products</h2><span class="muted">Each home page, fetched from the API just now</span></div>
+      ${failed('products')}
+      <div class="table-scroll"><table class="table"><thead><tr><th>Product</th><th>State</th><th>Answer</th><th>Time</th></tr></thead><tbody>
+        ${products.map((p) => `<tr><td><a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(p.name)}</a></td><td>${dot(p.state)} ${esc(p.state)}</td><td>${p.status || esc(p.error || '—')}</td><td>${num(p.ms)} ms</td></tr>`).join('')}
+      </tbody></table></div>
+    </section>
+    <section class="panel">
+      <div class="panel-head"><h2>Lyr Backup</h2><span class="muted">Every table, user pool, DNS zone, site and uploaded file, nightly at 03:30 UTC</span></div>
+      ${failed('backup')}
+      ${b ? `<p>${dot(b.state === 'ok' ? 'up' : 'down')} ${b.day ? `Last backup <b>${esc(b.day)}</b>, finished ${formatDate(b.finishedAt)} in ${num(b.seconds)} s.` : esc(b.message || 'No backup found.')}</p>
+        ${b.day ? `<p class="muted">${num(b.tables)} tables (${num(b.items)} items) · ${num(b.userPools)} user pools · ${num(b.zones)} DNS zones · ${num(b.sites)} customer sites · ${num(b.accounts)} customer accounts · ${num(b.files)} files in ${num(b.mirrors)} mirrored buckets</p>` : ''}
+        ${b.errors?.length ? `<ul>${b.errors.map((x) => `<li class="form-error">${esc(x)}</li>`).join('')}</ul>` : ''}` : ''}
+    </section>
+    <section class="panel">
+      <div class="panel-head"><h2>Lambda functions</h2><span class="muted">Last 24 hours, failing first</span></div>
+      ${failed('lambdas')}
+      <div class="table-scroll"><table class="table"><thead><tr><th>Function</th><th>Calls</th><th>Errors</th><th>Error rate</th><th>Throttled</th></tr></thead><tbody>
+        ${lambdas.slice(0, 40).map((l) => `<tr${l.errors ? ' class="row-warn"' : ''}><td><code>${esc(l.name)}</code></td><td>${num(l.calls)}</td><td>${num(l.errors)}</td><td>${pct(l.errorRate)}</td><td>${num(l.throttles)}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">No calls in the last 24 hours.</td></tr>'}
+      </tbody></table></div>
+    </section>
+    <section class="panel">
+      <div class="panel-head"><h2>APIs</h2><span class="muted">Last 24 hours</span></div>
+      ${failed('apis')}
+      <div class="table-scroll"><table class="table"><thead><tr><th>API</th><th>Requests</th><th>4xx</th><th>5xx</th></tr></thead><tbody>
+        ${apis.map((a) => `<tr${a.c5xx ? ' class="row-warn"' : ''}><td>${esc(a.name)}</td><td>${num(a.requests)}</td><td>${num(a.c4xx)}</td><td>${num(a.c5xx)}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">No requests in the last 24 hours.</td></tr>'}
+      </tbody></table></div>
+    </section>
+    <section class="panel">
+      <div class="panel-head"><h2>Email (Amazon SES)</h2></div>
+      ${failed('email')}
+      ${e ? `<p>${num(e.sent24h)} sent in 24 hours (limit ${num(e.max24h)}) · bounce rate ${pct(e.bounceRate)} · complaint rate ${pct(e.complaintRate)} · sending ${esc((e.enforcement || 'unknown').toLowerCase())}${e.production ? '' : ' · <b>still in the SES sandbox</b>'}</p>` : ''}
+    </section>
+    <section class="panel">
+      <div class="panel-head"><h2>CDN</h2><span class="muted">${tenants.length} site${tenants.length === 1 ? '' : 's'} on Lyrcloud’s CDN</span></div>
+      ${failed('cdn')}
+      <ul class="plain-list">${tenants.map((t) => `<li>${dot(t.enabled && t.status === 'Deployed' ? 'up' : 'slow')} ${esc(t.domains.join(', ') || t.name)} <span class="muted">· ${t.enabled ? esc(t.status) : 'disabled'}</span></li>`).join('')}</ul>
+    </section>
+    <section class="panel">
+      <div class="panel-head"><h2>Lyr Watch</h2></div>
+      ${w ? `<p>Last check ${formatDate(new Date(w.lastRun).toISOString())} · ${num(w.alerts)} new alert${w.alerts === 1 ? '' : 's'} · email: ${esc(w.emailMode || 'critical')}</p>${w.errors?.length ? `<p class="form-error">${esc(w.errors.join('; '))}</p>` : ''}` : '<p class="muted">Not run yet.</p>'}
+    </section>`;
+}
+adminTabs.monitoring = adminMonitoringTab;
 // ---- Lyr Browser: links a browser to this account for Lyr VPN. The browser opens
 // #/vpn-connect?pair=<random code>&name=<computer>, the signed-in owner confirms here, and the browser
 // collects its key from the VPN API. The pairing code is the only secret in the link and works once.
@@ -4414,6 +4553,82 @@ views.audit = () => {
       ${auditLog.next ? `<p><button class="btn" data-action="audit-more"${auditLog.loading ? ' disabled' : ''}>Show older</button></p>` : ''}
     </section>
     <p class="muted small">Kept ${esc(auditLog.keepDays || 365)} days. Viewing pages isn’t logged, only changes.</p>`;
+};
+
+// ---- Backups (GET|POST /backups on the Functions API, api/functions/account-backups.mjs). Lyr Backup keeps a restore
+// point of every account each night; sites have their own (DNS records and security rules) on each site's page.
+const accountBackups = { list: null, error: '', loading: false, open: null, point: null, pointError: '', busy: '' };
+async function loadAccountBackups() {
+  accountBackups.loading = true;
+  try {
+    accountBackups.list = await api('/backups', {}, FUNCTIONS_API_BASE);
+    accountBackups.error = '';
+  } catch (error) {
+    accountBackups.error = error.message;
+  }
+  accountBackups.loading = false;
+  if (currentRoute?.view === 'backups') render();
+}
+async function openAccountBackup(id) {
+  accountBackups.open = id;
+  accountBackups.point = null;
+  accountBackups.pointError = '';
+  render();
+  try {
+    accountBackups.point = await api(`/backups/${encodeURIComponent(id)}`, {}, FUNCTIONS_API_BASE);
+  } catch (error) {
+    accountBackups.pointError = error.message;
+  }
+  render();
+}
+const BACKUP_KINDS = { daily: 'Nightly', monthly: 'Monthly', manual: 'Backed up by you' };
+const backupWhen = (p) => new Date(p.at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: p.kind === 'manual' ? 'short' : undefined });
+
+views.backups = () => {
+  const b = accountBackups;
+  const head = pageHead('Backups', 'Lyrcloud backs up your account every night: key-value data, short links, uptime monitors and status pages, Edge Function settings and the files in your storage buckets. Restore any of it in one click, or download it.',
+    `<button class="btn primary small" data-action="backup-now"${b.busy === 'now' ? ' disabled' : ''}>${b.busy === 'now' ? 'Backing up…' : 'Back up now'}</button>`);
+  if (b.error) return `${head}<section class="panel"><p class="form-error">${esc(b.error)}</p><button class="btn" data-action="backups-refresh">Try again</button></section>`;
+  if (!b.list) return `${head}<section class="panel"><p class="muted">Loading your backups…</p></section>`;
+  const { points, keep, plan } = b.list;
+  const keepText = `Your ${esc(planName(plan))} plan keeps ${keep.daily} nightly backups${keep.monthly ? ` and ${keep.monthly} monthly ones` : ''}, plus your last ${keep.manual} “Back up now” copies.`;
+  const p = b.point;
+  const detail = !b.open ? '' : b.pointError ? `<p class="form-error">${esc(b.pointError)}</p>` : !p ? '<p class="muted">Opening…</p>' : `
+    <div class="backup-detail">
+      <h3>${esc(BACKUP_KINDS[p.kind] || p.kind)} backup · ${esc(backupWhen(p))}</h3>
+      ${!p.collections.length && !p.files.count ? '<p class="muted">Nothing in this backup: you had no key-value data, links, monitors, functions or files then.</p>' : ''}
+      <ul class="plain-list">
+        ${p.collections.map((c) => `<li class="row between">
+          <span><b>${esc(c.label)}</b> <span class="muted">· ${c.count} item${c.count === 1 ? '' : 's'}</span>${c.note ? `<br><span class="muted small">${esc(c.note)}</span>` : ''}</span>
+          ${c.restorable ? `<button class="btn small" data-action="backup-restore" data-id="${esc(p.id)}" data-collection="${esc(c.name)}"${b.busy ? ' disabled' : ''}>Restore</button>` : ''}
+        </li>`).join('')}
+        ${p.files.buckets.map((bk) => `<li class="row between">
+          <span><b>Files in bucket “${esc(bk.name)}”</b> <span class="muted">· ${bk.count} file${bk.count === 1 ? '' : 's'}, ${formatBytes(bk.bytes)}</span></span>
+          <button class="btn small" data-action="backup-restore" data-id="${esc(p.id)}" data-collection="files:${esc(bk.name)}"${b.busy ? ' disabled' : ''}>Restore</button>
+        </li>`).join('')}
+      </ul>
+      <p class="muted small">Key-value namespaces go back exactly as they were. Links, monitors and files deleted or changed since come back; anything you added since stays.</p>
+      <p><button class="btn small" data-action="backup-download" data-id="${esc(p.id)}"${b.busy ? ' disabled' : ''}>Download as JSON</button></p>
+    </div>`;
+  const list = points.length
+    ? `<div class="table-scroll"><table class="table"><thead><tr><th>Backup</th><th>Kind</th><th></th></tr></thead><tbody>
+        ${points.map((pt) => `<tr${pt.id === b.open ? ' class="is-selected"' : ''}><td>${esc(backupWhen(pt))}</td><td>${esc(BACKUP_KINDS[pt.kind] || pt.kind)}</td><td><button class="btn small" data-action="backup-open" data-id="${esc(pt.id)}">${pt.id === b.open ? 'Open' : 'View'}</button></td></tr>`).join('')}
+      </tbody></table></div>`
+    : '<p class="muted">Your first nightly backup is made tonight at 03:30 UTC. Press “Back up now” to make one right away.</p>';
+  const siteList = (sites.list || []);
+  return `${head}
+    <section class="panel">
+      <div class="panel-head"><h2>Your account</h2><span class="muted">${keepText}</span></div>
+      ${list}
+      ${detail}
+    </section>
+    <section class="panel">
+      <div class="panel-head"><h2>Your sites</h2><span class="muted">DNS records and security rules, every night</span></div>
+      ${siteList.length
+        ? `<ul class="plain-list">${siteList.map((site) => `<li><a class="link" href="#/zones/${encodeURIComponent(site.domain)}/backups">${esc(site.domain)}</a> <span class="muted">· restore points and a zone file to download</span></li>`).join('')}</ul>`
+        : '<p class="muted">No sites yet. Each site you add is backed up the same way.</p>'}
+    </section>
+    <p class="muted small">SQL databases, queues, vector indexes and images aren’t in these backups yet. Backups are kept in a separate, versioned store; every restore is written to your audit log.</p>`;
 };
 
 views.affiliate = () => {
@@ -4558,6 +4773,7 @@ function render() {
   bindCharts();
   if (currentRoute.view === 'settings') showProfile();
   if (currentRoute.view === 'audit' && !auditLog.entries && !auditLog.loading && !auditLog.error) loadAudit();
+  if (currentRoute.view === 'backups' && !accountBackups.list && !accountBackups.loading && !accountBackups.error) loadAccountBackups();
   if (PROJECTS_ENABLED && currentRoute.view.startsWith('project')) projectsAfterRender(currentRoute);
   if (PROJECTS_ENABLED && currentRoute.view === 'workspace') workspaceAfterRender(currentRoute);
   if (isDomainView(currentRoute.view)) domainsAfterRender(currentRoute);
@@ -4584,6 +4800,8 @@ function render() {
     if (DOMAINS_ENABLED && currentRoute.params.get('tab') === 'domains' && !adminDomains.data && !adminDomains.loading && !adminDomains.error) loadAdminDomains();
     if (CLOUD_ENABLED && currentRoute.params.get('tab') === 'cloud' && !adminCloud.data && !adminCloud.loading && !adminCloud.error) loadAdminCloud();
     if (currentRoute.params.get('tab') === 'security' && !adminAlerts.data && !adminAlerts.loading && !adminAlerts.error) loadAdminAlerts();
+    if (currentRoute.params.get('tab') === 'security' && adminAlerts.data?.unread) markAlertsRead();
+    if (currentRoute.params.get('tab') === 'monitoring' && !adminMonitoring.data && !adminMonitoring.loading && !adminMonitoring.error) loadAdminMonitoring();
     if (currentRoute.params.get('tab') === 'affiliates' && !adminAffiliates.data && !adminAffiliates.loading && !adminAffiliates.error) loadAdminAffiliates();
     applyAdminSearch();
   }
@@ -4613,6 +4831,7 @@ async function loadProfile() {
     profileFailed = true;
   }
   render();
+  startAlertBell();
   // Signed up from someone's ?ref= link: count it for them (once; src/referral.js).
   if (profile) claimReferral(authFetch).then((done) => done?.referred && toast(`Welcome! You joined through ${done.by}’s link.`));
 }
@@ -4792,6 +5011,59 @@ window.addEventListener('hashchange', render);
 // ------------------------------------------------------------------ actions
 
 const clickActions = {
+  'backups-refresh': () => {
+    accountBackups.list = null;
+    accountBackups.error = '';
+    render();
+  },
+  'backup-open': (target) => openAccountBackup(target.dataset.id),
+  'backup-now': async () => {
+    accountBackups.busy = 'now';
+    render();
+    try {
+      const { point } = await api('/backups', { method: 'POST' }, FUNCTIONS_API_BASE);
+      toast(`Backed up: ${point.items} item${point.items === 1 ? '' : 's'} and ${point.files} file${point.files === 1 ? '' : 's'}.`);
+      accountBackups.busy = '';
+      await loadAccountBackups();
+      openAccountBackup(point.id);
+    } catch (error) {
+      toast(error.message);
+    }
+    accountBackups.busy = '';
+    render();
+  },
+  'backup-download': async (target) => {
+    accountBackups.busy = 'download';
+    render();
+    try {
+      const data = await api(`/backups/${encodeURIComponent(target.dataset.id)}?download=1`, {}, FUNCTIONS_API_BASE);
+      const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+      const a = Object.assign(document.createElement('a'), { href: url, download: `lyrcloud-backup-${target.dataset.id}.json` });
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+      toast(error.message);
+    }
+    accountBackups.busy = '';
+    render();
+  },
+  'backup-restore': async (target) => {
+    const { id, collection } = target.dataset;
+    const label = collection.startsWith('kv:') ? `the key-value namespace “${collection.slice(3)}”` : collection.startsWith('files:') ? `the files in “${collection.slice(6)}”` : collection === 'links' ? 'your short links' : 'your uptime monitors and status pages';
+    if (!confirmed(target, `Restore ${label} from this backup?`)) return;
+    accountBackups.busy = 'restore';
+    render();
+    try {
+      const r = await api(`/backups/${encodeURIComponent(id)}/restore`, { method: 'POST', body: JSON.stringify({ collection }) }, FUNCTIONS_API_BASE);
+      toast(`Restored ${r.restored}${r.removed ? `, removed ${r.removed} added since` : ''}${r.skipped?.length ? `. Skipped ${r.skipped.length}: ${r.skipped[0]}` : ''}${r.more ? `. ${r.more} more files: press Restore again.` : ''}`);
+    } catch (error) {
+      toast(error.message);
+    }
+    accountBackups.busy = '';
+    render();
+  },
   'toggle-sidebar': () => app.classList.toggle('sidebar-open'),
   copy: (target) => {
     navigator.clipboard?.writeText(target.dataset.value).then(() => toast('Copied to clipboard'), () => toast('Copy failed'));
@@ -5021,6 +5293,7 @@ const clickActions = {
   'admin-refresh': () => {
     adminAlerts.data = null;
     adminAlerts.error = '';
+    if (currentRoute.params.get('tab') === 'monitoring') loadAdminMonitoring(true);
     adminCloud.data = null;
     adminCloud.error = '';
     adminDomains.data = null;
@@ -5187,6 +5460,18 @@ const clickActions = {
 };
 
 const changeActions = {
+  'alerts-email': async (target) => {
+    target.disabled = true;
+    try {
+      const { email } = await api('/admin/alerts/email', { method: 'PUT', body: JSON.stringify({ email: target.value }) });
+      if (adminAlerts.data) adminAlerts.data.email = email;
+      toast(email === 'off' ? 'Lyr Watch won’t email. Alerts stay in the console.' : 'Saved. Lyr Watch emails follow the new setting.');
+    } catch (error) {
+      toast(error.message);
+    }
+    target.disabled = false;
+    render();
+  },
   'shield-toggle': async (target) => {
     const domain = target.closest('[data-domain]')?.dataset.domain;
     if (!domain) return;

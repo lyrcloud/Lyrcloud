@@ -13,9 +13,11 @@
 //             sign-ins, new IAM users or access keys, policy changes on users, MFA removed, logging turned off
 //   apis      bursts of 4xx/5xx responses on every API Gateway API (each product's, customers' Functions apps)
 //             and Lambda throttling (the account runs 10 functions at once), which is what a flood looks like
-// The same alert (same IP, site, event...) is emailed at most once every 6 hours.
+// The same alert (same IP, site, event...) is raised at most once every 6 hours.
+// Alerts live in the admin console (Security tab, the bell in the top bar). Email is a setting the super admin
+// picks (EMAIL_MODES): by default only critical alerts, the AWS account ones, are emailed.
 // Site owners are told too: a customer site with OWNER_SITE_BLOCKS or more Lyr Shield blocks in a run gets an
-// email to its owner (at most every 6 hours), unless they turned attack emails off on the site's Security page.
+// email to its owner (at most once a day), unless they turned attack emails off on the site's Security page.
 import { signUpProblem } from '../auth-guard/rules.mjs';
 
 export const THRESHOLDS = {
@@ -29,6 +31,17 @@ export const THRESHOLDS = {
   throttles: 20,
 };
 export const REPEAT_HOURS = 6;
+export const OWNER_HOLD_HOURS = 24;
+// What reaches the super admin's inbox. Everything is in the admin console either way.
+//   critical  only AWS account events (root keys from a new IP, new IAM users or keys, logging off...), at once
+//   daily     critical ones at once, plus one summary of the last 24 hours at DIGEST_HOUR UTC
+//   all       every new alert, every 15 minutes (the old behaviour)
+//   off       no email
+export const EMAIL_MODES = ['critical', 'daily', 'all', 'off'];
+export const DEFAULT_EMAIL_MODE = 'critical';
+export const DIGEST_HOUR = 8;
+export const isCritical = (alert) => alert.kind === 'aws';
+export const emailModeOf = (config) => (EMAIL_MODES.includes(config?.email) ? config.email : DEFAULT_EMAIL_MODE);
 const KEEP_DAYS = 30;
 const MAX_WINDOW_MS = 2 * 3600 * 1000;
 const TRAIL_DELAY_MS = 20 * 60 * 1000; // CloudTrail events arrive up to ~15 minutes late
@@ -262,7 +275,7 @@ export function ownerAttackEmail(attack, dashboard = 'https://www.lyrcloud.com/d
     `Your site is still up: every one of these requests was stopped at the edge.`,
     '', `What they tried: ${reasons}`, `Busiest addresses: ${ips}`, '',
     `See every blocked request, block these addresses, or turn on Under Attack mode (every visitor's browser passes a short check first): ${page}`,
-    '', `You get this email at most every 6 hours per site. Turn it off on the same page.`, '— Lyrcloud',
+    '', `You get this email at most once a day per site. Turn it off on the same page.`, '— Lyrcloud',
   ].join('\n');
   const html = `<div style="font-family:system-ui,sans-serif;max-width:600px;color:#222">
 <h2 style="margin:0 0 8px">${escHtml(attack.domain)} is under attack</h2>
@@ -270,13 +283,15 @@ export function ownerAttackEmail(attack, dashboard = 'https://www.lyrcloud.com/d
 <p><b>What they tried:</b> ${escHtml(reasons)}<br><b>Busiest addresses:</b> ${escHtml(ips)}</p>
 <p>If it keeps up, turn on <b>Under Attack mode</b> on the same page: every visitor's browser passes a short check first, and bots stop at the edge.</p>
 <p><a href="${page}" style="display:inline-block;background:#1f6feb;color:#fff;padding:10px 16px;border-radius:6px;text-decoration:none">See the security events</a></p>
-<p style="color:#666;font-size:13px">You get this email at most every 6 hours per site. You can turn it off on the same page.</p></div>`;
+<p style="color:#666;font-size:13px">You get this email at most once a day per site. You can turn it off on the same page.</p></div>`;
   return { subject, text, html };
 }
 
-export function digestEmail(alerts, consoleUrl = 'https://www.lyrcloud.com/dashboard.html#/admin?tab=security') {
+export function digestEmail(alerts, consoleUrl = 'https://www.lyrcloud.com/dashboard.html#/admin?tab=security', { daily = false } = {}) {
   const sorted = [...alerts].sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity]);
-  const subject = `[Lyr Watch] ${sorted.length} security alert${sorted.length === 1 ? '' : 's'}: ${sorted[0].title}`.slice(0, 180);
+  const subject = (daily
+    ? `[Lyr Watch] Daily summary: ${sorted.length} alert${sorted.length === 1 ? '' : 's'} in the last 24 hours`
+    : `[Lyr Watch] ${sorted.length} security alert${sorted.length === 1 ? '' : 's'}: ${sorted[0].title}`).slice(0, 180);
   const text = [
     ...sorted.map((a) => `${a.severity.toUpperCase()} · ${a.product}\n${a.title}\n${a.detail}\n`),
     `All alerts: ${consoleUrl}`,
@@ -323,7 +338,7 @@ export function createWatch({ store, sources, send, owners = null, now = Date.no
         for (const attack of ownerSiteAttacks(blocks, thresholds.ownerSite || OWNER_SITE_BLOCKS)) {
           const owner = await owners.owner(attack.domain);
           if (!owner?.email || owner.alerts === false) continue;
-          if (!(await store.claim(`owner-site#${attack.domain}`, until + REPEAT_HOURS * 3600 * 1000))) continue;
+          if (!(await store.claim(`owner-site#${attack.domain}`, until + OWNER_HOLD_HOURS * 3600 * 1000))) continue;
           await owners.send(owner.email, ownerAttackEmail(attack));
           stats.ownerEmails++;
         }
@@ -360,16 +375,25 @@ export function createWatch({ store, sources, send, owners = null, now = Date.no
       if (await store.claim(alert.id, until + hold)) fresh.push({ ...kept, at: new Date(until).toISOString() });
     }
     for (const alert of fresh) await store.save(alert);
+    // Email, as the super admin chose. The console shows every alert regardless.
+    const mode = emailModeOf(store.getConfig ? await store.getConfig().catch(() => null) : null);
     let emailed = false;
-    if (fresh.length) {
+    const mail = async (message) => {
       try {
-        emailed = await send(digestEmail(fresh));
+        emailed = (await send(message)) || emailed;
       } catch (err) {
         errors.push(`email: ${err.name || 'Error'}`);
         console.error('Lyr Watch email failed', err);
       }
+    };
+    const urgent = fresh.filter((a) => mode === 'all' || ((mode === 'critical' || mode === 'daily') && isCritical(a)));
+    if (urgent.length) await mail(digestEmail(urgent));
+    if (mode === 'daily' && new Date(until).getUTCHours() === DIGEST_HOUR
+      && await store.claim(`digest#${new Date(until).toISOString().slice(0, 10)}`, until + 23 * 3600 * 1000)) {
+      const day = (store.list ? await store.list(200) : []).filter((a) => Date.parse(a.at) > until - 86400000);
+      if (day.length) await mail(digestEmail(day, undefined, { daily: true }));
     }
-    const result = { lastRun: until, since, stats, alerts: fresh.length, emailed, errors };
+    const result = { lastRun: until, since, stats, alerts: fresh.length, emailMode: mode, emailed, errors };
     await store.putState(result);
     console.log(JSON.stringify({ event: 'lyr watch', ...result }));
     return result;
@@ -411,6 +435,19 @@ export function createAlertStore(ddb, table, { GetCommand, PutCommand, QueryComm
     },
     async save(alert) {
       await ddb.send(new PutCommand({ TableName: table, Item: { pk: 'alert', sk: `${alert.at}#${alert.id}`, ...alert, expiresAt: keepUntil(Date.parse(alert.at)) } }));
+    },
+    async getConfig() {
+      return (await ddb.send(new GetCommand({ TableName: table, Key: { pk: 'config', sk: 'watch' } }))).Item?.config || null;
+    },
+    async putConfig(config) {
+      await ddb.send(new PutCommand({ TableName: table, Item: { pk: 'config', sk: 'watch', config } }));
+    },
+    // When each staff member last opened the alerts, for the unread count on the bell.
+    async getRead(userId) {
+      return (await ddb.send(new GetCommand({ TableName: table, Key: { pk: `reader#${userId}`, sk: '-' } }))).Item?.at || null;
+    },
+    async putRead(userId, at) {
+      await ddb.send(new PutCommand({ TableName: table, Item: { pk: `reader#${userId}`, sk: '-', at } }));
     },
     async list(limit = 100) {
       const { Items = [] } = await ddb.send(new QueryCommand({

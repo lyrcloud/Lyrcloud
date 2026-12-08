@@ -1,5 +1,6 @@
 // The nightly Lyr Backup run (backup.mjs), started by EventBridge with { task: 'backup' }.
 // Run it by hand with: aws lambda invoke --function-name lyrcloud-backups --payload '{"task":"backup"}' out.json
+// { task: 'account-backup', owner } makes one account's restore point now (accounts.mjs).
 import { CognitoIdentityProviderClient, ListUserPoolsCommand, ListUsersCommand } from '@aws-sdk/client-cognito-identity-provider';
 import { DynamoDBClient, ListTablesCommand, ScanCommand } from '@aws-sdk/client-dynamodb';
 import { ListHostedZonesCommand, ListResourceRecordSetsCommand, Route53Client } from '@aws-sdk/client-route-53';
@@ -22,6 +23,8 @@ const backup = createBackup({
   mirrorBucket: env.MIRROR_BUCKET,
   mirrorBuckets: String(env.MIRROR_SOURCES || '').split(',').map((b) => b.trim()).filter(Boolean),
   sitesTable: env.SITES_TABLE || 'lyrcloud-domains',
+  accountTables: { functions: env.FUNCTIONS_TABLE || 'lyrcloud-functions', data: env.FUNCTIONS_DATA_TABLE || 'lyrcloud-functions-data' },
+  objectsBucket: env.OBJECTS_BUCKET || '',
   unmarshall,
   notify: async (subject, text) => {
     if (!env.ALERT_EMAIL || !env.MAIL_FROM) return;
@@ -30,6 +33,8 @@ const backup = createBackup({
 });
 
 export const handler = async (event = {}, context) => {
+  // "Back up now" from the Backups page (api/functions/account-backups.mjs invokes this directly).
+  if (event.task === 'account-backup') return backup.runAccount(event.owner);
   if (event.task !== 'backup') return { ignored: true };
   // Leave a minute to write the manifest before Lambda's own limit.
   const left = context?.getRemainingTimeInMillis?.() ?? 15 * 60_000;

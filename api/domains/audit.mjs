@@ -48,6 +48,14 @@ export function describeFunctions(method, path, body = {}, q = {}) {
     if (sub === 'cache' || sub === 'purge') return { action: body.path ? `Purged the cache for ${body.path}` : body.prefix ? `Purged the cache under ${body.prefix}` : 'Purged the whole cache', target: t };
     return { action: `${method === 'DELETE' ? 'Removed' : 'Changed'} ${parts.slice(2).join(' ')}`, target: t };
   }
+  if (area === 'backups') {
+    if (!name) return { action: 'Backed up the account now', target: 'Backups' };
+    if (sub === 'restore') {
+      const c = String(body.collection || '');
+      const what = c.startsWith('kv:') ? `key-value namespace ${c.slice(3)}` : c.startsWith('files:') ? `files in bucket ${c.slice(6)}` : c || 'nothing';
+      return { action: `Restored ${what} from the ${name} backup`, target: 'Backups' };
+    }
+  }
   if (area === 'storage') {
     // /storage/kv/{ns}/keys/{key}, /storage/buckets/{b}/objects/{key}
     const store = parts[2];

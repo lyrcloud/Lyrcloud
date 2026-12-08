@@ -382,7 +382,23 @@ lyrcloud audit                                   # who changed what on your site
 
 Under Attack mode makes every visitor's browser solve a short proof-of-work at the edge (a few seconds, once a day) before the site loads. Bots and floods that can't run JavaScript never reach your origin. API clients and webhooks that aren't browsers can't pass either, so turn it off when the attack is over.
 
-When Lyr Shield blocks a burst of attacks on a site (25 or more in 15 minutes), the owner gets an email, at most every 6 hours. The same events are in the dashboard under the site's **Security events**.
+When Lyr Shield blocks a burst of attacks on a site (25 or more in 15 minutes), the owner gets an email, at most once a day. The same events are in the dashboard under the site's **Security events**.
+
+## Backups
+
+Every night Lyrcloud keeps a restore point of your account: key-value data, short links, uptime monitors and status pages, Edge Function settings and the files in your storage buckets. Your plan decides how far back you can go (7 days on Launch, 30 on Scale, 30 days plus 12 months on Enterprise), and your last 5 manual backups are kept too.
+
+```sh
+lyrcloud backups                                 # restore points, newest first
+lyrcloud backups now                             # back up right away (every 10 minutes at most)
+lyrcloud backups show 2026-12-07                 # what that night holds
+lyrcloud backups restore 2026-12-07 kv:cache     # the namespace becomes exactly what it was
+lyrcloud backups restore 2026-12-07 links        # deleted or changed links come back; newer ones stay
+lyrcloud backups restore 2026-12-07 files:photos # files deleted or changed since come back
+lyrcloud backups download 2026-12-07             # all of it as JSON
+```
+
+Sites have their own restore points for DNS records and security rules: `lyrcloud sites backups <domain>`.
 
 ## Deploying from CI
 

@@ -39,6 +39,9 @@ Resources:
           - { Id: site-daily, Status: Enabled, Prefix: site-daily/, ExpirationInDays: 35 }
           - { Id: monthly, Status: Enabled, Prefix: monthly/, ExpirationInDays: 400 }
           - { Id: site-monthly, Status: Enabled, Prefix: site-monthly/, ExpirationInDays: 400 }
+          - { Id: account-daily, Status: Enabled, Prefix: account-daily/, ExpirationInDays: 35 }
+          - { Id: account-manual, Status: Enabled, Prefix: account-manual/, ExpirationInDays: 35 }
+          - { Id: account-monthly, Status: Enabled, Prefix: account-monthly/, ExpirationInDays: 400 }
 
   MirrorBucket:
     Type: AWS::S3::Bucket
@@ -112,6 +115,13 @@ Resources:
               - Effect: Allow
                 Action: [s3:PutObject]
                 Resource: !Sub '${SnapshotBucket.Arn}/*'
+              # "Back up now" keeps the newest few manual restore points per account.
+              - Effect: Allow
+                Action: [s3:ListBucket]
+                Resource: !GetAtt SnapshotBucket.Arn
+              - Effect: Allow
+                Action: [s3:DeleteObject]
+                Resource: !Sub '${SnapshotBucket.Arn}/account-manual/*'
               - Effect: Allow
                 Action: [s3:ListBucket]
                 Resource: [!GetAtt MirrorBucket.Arn]
@@ -137,6 +147,9 @@ Resources:
           MIRROR_BUCKET: !Ref MirrorBucket
           MIRROR_SOURCES: !Join [',', !Ref MirrorSources]
           SITES_TABLE: !Ref SitesTable
+          FUNCTIONS_TABLE: lyrcloud-functions
+          FUNCTIONS_DATA_TABLE: lyrcloud-functions-data
+          OBJECTS_BUCKET: !Sub 'lyrcloud-functions-objects-${AWS::AccountId}'
           ALERT_EMAIL: !Ref AlertEmail
           MAIL_FROM: !Ref MailFrom
       Code:

@@ -132,6 +132,13 @@ ${bold('Sites')} ${dim('(your domains on Lyrcloud DNS, CDN and Lyr Shield)')}
   email-check <domain>             Grade any domain's SPF, DKIM, DMARC, MX, MTA-STS and BIMI (no sign-in)
   audit [--limit 50] [--json]      Your audit log: every change to sites, DNS, security and domains
 
+${bold('Backups')} ${dim('(every night: key-value data, links, monitors, function settings, files)')}
+  backups                          Restore points your plan keeps, newest first
+  backups now                      Back up the account right away (every 10 minutes at most)
+  backups show <point>             What a restore point holds
+  backups download <point> [--out file.json]   All of it as JSON
+  backups restore <point> <what>   Put it back: kv:<namespace>, links, monitors, files or files:<bucket>
+
 ${bold('Monitors')} ${dim('(uptime checks, alerts and public status pages)')}
   monitors                         Your monitors: status, 24 h uptime and response time
   monitors add <url> [--name] [--interval 5] [--expect 200-299] [--keyword text] [--absent] [--method HEAD] [--timeout 10] [--emails a@x,b@y] [--webhook https://…]
@@ -1903,6 +1910,46 @@ async function auditCommand(_, flags) {
   console.log(dim(`\nKept ${keepDays} days. Older entries: the dashboard's Audit log page.`));
 }
 
+async function backupsCommand([sub, id, what], flags) {
+  const kinds = { daily: 'nightly', monthly: 'monthly', manual: 'by you' };
+  if (!sub) {
+    const { points, keep, plan } = await api('GET', '/backups');
+    if (flags.json) return console.log(JSON.stringify(points, null, 2));
+    if (!points.length) return console.log(dim('No backups yet. The first is made tonight at 03:30 UTC, or run `lyrcloud backups now`.'));
+    table(points.map((p) => [p.id, kinds[p.kind] || p.kind, p.at.replace('T', ' ').slice(0, 16)]), ['POINT', 'KIND', 'TIME (UTC)']);
+    return console.log(dim(`\nYour ${plan} plan keeps ${keep.daily} nightly${keep.monthly ? ` and ${keep.monthly} monthly` : ''} backups, plus your last ${keep.manual} manual ones.`));
+  }
+  if (sub === 'now') {
+    const { point } = await api('POST', '/backups');
+    return console.log(`${green('✓')} Backed up as ${bold(point.id)}: ${point.items} items, ${point.files} files.`);
+  }
+  if (sub === 'show') {
+    need(id, 'backups show <point>');
+    const p = await api('GET', `/backups/${encodeURIComponent(id)}`);
+    if (flags.json) return console.log(JSON.stringify(p, null, 2));
+    const rows = [...p.collections.map((c) => [c.restorable ? c.name : dim(c.name), c.label, String(c.count)]), ...p.files.buckets.map((b) => [`files:${b.name}`, `Files in bucket ${b.name}`, String(b.count)])];
+    if (!rows.length) return console.log(dim('Nothing in this backup.'));
+    table(rows, ['RESTORE WITH', 'WHAT', 'ITEMS']);
+    return console.log(dim(`\nlyrcloud backups restore ${p.id} <restore with>`));
+  }
+  if (sub === 'download') {
+    need(id, 'backups download <point> [--out file.json]');
+    const data = await api('GET', `/backups/${encodeURIComponent(id)}`, { query: { download: '1' } });
+    const out = flags.out || `lyrcloud-backup-${id}.json`;
+    writeFileSync(out, JSON.stringify(data, null, 2));
+    return console.log(`${green('✓')} Saved ${bold(out)}`);
+  }
+  if (sub === 'restore') {
+    need(id && what, 'backups restore <point> <kv:namespace|links|monitors|files|files:bucket>');
+    const r = await api('POST', `/backups/${encodeURIComponent(id)}/restore`, { body: { collection: what } });
+    console.log(`${green('✓')} Restored ${r.restored}${r.removed ? `, removed ${r.removed} added since` : ''} from ${r.from}.`);
+    for (const skip of r.skipped || []) console.log(`  ${yellow('!')} ${skip}`);
+    if (r.more) console.log(dim(`${r.more} more files: run the same command again.`));
+    return;
+  }
+  throw new ApiError(0, 'Use: lyrcloud backups [now | show <point> | download <point> | restore <point> <what>]');
+}
+
 // The free email security check (no sign-in): the same as lyrcloud.com/tools/email-check/.
 async function emailCheckCommand([domain], flags) {
   need(domain, 'email-check <domain>');
@@ -1926,7 +1973,7 @@ async function emailCheckCommand([domain], flags) {
   console.log(dim(`\nShare: https://www.lyrcloud.com/tools/email-check/?domain=${encodeURIComponent(data.domain)}`));
 }
 
-const COMMANDS = { login, logout, whoami, init, dev, deploy, list, ls: list, logs, tail: logs, delete: remove, rm: remove, storage, kv: kvCommand, bucket: bucketCommand, buckets: bucketCommand, ai: aiCommand, access: accessCommand, security: securityCommand, cache: cacheCommand, status, info: status, secrets: secretsCommand, secret: secretsCommand, releases: releasesCommand, rollback: rollbackCommand, suspend: suspendCommand, resume: resumeCommand, metrics: metricsCommand, tokens: tokensCommand, token: tokensCommand, db: dbCommand, database: dbCommand, databases: dbCommand, queues: queuesCommand, queue: queuesCommand, email: emailCommand, mail: emailCommand, vectors: vectorsCommand, vector: vectorsCommand, realtime: realtimeCommand, rt: realtimeCommand, workflows: workflowsCommand, workflow: workflowsCommand, wf: workflowsCommand, images: imagesCommand, image: imagesCommand, img: imagesCommand, browser: browserCommand, render: browserCommand, challenge: challengeCommand, captcha: challengeCommand, monitors: monitorsCommand, monitor: monitorsCommand, uptime: monitorsCommand, links: linksCommand, link: linksCommand, short: linksCommand, sites: sitesCommand, site: sitesCommand, zones: sitesCommand, 'email-check': emailCheckCommand, emailcheck: emailCheckCommand, audit: auditCommand, 'audit-log': auditCommand };
+const COMMANDS = { login, logout, whoami, init, dev, deploy, list, ls: list, logs, tail: logs, delete: remove, rm: remove, storage, kv: kvCommand, bucket: bucketCommand, buckets: bucketCommand, ai: aiCommand, access: accessCommand, security: securityCommand, cache: cacheCommand, status, info: status, secrets: secretsCommand, secret: secretsCommand, releases: releasesCommand, rollback: rollbackCommand, suspend: suspendCommand, resume: resumeCommand, metrics: metricsCommand, tokens: tokensCommand, token: tokensCommand, db: dbCommand, database: dbCommand, databases: dbCommand, queues: queuesCommand, queue: queuesCommand, email: emailCommand, mail: emailCommand, vectors: vectorsCommand, vector: vectorsCommand, realtime: realtimeCommand, rt: realtimeCommand, workflows: workflowsCommand, workflow: workflowsCommand, wf: workflowsCommand, images: imagesCommand, image: imagesCommand, img: imagesCommand, browser: browserCommand, render: browserCommand, challenge: challengeCommand, captcha: challengeCommand, monitors: monitorsCommand, monitor: monitorsCommand, uptime: monitorsCommand, links: linksCommand, link: linksCommand, short: linksCommand, sites: sitesCommand, site: sitesCommand, zones: sitesCommand, 'email-check': emailCheckCommand, emailcheck: emailCheckCommand, audit: auditCommand, 'audit-log': auditCommand, backups: backupsCommand, backup: backupsCommand };
 
 // ---------------------------------------------------------------- main
 

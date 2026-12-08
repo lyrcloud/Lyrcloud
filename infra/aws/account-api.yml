@@ -152,9 +152,16 @@ Resources:
                   - dynamodb:Scan
                   - dynamodb:ConditionCheckItem
                 Resource: !GetAtt AffiliatesTable.Arn
+              # Lyr Watch alerts: read them, the email setting (config/watch) and who has read what (reader#<id>).
               - Effect: Allow
-                Action: dynamodb:Query
+                Action: [dynamodb:Query, dynamodb:GetItem]
                 Resource: !GetAtt AlertsTable.Arn
+              - Effect: Allow
+                Action: dynamodb:PutItem
+                Resource: !GetAtt AlertsTable.Arn
+                Condition:
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['config', 'reader#*']
               # The account audit log (api/domains/audit.mjs) lives in the domains table: add entries only.
               - Effect: Allow
                 Action: dynamodb:PutItem
@@ -162,6 +169,20 @@ Resources:
                 Condition:
                   ForAllValues:StringLike:
                     dynamodb:LeadingKeys: ['audit#*']
+        # The admin console's Monitoring tab (api/account/monitoring.mjs): read-only.
+        - PolicyName: Monitoring
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [cloudwatch:GetMetricData, apigateway:GET, ses:GetAccount, cloudfront:ListDistributionTenants]
+                Resource: '*'
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub 'arn:aws:s3:::lyrcloud-backups-${AWS::AccountId}/daily/*/manifest.json'
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !Sub 'arn:aws:s3:::lyrcloud-backups-${AWS::AccountId}'
         - PolicyName: UserPoolAdmin
           PolicyDocument:
             Version: '2012-10-17'
@@ -230,6 +251,7 @@ Resources:
           SIGN_UP_CLIENT_ID: !Ref SignUpGateClient
           ALERTS_TABLE_NAME: !Ref AlertsTable
           AUDIT_TABLE_NAME: lyrcloud-domains
+          BACKUP_BUCKET: !Sub 'lyrcloud-backups-${AWS::AccountId}'
           COGNITO_DOMAIN: !Ref CognitoDomain
           ANTHROPIC_SECRET: !Ref AnthropicSecretName
           GEMINI_SECRET: !Ref GeminiSecretName

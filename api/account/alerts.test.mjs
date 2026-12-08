@@ -91,6 +91,7 @@ test('a run emails new alerts once, holds repeats, keeps going when a source fai
   const saved = [];
   let state = null;
   const store = {
+    getConfig: async () => ({ email: 'all' }),
     getState: async () => state,
     putState: async (s) => { state = s; },
     claim: async (id, until) => {
@@ -162,9 +163,44 @@ test('site owners hear about attacks on their own sites, once per hold and only 
   console.log = () => {};
   try {
     assert.equal((await watch.run()).stats.ownerEmails, 1);
-    assert.equal((await watch.run()).stats.ownerEmails, 0, 'held for 6 hours');
+    assert.equal((await watch.run()).stats.ownerEmails, 0, 'held for a day');
   } finally {
     console.log = log;
   }
   assert.deepEqual(sent.map(([to]) => to), ['owner@shop.example']);
+});
+
+test('email follows the super admin’s choice: critical only by default, a daily summary, or nothing', async () => {
+  const lines = Array.from({ length: 12 }, () => 'r shield scanner lyrcloud.com 5.5.5.5');
+  const rootEvent = { EventId: 'e1', EventName: 'ConsoleLogin', CloudTrailEvent: JSON.stringify({ userIdentity: { type: 'Root' }, sourceIPAddress: '1.2.3.4', eventName: 'ConsoleLogin', responseElements: { ConsoleLogin: 'Success' } }) };
+  const runWith = async (config, at, events = []) => {
+    const seen = new Set();
+    const saved = [];
+    const store = {
+      getConfig: async () => config, getState: async () => null, putState: async () => {},
+      save: async (a) => saved.push(a), list: async () => [...saved].reverse(),
+      claim: async (id) => (seen.has(id) ? false : (seen.add(id), true)),
+    };
+    const sources = { shield: async () => lines, signUps: async () => [], pools: async () => [], trail: async () => events, apis: async () => ({ stats: [], throttles: 0 }) };
+    const mails = [];
+    const watch = createWatch({ store, sources, send: async (m) => { mails.push(m.subject); return true; }, now: () => at });
+    const log = console.log;
+    console.log = () => {};
+    try { await watch.run(); } finally { console.log = log; }
+    return { mails, saved };
+  };
+  const noon = Date.parse('2026-12-08T12:00:00Z');
+  let r = await runWith(null, noon);
+  assert.equal(r.saved.length, 1, 'still kept for the console');
+  assert.deepEqual(r.mails, [], 'a Shield alert alone sends no email by default');
+  r = await runWith(null, noon, [rootEvent]);
+  assert.equal(r.mails.length, 1);
+  assert.ok(r.saved.some((a) => a.kind === 'aws'));
+  r = await runWith({ email: 'off' }, noon, [rootEvent]);
+  assert.deepEqual(r.mails, []);
+  r = await runWith({ email: 'daily' }, Date.parse('2026-12-08T08:05:00Z'));
+  assert.equal(r.mails.length, 1);
+  assert.match(r.mails[0], /Daily summary: 1 alert/);
+  r = await runWith({ email: 'daily' }, noon);
+  assert.deepEqual(r.mails, [], 'no summary outside the hour');
 });
