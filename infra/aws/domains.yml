@@ -79,10 +79,163 @@ Parameters:
     Default: /aws/cloudfront/function/lyrcloud-sites-edge,/aws/cloudfront/function/lyrcloud-sites-viewer
     Description: The Sites edge functions' log groups, comma-separated (Lyr Shield and rule refusals). Blank hides security events.
 
+  FixedEgress:
+    Type: String
+    Default: 'true'
+    AllowedValues: ['true', 'false']
+    Description: Send the function's outgoing traffic through a NAT gateway with one Elastic IP, so registrars that allow only listed IPs (DNA, OpenSRS) accept it. About $35 a month; 'false' removes it.
+
 Conditions:
   HasInboundRuleSet: !Not [!Equals [!Ref InboundRuleSetName, '']]
+  FixedEgress: !Equals [!Ref FixedEgress, 'true']
 
 Resources:
+  # Fixed egress: a small VPC whose private subnets reach the internet through one NAT gateway, so every call the
+  # function makes leaves from the same Elastic IP (the EgressIp output), the address to allow at the registrars.
+  EgressVpc:
+    Type: AWS::EC2::VPC
+    Condition: FixedEgress
+    Properties:
+      CidrBlock: 10.42.0.0/16
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags: [{Key: Name, Value: lyrcloud-domains}]
+
+  EgressInternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Condition: FixedEgress
+
+  EgressGatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Condition: FixedEgress
+    Properties:
+      VpcId: !Ref EgressVpc
+      InternetGatewayId: !Ref EgressInternetGateway
+
+  EgressPublicSubnet:
+    Type: AWS::EC2::Subnet
+    Condition: FixedEgress
+    Properties:
+      VpcId: !Ref EgressVpc
+      CidrBlock: 10.42.0.0/24
+      AvailabilityZone: !Select [0, !GetAZs '']
+      Tags: [{Key: Name, Value: lyrcloud-domains-public}]
+
+  EgressPublicRoutes:
+    Type: AWS::EC2::RouteTable
+    Condition: FixedEgress
+    Properties:
+      VpcId: !Ref EgressVpc
+
+  EgressPublicDefaultRoute:
+    Type: AWS::EC2::Route
+    Condition: FixedEgress
+    DependsOn: EgressGatewayAttachment
+    Properties:
+      RouteTableId: !Ref EgressPublicRoutes
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref EgressInternetGateway
+
+  EgressPublicSubnetRoutes:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Condition: FixedEgress
+    Properties:
+      SubnetId: !Ref EgressPublicSubnet
+      RouteTableId: !Ref EgressPublicRoutes
+
+  # Retained so the address the registrars allow survives the stack being changed or removed.
+  EgressIp:
+    Type: AWS::EC2::EIP
+    Condition: FixedEgress
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Domain: vpc
+      Tags: [{Key: Name, Value: lyrcloud-domains-egress}]
+
+  EgressNat:
+    Type: AWS::EC2::NatGateway
+    Condition: FixedEgress
+    Properties:
+      AllocationId: !GetAtt EgressIp.AllocationId
+      SubnetId: !Ref EgressPublicSubnet
+      Tags: [{Key: Name, Value: lyrcloud-domains}]
+
+  EgressPrivateSubnetA:
+    Type: AWS::EC2::Subnet
+    Condition: FixedEgress
+    Properties:
+      VpcId: !Ref EgressVpc
+      CidrBlock: 10.42.1.0/24
+      AvailabilityZone: !Select [0, !GetAZs '']
+      Tags: [{Key: Name, Value: lyrcloud-domains-private-a}]
+
+  EgressPrivateSubnetB:
+    Type: AWS::EC2::Subnet
+    Condition: FixedEgress
+    Properties:
+      VpcId: !Ref EgressVpc
+      CidrBlock: 10.42.2.0/24
+      AvailabilityZone: !Select [1, !GetAZs '']
+      Tags: [{Key: Name, Value: lyrcloud-domains-private-b}]
+
+  EgressPrivateRoutes:
+    Type: AWS::EC2::RouteTable
+    Condition: FixedEgress
+    Properties:
+      VpcId: !Ref EgressVpc
+
+  EgressPrivateDefaultRoute:
+    Type: AWS::EC2::Route
+    Condition: FixedEgress
+    Properties:
+      RouteTableId: !Ref EgressPrivateRoutes
+      DestinationCidrBlock: 0.0.0.0/0
+      NatGatewayId: !Ref EgressNat
+
+  EgressPrivateSubnetARoutes:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Condition: FixedEgress
+    Properties:
+      SubnetId: !Ref EgressPrivateSubnetA
+      RouteTableId: !Ref EgressPrivateRoutes
+
+  EgressPrivateSubnetBRoutes:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Condition: FixedEgress
+    Properties:
+      SubnetId: !Ref EgressPrivateSubnetB
+      RouteTableId: !Ref EgressPrivateRoutes
+
+  # DynamoDB and S3 through free gateway endpoints rather than the NAT, which charges per gigabyte.
+  EgressDynamoEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Condition: FixedEgress
+    Properties:
+      VpcId: !Ref EgressVpc
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.dynamodb'
+      VpcEndpointType: Gateway
+      RouteTableIds: [!Ref EgressPrivateRoutes]
+
+  EgressS3Endpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Condition: FixedEgress
+    Properties:
+      VpcId: !Ref EgressVpc
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.s3'
+      VpcEndpointType: Gateway
+      RouteTableIds: [!Ref EgressPrivateRoutes]
+
+  EgressSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Condition: FixedEgress
+    Properties:
+      GroupDescription: lyrcloud-domains function, outgoing only
+      VpcId: !Ref EgressVpc
+      SecurityGroupEgress:
+        - IpProtocol: '-1'
+          CidrIp: 0.0.0.0/0
+
   # Signs site zones for DNSSEC (Route 53 key-signing keys). Retained: deleting it would break every signed zone.
   DnssecKey:
     Type: AWS::KMS::Key
@@ -207,6 +360,7 @@ Resources:
             Action: sts:AssumeRole
       ManagedPolicyArns:
         - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+        - !If [FixedEgress, arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole, !Ref AWS::NoValue]
       Policies:
         - PolicyName: Domains
           PolicyDocument:
@@ -344,6 +498,11 @@ Resources:
       Role: !GetAtt FunctionRole.Arn
       MemorySize: 512
       Timeout: 120 # the scheduled run follows every domain; API Gateway still answers callers within 30 s
+      VpcConfig: !If
+        - FixedEgress
+        - SubnetIds: [!Ref EgressPrivateSubnetA, !Ref EgressPrivateSubnetB]
+          SecurityGroupIds: [!Ref EgressSecurityGroup]
+        - !Ref AWS::NoValue
       Environment:
         Variables:
           TABLE_NAME: !Ref DomainsTable
@@ -577,6 +736,10 @@ Resources:
       SourceArn: !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*/*'
 
 Outputs:
+  EgressIp:
+    Condition: FixedEgress
+    Description: The address the function's outgoing calls come from; allow it in the DNA and OpenSRS panels.
+    Value: !Ref EgressIp
   DomainsApiBaseUrl:
     Value: !Sub 'https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com'
   LyrResolverUrl:
