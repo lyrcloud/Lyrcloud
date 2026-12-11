@@ -76,6 +76,7 @@ import {
   isStaff,
   normalizeProvider,
   PLANS,
+  providerFor,
   providerFromUsername,
   publicProfile,
   roleFor,
@@ -182,7 +183,7 @@ async function upsertCaller(event) {
 
   try {
     const user = await cognitoProfile(accessToken, claims.username);
-    provider = providerFromUsername(user.username || claims.username);
+    provider = providerFor(user.username || claims.username, user.identities);
     // Email-and-password accounts can change their email attribute, so only a verified one counts.
     const emailTrusted = provider !== EMAIL_PROVIDER || String(user.email_verified) === 'true';
     email = user.email && emailTrusted ? String(user.email).toLowerCase() : null;

@@ -31,6 +31,20 @@ export function providerFromUsername(username) {
   return KNOWN_PROVIDERS.includes(known) && known !== EMAIL_PROVIDER ? known : EMAIL_PROVIDER;
 }
 
+// The provider for a signed-in user. Accounts moved between user pools are ordinary users with the
+// Google or GitHub identity linked to them, so the username no longer says which provider it is; the
+// linked identities do. A link is only made to the mailbox that provider proved, so Google wins.
+export function providerFor(username, identities) {
+  const fromName = providerFromUsername(username);
+  if (fromName !== EMAIL_PROVIDER) return fromName;
+  let linked = identities;
+  if (typeof linked === 'string') {
+    try { linked = JSON.parse(linked); } catch { linked = []; }
+  }
+  const names = (Array.isArray(linked) ? linked : []).map((identity) => normalizeProvider(identity?.providerName));
+  return ['GoogleOIDC', 'GitHubBridge'].find((name) => names.includes(name)) || EMAIL_PROVIDER;
+}
+
 export function roleFor(profile, superAdminEmail) {
   const email = String(profile?.email || '').toLowerCase();
   if (normalizeProvider(profile?.provider) === SUPER_ADMIN_PROVIDER && email && email === String(superAdminEmail).toLowerCase()) {
