@@ -5,7 +5,7 @@
 
 export const AWS_REGION = 'us-east-1';
 // Cognito (stack lyrcloud-cognito): the Hosted UI domain and the website's app client.
-export const COGNITO_DOMAIN = 'lyrcloud-login.auth.us-east-1.amazoncognito.com';
+export const COGNITO_DOMAIN = 'lyrcloud-auth.auth.us-east-1.amazoncognito.com';
 export const CLIENT_ID = '7pd4lvr3mk438ejf1k4i8o098e';
 // Stack APIs.
 export const ACCOUNT_API_BASE = 'https://50h9x6j9z2.execute-api.us-east-1.amazonaws.com'; // lyrcloud-account-api

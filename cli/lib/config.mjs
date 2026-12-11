@@ -14,7 +14,7 @@ export const CHALLENGE_URL = 'https://d2h5lrq5vx7ndf.cloudfront.net';
 
 // The same Cognito app the website signs in with. Its allowed callbacks include
 // http://localhost:5173/callback.html and :5174, which `lyrcloud login` listens on.
-export const COGNITO_DOMAIN = 'lyrcloud-login.auth.us-east-1.amazoncognito.com';
+export const COGNITO_DOMAIN = 'lyrcloud-auth.auth.us-east-1.amazoncognito.com';
 export const COGNITO_REGION = 'us-east-1';
 export const CLIENT_ID = '7pd4lvr3mk438ejf1k4i8o098e';
 export const LOGIN_PORTS = [5173, 5174];
