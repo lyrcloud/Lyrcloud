@@ -8,7 +8,7 @@
 // registered at the .com registry (check: node scripts/brand-nameservers.mjs <names> prints "resolves" for each).
 // Domains whose registrar still lists the awsdns names keep working: both sets point at the same servers.
 import { resolve4, resolve6 } from 'node:dns/promises';
-import { ChangeResourceRecordSetsCommand, ListResourceRecordSetsCommand, Route53Client } from '@aws-sdk/client-route-53';
+import { ChangeResourceRecordSetsCommand, ListResourceRecordSetsCommand, ListReusableDelegationSetsCommand, Route53Client } from '@aws-sdk/client-route-53';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient, GetCommand, PutCommand, ScanCommand } from '@aws-sdk/lib-dynamodb';
 
@@ -23,9 +23,13 @@ if (brand.length !== 4) {
 const route53 = new Route53Client({ region: 'us-east-1' });
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({ region: 'us-east-1' }));
 
-const set = (await ddb.send(new GetCommand({ TableName: TABLE, Key: { pk: 'system', sk: 'delegation-set' } }))).Item;
-if (!set?.nameservers?.length) throw new Error(`No delegation set stored in ${TABLE}.`);
-const aws = set.nameservers;
+// The stored delegation set, or (before the API has stored it) the one with Lyrcloud's caller reference.
+let aws = (await ddb.send(new GetCommand({ TableName: TABLE, Key: { pk: 'system', sk: 'delegation-set' } }))).Item?.nameservers;
+if (!aws?.length) {
+  const sets = (await route53.send(new ListReusableDelegationSetsCommand({}))).DelegationSets || [];
+  aws = sets.find((set) => set.CallerReference === 'lyrcloud-sites')?.NameServers?.map((ns) => ns.toLowerCase().replace(/\.$/, ''));
+}
+if (!aws?.length) throw new Error('No Lyrcloud delegation set in this account yet.');
 
 // Each white-label name must answer with the addresses of one of the delegation set's servers.
 const addresses = async (name) => [...(await resolve4(name).catch(() => [])), ...(await resolve6(name).catch(() => []))].sort();
