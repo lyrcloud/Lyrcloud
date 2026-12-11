@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 
 // The Edge Functions API (stack lyrcloud-functions). LYRCLOUD_API_URL overrides it.
-export const DEFAULT_API = 'https://0mxmbgsbqd.execute-api.us-east-1.amazonaws.com';
+export const DEFAULT_API = 'https://3pqp2ikf11.execute-api.us-east-1.amazonaws.com';
 export const API_URL = (process.env.LYRCLOUD_API_URL || DEFAULT_API).replace(/\/$/, '');
 // The Sites API (stack lyrcloud-domains): your domains on Lyrcloud DNS/CDN. LYRCLOUD_SITES_API_URL overrides it.
 export const SITES_API_URL = (process.env.LYRCLOUD_SITES_API_URL || 'https://uqp5mc2gq0.execute-api.us-east-1.amazonaws.com').replace(/\/$/, '');
@@ -14,9 +14,9 @@ export const CHALLENGE_URL = 'https://d2h5lrq5vx7ndf.cloudfront.net';
 
 // The same Cognito app the website signs in with. Its allowed callbacks include
 // http://localhost:5173/callback.html and :5174, which `lyrcloud login` listens on.
-export const COGNITO_DOMAIN = 'lyrcloud-auth.auth.us-east-1.amazoncognito.com';
+export const COGNITO_DOMAIN = 'lyrcloud-login.auth.us-east-1.amazoncognito.com';
 export const COGNITO_REGION = 'us-east-1';
-export const CLIENT_ID = '5h78n6dkjbhq92423lscfllj6t';
+export const CLIENT_ID = '7pd4lvr3mk438ejf1k4i8o098e';
 export const LOGIN_PORTS = [5173, 5174];
 export const FUNCTIONS_DOMAIN = 'dev.lyr';
 export const DOCS_URL = 'https://www.lyrcloud.com/developers/';
