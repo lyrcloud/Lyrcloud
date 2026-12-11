@@ -194,11 +194,18 @@ export function createSites(ctx) {
     return next;
   }
   const cdnOn = () => Boolean(PROXY_DISTRIBUTION_ID && FUNCTION_DISTRIBUTION_ID);
+  // White-label name servers (ns1-ns4.lyrcloud.com): our own names for the delegation set's four servers,
+  // each with the A/AAAA of one of them, registered at the .com registry as host objects (glue). Off
+  // (Route 53's awsdns names are shown) unless all four are given. Either set of names delegates the same.
+  const BRAND = lower(ctx.BRAND_NAMESERVERS || []).filter(Boolean);
+  const branded = BRAND.length === 4;
+  const shown = (set) => ({ ...set, awsNameservers: set.nameservers, nameservers: branded ? BRAND : set.nameservers });
 
   // The shared name servers: one reusable delegation set, made the first time a site is added.
+  // `nameservers` are the ones customers use (white-label when on); `awsNameservers` are Route 53's.
   async function delegationSet() {
     const stored = await getItem(DELEGATION_KEY);
-    if (stored?.id) return stored;
+    if (stored?.id) return shown(stored);
     let set;
     const existing = (await route53.send(new ListReusableDelegationSetsCommand({}))).DelegationSets || [];
     const ours = existing.find((item) => item.CallerReference === 'lyrcloud-sites');
@@ -206,7 +213,23 @@ export function createSites(ctx) {
     else set = (await route53.send(new CreateReusableDelegationSetCommand({ CallerReference: 'lyrcloud-sites' }))).DelegationSet;
     const item = { ...DELEGATION_KEY, id: set.Id.replace('/delegationset/', ''), nameservers: lower(set.NameServers), createdAt: now() };
     await putItem(item);
-    return item;
+    return shown(item);
+  }
+
+  // Points a zone's own NS and SOA records at the white-label names (Route 53 fills them with awsdns names).
+  // Delegation works without this; it keeps answers consistent with what the registry says.
+  async function brandZone(zoneId, domain) {
+    if (!branded) return;
+    const apex = `${domain}.`;
+    const sets = (await route53.send(new ListResourceRecordSetsCommand({ HostedZoneId: zoneId, StartRecordName: apex, StartRecordType: 'NS', MaxItems: 2 }))).ResourceRecordSets || [];
+    const changes = [{ Action: 'UPSERT', ResourceRecordSet: { Name: apex, Type: 'NS', TTL: 172800, ResourceRecords: BRAND.map((ns) => ({ Value: `${ns}.` })) } }];
+    const soa = sets.find((set) => set.Name === apex && set.Type === 'SOA');
+    const fields = String(soa?.ResourceRecords?.[0]?.Value || '').split(/\s+/);
+    if (fields.length === 7) {
+      fields[0] = `${BRAND[0]}.`;
+      changes.push({ Action: 'UPSERT', ResourceRecordSet: { Name: apex, Type: 'SOA', TTL: soa.TTL, ResourceRecords: [{ Value: fields.join(' ') }] } });
+    }
+    await change(zoneId, changes, 'Lyrcloud white-label name servers');
   }
 
   // CloudFront's routing endpoint for tenants (the default connection group's address).
@@ -246,7 +269,9 @@ export function createSites(ctx) {
         Name: domain, CallerReference: `site-${domain}-${randomUUID()}`, DelegationSetId: set.id,
         HostedZoneConfig: { Comment: 'Lyrcloud site', PrivateZone: false },
       }));
-      return { zoneId: made.HostedZone.Id.replace('/hostedzone/', ''), nameservers: set.nameservers };
+      const zoneId = made.HostedZone.Id.replace('/hostedzone/', '');
+      await brandZone(zoneId, domain).catch((err) => console.error('white-label NS/SOA not set', domain, err.name, err.message));
+      return { zoneId, nameservers: set.nameservers };
     } catch (err) {
       if (err.name === 'HostedZoneAlreadyExists' || err.name === 'ConflictingDomainExists') throw new SiteError(409, `${domain} is already set up on Lyrcloud.`);
       if (err.name === 'DelegationSetNotAvailable') throw new SiteError(409, `${domain} can’t use Lyrcloud’s name servers. Contact support.`);
@@ -357,7 +382,9 @@ export function createSites(ctx) {
     if (zones.length !== 1) return null; // none, or ambiguous: don't guess
     const zoneId = zones[0].Id.replace('/hostedzone/', '');
     const detail = await route53.send(new GetHostedZoneCommand({ Id: zoneId }));
-    return { zoneId, nameservers: lower(detail.DelegationSet?.NameServers || []), adopted: true };
+    const set = await delegationSet();
+    const ours = detail.DelegationSet?.Id?.replace('/delegationset/', '') === set.id;
+    return { zoneId, nameservers: ours ? set.nameservers : lower(detail.DelegationSet?.NameServers || []), adopted: true };
   }
 
   // `adopt`: if this account already has a zone for the domain, use it (keeping its records) instead of failing.
@@ -473,7 +500,10 @@ export function createSites(ctx) {
 
   async function checkDelegation(site) {
     if (site.status === 'active') return site;
-    const ok = await delegatedTo(site.domain, site.nameservers);
+    // Our awsdns names and the white-label names both count, whichever the site was shown.
+    const set = await delegationSet();
+    const ours = site.nameservers.every((ns) => set.awsNameservers.includes(ns) || BRAND.includes(ns));
+    const ok = await delegatedTo(site.domain, ours ? [...set.awsNameservers, ...BRAND] : site.nameservers);
     return save(site, ok ? { status: 'active', activatedAt: now(), checkedAt: now() } : { checkedAt: now() });
   }
 

@@ -47,7 +47,7 @@ route53.send = async function send(command) {
   if (name === 'CreateHostedZoneCommand') {
     if ([...zones.values()].some((z) => z.name === input.Name)) throw Object.assign(new Error('exists'), { name: 'HostedZoneAlreadyExists' });
     const id = `Z${zones.size + 1}`;
-    zones.set(id, { name: input.Name, sets: new Map([[`${fqdn(input.Name)}|NS`, { Name: fqdn(input.Name), Type: 'NS', TTL: 172800, ResourceRecords: [{ Value: 'ns-1.awsdns-01.org.' }] }], [`${fqdn(input.Name)}|SOA`, { Name: fqdn(input.Name), Type: 'SOA', TTL: 900, ResourceRecords: [{ Value: 'x' }] }]]) });
+    zones.set(id, { name: input.Name, sets: new Map([[`${fqdn(input.Name)}|NS`, { Name: fqdn(input.Name), Type: 'NS', TTL: 172800, ResourceRecords: [{ Value: 'ns-1.awsdns-01.org.' }] }], [`${fqdn(input.Name)}|SOA`, { Name: fqdn(input.Name), Type: 'SOA', TTL: 900, ResourceRecords: [{ Value: 'ns-1.awsdns-01.org. awsdns-hostmaster.amazon.com. 1 7200 900 1209600 86400' }] }]]) });
     return { HostedZone: { Id: `/hostedzone/${id}` } };
   }
   if (name === 'DeleteHostedZoneCommand') { zones.delete(input.Id); return {}; }
@@ -406,4 +406,30 @@ test('CDN takeover when the apex and www sit on two different distributions', as
   await call(ALICE, 'PUT', '/domains/sites/shop.com/cdn', { mode: 'off' });
   assert.deepEqual(distributions.get('EAPEX').aliases, ['shop.com']);
   assert.deepEqual(distributions.get('EWWW').aliases, ['www.shop.com']);
+});
+
+test('white-label name servers: shown to customers, written into the zone, and either set activates the site', async () => {
+  const BRAND = ['ns1.lyrcloud.com', 'ns2.lyrcloud.com', 'ns3.lyrcloud.com', 'ns4.lyrcloud.com'];
+  const whiteLabel = createSites({
+    ddb, TABLE: 'domains', FUNCTIONS_TABLE: 'functions', PROXY_DISTRIBUTION_ID: 'EPROXY', FUNCTION_DISTRIBUTION_ID: 'EFUNC', APP_DISTRIBUTION_ID: 'EAPP',
+    BRAND_NAMESERVERS: BRAND.map((ns) => ns.toUpperCase()),
+    itemsOf: async (ownerId) => [...table.values()].filter((item) => item.ownerId === ownerId),
+    isStaff: (role) => role === 'admin', json, error: (status, message) => json(status, { error: message }),
+    parseJson: (event) => JSON.parse(event.body || '{}'),
+  });
+  const wcall = async (who, method, path, body) => {
+    const res = await whiteLabel.routes({ body: body ? JSON.stringify(body) : undefined }, method, path, who);
+    return { status: res.statusCode, body: JSON.parse(res.body) };
+  };
+  const res = await wcall(ALICE, 'POST', '/domains/sites', { domain: 'shop.com' });
+  assert.equal(res.status, 201);
+  assert.deepEqual(res.body.site.nameservers, BRAND);
+  assert.deepEqual(find('shop.com', 'shop.com', 'NS').ResourceRecords.map((r) => r.Value), BRAND.map((ns) => `${ns}.`));
+  assert.equal(find('shop.com', 'shop.com', 'SOA').ResourceRecords[0].Value, 'ns1.lyrcloud.com. awsdns-hostmaster.amazon.com. 1 7200 900 1209600 86400');
+  // The stored delegation set keeps Route 53's names.
+  assert.equal(table.get('domains|system|delegation-set').nameservers[0], 'ns-1.awsdns-01.org');
+
+  // A customer who used the awsdns names still goes active.
+  publicDns.ns['shop.com'] = ['ns-1.awsdns-01.org', 'ns-2.awsdns-02.com', 'ns-3.awsdns-03.net', 'ns-4.awsdns-04.co.uk'];
+  assert.equal((await wcall(ALICE, 'GET', '/domains/sites/shop.com')).body.site.status, 'active');
 });

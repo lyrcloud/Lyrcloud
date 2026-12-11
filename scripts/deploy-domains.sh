@@ -8,6 +8,10 @@
 # Domains are bought from DNA (Domain Name API). Set DNA_API_KEY, DNA_RESELLER_ID and DNA_TEST_API_KEY (from
 # the DNA reseller panel, under API settings) to store them in the lyrcloud/dna secret; leave them unset to
 # keep the stored ones. Live purchases are paid from the prepaid DNA balance, so keep it topped up.
+#
+# White-label name servers: BRAND_NAMESERVERS=ns1.lyrcloud.com,ns2.lyrcloud.com,ns3.lyrcloud.com,ns4.lyrcloud.com
+# shows those to customers instead of Route 53's awsdns names (see README, "White-label name servers"). Unset
+# keeps what the stack has; BRAND_NAMESERVERS=off turns them off.
 set -euo pipefail
 
 STACK="${STACK:-lyrcloud-domains}"
@@ -20,6 +24,9 @@ param() {
   aws cloudformation describe-stacks --stack-name lyrcloud-account-api \
     --query "Stacks[0].Parameters[?ParameterKey=='$1'].ParameterValue | [0]" --output text
 }
+brand="${BRAND_NAMESERVERS:-$(aws cloudformation describe-stacks --stack-name "$STACK" \
+  --query "Stacks[0].Parameters[?ParameterKey=='BrandNameservers'].ParameterValue | [0]" --output text 2>/dev/null || true)}"
+[[ "$brand" == "None" || "$brand" == "off" ]] && brand=""
 pool="$(param UserPoolId)"
 client="$(param UserPoolClientId)"
 
@@ -99,7 +106,7 @@ aws cloudformation deploy \
   --capabilities CAPABILITY_IAM \
   --no-fail-on-empty-changeset \
   --parameter-overrides "LambdaCodeS3Key=$key" "ArtifactsBucketName=$ARTIFACTS_BUCKET" "UserPoolId=$pool" "UserPoolClientId=$client" \
-    "SubdomainZone=$sub_zone" "SubdomainZoneId=$zone_id" \
+    "SubdomainZone=$sub_zone" "SubdomainZoneId=$zone_id" "BrandNameservers=$brand" \
     "ProxyDistributionId=$proxy_dist" "FunctionDistributionId=$function_dist" "AppDistributionId=$app_dist" \
     "SitesKvsArn=$kvs_arn" "SitesFirewallArn=$firewall_arn" "CdnLogGroupName=$log_group"
 

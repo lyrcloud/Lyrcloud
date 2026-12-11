@@ -72,6 +72,17 @@ Lyrcloud resells domains through Route 53 Domains, with its own commission on to
 - **Stripe:** the super admin pastes a secret key in the admin console; the API checks it, registers its own webhook (`/public/stripe/webhook`) and keeps both in the `lyrcloud/stripe` secret.
 - **DNS:** registered domains get a Route 53 hosted zone; owners edit A, AAAA, CNAME, MX and TXT records in the dashboard, and the domain shows up as an active website.
 
+### White-label name servers (built, off until the glue exists)
+
+Every Lyrcloud zone uses one Route 53 reusable delegation set (`ns-1495.awsdns-58.org`, `ns-1011.awsdns-62.net`, `ns-1700.awsdns-20.co.uk`, `ns-257.awsdns-32.com`). Customers can be shown `ns1`–`ns4.lyrcloud.com` instead; Route 53 still answers. To switch on:
+
+1. A and AAAA records for each name, wherever lyrcloud.com's DNS is (Cloudflare today, DNS only, not proxied):
+   `ns1` 205.251.197.215 / 2600:9000:5305:d700::1 · `ns2` 205.251.195.243 / 2600:9000:5303:f300::1 · `ns3` 205.251.198.164 / 2600:9000:5306:a400::1 · `ns4` 205.251.193.1 / 2600:9000:5301:100::1
+   (the delegation set's servers in that order; check with `node scripts/brand-nameservers.mjs <names>`).
+2. The same names and addresses registered at the .com registry (glue / host records) by lyrcloud.com's registrar. Cloudflare Registrar does this only through Cloudflare Support.
+3. `BRAND_NAMESERVERS=ns1.lyrcloud.com,ns2.lyrcloud.com,ns3.lyrcloud.com,ns4.lyrcloud.com bash scripts/deploy-domains.sh`. New sites then show those names and get them in their NS/SOA records; later deploys keep the setting (`BRAND_NAMESERVERS=off` removes it).
+4. `node scripts/brand-nameservers.mjs <names> --write` moves existing sites' zones and dashboard to them. Domains whose registrar lists the awsdns names keep working and still count as active.
+
 ### name.lyr.cloud (built, off until lyr.cloud is registered)
 
 Customers claim `name.lyr.cloud` in Dashboard → Domains and edit its records (a CNAME at the name itself is allowed). It's free on the plans in `subdomainFreePlans` (Scale and Enterprise) and `subdomainCents` a year otherwise (default $4.99), paid through Stripe Checkout and renewed on the saved card like domains; unpaid names are released 7 days after they lapse. It switches on once `lyr.cloud` has a Route 53 hosted zone: register it (Route 53 makes the zone), then run `bash scripts/deploy-domains.sh`, which finds the zone and passes `SubdomainZone`/`SubdomainZoneId`.

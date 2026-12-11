@@ -43,6 +43,12 @@ Parameters:
     Type: String
     Default: ''
     Description: The Route 53 hosted zone ID of SubdomainZone.
+  BrandNameservers:
+    Type: String
+    Default: ''
+    Description: >-
+      White-label name servers shown to customers (ns1.lyrcloud.com,...,ns4.lyrcloud.com), four, comma-separated.
+      Set only once each name has A/AAAA records and is registered at the .com registry (glue). Blank shows Route 53's names.
   FunctionsTableName:
     Type: String
     Default: lyrcloud-functions
@@ -519,6 +525,7 @@ Resources:
           ALLOWED_ORIGINS: !Join [',', !Ref AllowedOrigins]
           SUBDOMAIN_ZONE: !Ref SubdomainZone
           SUBDOMAIN_ZONE_ID: !Ref SubdomainZoneId
+          BRAND_NAMESERVERS: !Ref BrandNameservers
           FUNCTIONS_TABLE_NAME: !Ref FunctionsTableName
           PROXY_DISTRIBUTION_ID: !Ref ProxyDistributionId
           FUNCTION_DISTRIBUTION_ID: !Ref FunctionDistributionId
