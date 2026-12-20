@@ -4320,15 +4320,20 @@ async function loadAdminAlerts() {
 // Opening the Security tab reads the alerts: the ones that were new stay marked until the next visit.
 async function markAlertsRead() {
   const data = adminAlerts.data;
-  if (!data?.unread || adminAlerts.marking) return;
+  // One try per load of the alerts: render() runs this again, so a failed POST must not retry on every render
+  // (that loop re-rendered the page nonstop and the header jumped).
+  if (!data?.unread || adminAlerts.marking || adminAlerts.markTried === data) return;
   adminAlerts.marking = true;
+  adminAlerts.markTried = data;
   adminAlerts.newSince = data.readAt || '';
   try {
     const { readAt } = await api('/admin/alerts/read', { method: 'POST' });
     data.unread = 0;
     data.readAt = readAt;
   } catch {
-    // the count just stays until next time
+    // the count just stays until the alerts are loaded again
+    adminAlerts.marking = false;
+    return;
   }
   adminAlerts.marking = false;
   render();
