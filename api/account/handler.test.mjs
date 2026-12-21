@@ -189,6 +189,14 @@ test('sign out everywhere and delete', async () => {
   assert.equal((await call(SUPER, 'DELETE', `/admin/users/${SUPER.sub}`)).status, 400);
 });
 
+test('people delete their own account (with confirmation); the super admin cannot', async () => {
+  assert.equal((await call(USER, 'DELETE', '/me')).status, 400);
+  assert.equal((await call(SUPER, 'DELETE', '/me', { confirm: 'DELETE' })).status, 400);
+  assert.equal((await call(USER, 'DELETE', '/me', { confirm: 'DELETE' })).status, 200);
+  assert.equal(table.has(USER.sub), false);
+  assert.deepEqual(cognitoCalls.at(-1), ['AdminDeleteUserCommand', USER.username]);
+});
+
 test('the announcement is set by the super admin, shown to everyone, and hidden from the user list', async () => {
   assert.equal((await call(SUPER, 'PUT', '/admin/settings', { announcement: '  Maintenance tonight  ' })).body.announcement, 'Maintenance tonight');
   assert.equal((await call(USER, 'GET', '/me')).body.announcement, 'Maintenance tonight');

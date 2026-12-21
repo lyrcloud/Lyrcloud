@@ -4,6 +4,8 @@
 //   POST /me/phone                        { phone } text a 6-digit code to a mobile number (E.164)
 //   POST /me/phone/verify                 { code } confirm the number with that code
 //   DELETE /me/phone                      remove the mobile number
+//   DELETE /me                            { confirm: "DELETE" } delete your own Lyr account (Cognito sign-in and
+//                                         profile), for every Lyr app; not the super admin
 //   GET /admin/users                      every account (admins and the super admin)
 //   PUT /admin/users/{userId}             { role?, plan?, disabled?, name? } (rules in roles.mjs)
 //   DELETE /admin/users/{userId}          delete the account from Lyrcloud and Cognito (super admin)
@@ -80,6 +82,7 @@ import {
   providerFromUsername,
   publicProfile,
   roleFor,
+  selfDeleteError,
   selfUpdateError,
   userUpdateError,
 } from './roles.mjs';
@@ -764,6 +767,14 @@ async function accountRoutes(event, method, path, caller, callerRole) {
         ReturnValues: 'ALL_NEW',
       }));
       return selfResponse(Attributes);
+    }
+    if (method === 'DELETE') {
+      const refused = selfDeleteError(callerRole);
+      if (refused) return errorResponse(...refused);
+      if (parseBody(event)?.confirm !== 'DELETE') return errorResponse(400, 'Confirm by sending { "confirm": "DELETE" }.');
+      await onCognitoUser(caller, (input) => new AdminDeleteUserCommand(input));
+      await ddb.send(new DeleteCommand({ TableName: TABLE_NAME, Key: { userId: caller.userId } }));
+      return jsonResponse(200, { deleted: true });
     }
   }
 

@@ -145,6 +145,12 @@ const avatarSourceFor = (profile) =>
   profile?.avatar === 'initials' ? 'initials' : typeof profile?.avatar === 'string' && AVATAR_RE.test(profile.avatar) ? 'upload' : 'provider';
 
 // Deleting an account: super admin only, never the super admin.
+// Deleting your own account (Settings → Delete account in Lyr Chat): anyone but the super admin.
+export function selfDeleteError(role) {
+  if (role === 'superadmin') return [400, "The super admin's account can't be deleted."];
+  return null;
+}
+
 export function deleteUserError(actorRole, targetRole) {
   if (actorRole !== 'superadmin') return [403, 'Only the super admin can delete accounts.'];
   if (targetRole === 'superadmin') return [400, "The super admin's account can't be deleted."];
